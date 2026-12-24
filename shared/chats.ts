@@ -212,6 +212,11 @@ export type ChatOp =
           order: string[];
           set?: Record<string, unknown>;
           remove?: string[];
+          /**
+           * What `set` and `remove` replace, by name. An entry that is gone conflicts with an edit, not with a
+           * removal. A content name removed beside a `set` is an edit: the first one gives the entry its id.
+           */
+          expect?: HeldExpectation;
       }
     /**
      * Sets and unsets fields of one message on the row as stored: fields it does not name keep

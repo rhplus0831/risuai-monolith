@@ -887,8 +887,20 @@ describe("mirror and queue", () => {
         const ops = work.groups[0].ops;
         expect([ops.length, journal?.length]).toEqual([2, 2]);
         expect(ops).toEqual([
-            { op: "patchLore", field: "localLore", order: ["a", "b"], set: { a: lore("edit")[0] } },
-            { op: "patchLore", field: "loreOverrides", order: ["a", "b"], set: { a: overrides("edit")[0] } },
+            {
+                op: "patchLore",
+                field: "localLore",
+                order: ["a", "b"],
+                set: { a: lore("edit")[0] },
+                expect: expectedHeld({ a: lore("")[0] }),
+            },
+            {
+                op: "patchLore",
+                field: "loreOverrides",
+                order: ["a", "b"],
+                set: { a: overrides("edit")[0] },
+                expect: expectedHeld({ a: overrides("")[0] }),
+            },
         ]);
         expect(journal).toEqual([
             { before: { value: { localLore: lore("") } }, op: { op: "meta", set: { localLore: lore("edit") } } },
@@ -942,7 +954,13 @@ describe("mirror and queue", () => {
         chat.setChatMeta(ref, { loreOverrides: [first, other, { entry: entry("later"), off: true }] });
         expect(chat.findChat(ref)?.loreOverrides).toEqual([first, other]);
         expect(commit().work.groups[0].ops).toEqual([
-            { op: "patchLore", field: "loreOverrides", order: ["owner", "other"], set: { owner: first, other } },
+            {
+                op: "patchLore",
+                field: "loreOverrides",
+                order: ["owner", "other"],
+                set: { owner: first, other },
+                expect: expectedHeld({ owner: undefined, other: undefined }),
+            },
         ]);
         // Repeating an id over the same list is no change.
         chat.setChatMeta(ref, { loreOverrides: [first, other, { entry: entry("again"), off: false }] });

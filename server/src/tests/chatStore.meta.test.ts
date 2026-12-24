@@ -654,7 +654,9 @@ describe("lore patches", () => {
     const entry = (comment: string, extra: Partial<loreBook> = {}) =>
         ({ comment, key: comment.toLowerCase(), content: `${comment} text`, mode: "normal", ...extra }) as loreBook;
     const lore = (store: ResourceStore) => chat(store, "k")!.data.localLore;
-    const patch = (store: ResourceStore, base: string, op: Omit<Extract<ChatOp, { op: "patchLore" }>, "op">) =>
+    type LorePatch = Omit<Extract<ChatOp, { op: "patchLore" }>, "op">;
+    const field = "localLore" as const;
+    const patch = (store: ResourceStore, base: string, op: LorePatch) =>
         store.applyChanges({ chats: [group("k", base, [{ op: "patchLore", ...op }])] }).chats[0].revision!;
 
     it("takes a chat without overrides as an empty list, and refuses a second first switch from the same revision", () => {
@@ -704,6 +706,80 @@ describe("lore patches", () => {
             ResourceBatchConflictError,
         );
         expect(lore(store)).toEqual([added, edited, stored[1], ...shared]);
+    });
+
+    it.each([
+        { kind: "an entry", held: entry("Rain", { id: "rain" }) },
+        { kind: "an entry without an id of its own", held: entry("Rain") },
+    ])("keeps $kind as another writer left it when a device that is behind changes it", ({ held }) => {
+        const gate = entry("Gate", { id: "gate" });
+        const [name] = loreEntryNames("localLore", [held]);
+        const removal = { field, order: ["gate"], remove: [name], expect: { [name]: heldHash(held) } };
+        /** The first edit gives an entry an id, so its old name goes and the new one is not stored yet. */
+        const edit = (content: string) => {
+            const id = held.id ?? content.toLowerCase();
+            return {
+                field,
+                order: [id, "gate"],
+                set: { [id]: { ...held, id, content } },
+                ...(held.id ? {} : { remove: [name] }),
+                expect: { ...(held.id ? {} : { [id]: heldHash(undefined) }), [name]: heldHash(held) },
+            };
+        };
+        const behind = (theirs: LorePatch) => {
+            const store = memoryStore();
+            const base = store.applyChanges({
+                chats: [group("k", seed(store).chat, [{ op: "meta", set: { localLore: [held, gate] } }])],
+            }).chats[0].revision!;
+            patch(store, base, theirs);
+            return { store, base, kept: lore(store) };
+        };
+
+        const rewritten = behind(edit("Theirs"));
+        expect(rewritten.kept).toMatchObject([{ content: "Theirs" }, gate]);
+        for (const mine of [edit("Mine"), removal]) {
+            expect(() => patch(rewritten.store, rewritten.base, mine)).toThrow(ResourceBatchConflictError);
+            expect(lore(rewritten.store)).toEqual(rewritten.kept);
+        }
+
+        const removed = behind(removal);
+        expect(removed.kept).toEqual([gate]);
+        expect(() => patch(removed.store, removed.base, edit("Mine"))).toThrow(ResourceBatchConflictError);
+        // Removing what is gone already changes nothing.
+        patch(removed.store, removed.base, removal);
+        expect(lore(removed.store)).toEqual([gate]);
+    });
+
+    it("takes a change of an entry nobody else changed, one that follows another, and one of a page from before the check", () => {
+        const store = memoryStore();
+        const [rain, gate] = ["Rain", "Gate"].map((comment) => entry(comment, { id: comment.toLowerCase() }));
+        const base = store.applyChanges({
+            chats: [group("k", seed(store).chat, [{ op: "meta", set: { localLore: [rain, gate] } }])],
+        }).chats[0].revision!;
+        const edit = (from: loreBook, content: string) => ({
+            field,
+            order: ["rain", "gate"],
+            set: { [from.id!]: { ...from, content } },
+            expect: { [from.id!]: heldHash(from) },
+        });
+        patch(store, base, edit(rain, "Theirs"));
+        const both = [edit(gate, "One"), edit({ ...gate, content: "One" }, "Two")];
+        store.applyChanges({
+            chats: [
+                group(
+                    "k",
+                    base,
+                    both.map((op) => ({ op: "patchLore", ...op })),
+                ),
+            ],
+        });
+        expect(lore(store)).toEqual([
+            { ...rain, content: "Theirs" },
+            { ...gate, content: "Two" },
+        ]);
+        const { expect: _unnamed, ...older } = edit(rain, "Older page");
+        patch(store, base, older);
+        expect(lore(store)).toMatchObject([{ content: "Older page" }, { content: "Two" }]);
     });
 
     it("refuses a set entry under the id of another one", () => {

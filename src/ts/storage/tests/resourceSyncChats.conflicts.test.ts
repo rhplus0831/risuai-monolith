@@ -958,6 +958,107 @@ describe("lorebook changes of a tab that is behind another device", () => {
         expect(draft.value).toEqual(elsewhere);
     });
 
+    it.each([
+        { elsewhere: "rewritten", id: "dragon" },
+        { elsewhere: "deleted", id: "dragon" },
+        { elsewhere: "deleted", id: undefined },
+    ])("keeps an entry (id: $id) $elsewhere on the other device, and Apply then saves this tab's edit", (theirs) => {
+        const dragon = entry("Dragon", theirs.id ? { id: theirs.id } : {});
+        const tower = entry("Tower", { id: "tower" });
+        return withRecoveredChanges(
+            async ({ fake, sync, chat, selection, drafts }) => {
+                const { useLocalLoreDraft } = await import("../localLoreDraft.svelte");
+                selection.selectCharacter("c");
+                chat.selectChat("c", "k");
+                const editor = useLocalLoreDraft();
+                flushSync();
+                const elsewhere = [{ ...tower, content: "Tower, theirs" }];
+                if (theirs.elsewhere === "rewritten") elsewhere.unshift({ ...dragon, content: "Theirs" });
+                saveElsewhere(fake, { localLore: elsewhere });
+                editor.value[0].content = "Mine";
+                flushSync();
+                const result = await sync.flushResources();
+                expect(stored(fake).localLore).toEqual(elsewhere);
+                expect(result).toEqual({ discarded: ["chats/c/k"], refused: [] });
+                expect(alerts.normal.mock.calls).toEqual([
+                    ["Not saved in K:\n- Chat lorebook: Dragon See Recovered changes"],
+                ]);
+                flushSync();
+                expect(editor.value).toEqual(elsewhere);
+
+                const [draft, ...more] = await drafts();
+                expect(more).toEqual([]);
+                const { applyRecoveryDraft } = await import("../journalRecovery");
+                expect(await applyRecoveryDraft(draft)).toEqual({ skipped: [] });
+                const mine = { ...dragon, id: theirs.id ?? expect.any(String), content: "Mine" };
+                const applied = [mine, { ...tower, content: "Tower, theirs" }];
+                // A deleted entry comes back behind the ones the list still has.
+                expect(stored(fake).localLore).toEqual(theirs.elsewhere === "deleted" ? applied.reverse() : applied);
+                expect(await drafts()).toEqual([]);
+            },
+            (fake) => saveElsewhere(fake, { localLore: [dragon, tower] }),
+        );
+    });
+
+    it("keeps an entry the other device rewrote when this tab deletes it, and takes the delete of one that is gone", async () => {
+        const [dragon, tower] = [entry("Dragon", { id: "dragon" }), entry("Tower", { id: "tower" })];
+        const { fake, sync, chat } = await boot((fake) => saveElsewhere(fake, { localLore: [dragon, tower] }));
+        const rewritten = [{ ...dragon, content: "Theirs" }, tower];
+        saveElsewhere(fake, { localLore: rewritten });
+        chat.setChatMeta(refK, { localLore: [tower] });
+        expect(await sync.flushResources()).toEqual({ discarded: ["chats/c/k"], refused: [] });
+        expect(stored(fake).localLore).toEqual(rewritten);
+        expect(chat.findChat(refK)!.localLore).toEqual(rewritten);
+
+        saveElsewhere(fake, { localLore: [tower] });
+        chat.setChatMeta(refK, { localLore: [tower] });
+        expect(await sync.flushResources()).toEqual({ discarded: [], refused: [] });
+        expect(stored(fake).localLore).toEqual([tower]);
+    });
+
+    it.each(["is held", "is lost", "never arrives"])(
+        "saves every edit of an entry when the first save %s while the person goes on",
+        async (outcome) => {
+            const { fake, sync, chat, selection } = await boot((fake) =>
+                saveElsewhere(fake, { localLore: [entry("Dragon"), entry("Tower")] }),
+            );
+            const { useLocalLoreDraft } = await import("../localLoreDraft.svelte");
+            selection.selectCharacter("c");
+            chat.selectChat("c", "k");
+            const { value } = useLocalLoreDraft();
+            flushSync();
+            const type = (content: string) => {
+                value[0].content = content;
+                flushSync();
+            };
+            if (outcome === "is held") fake.holdNextBatchResponse = true;
+            if (outcome === "is lost") fake.dropNextBatchResponse = true;
+            if (outcome === "never arrives")
+                fake.failNext = { status: 0, times: 1, match: (path) => path === "/api/resources/batch" };
+            // The first edit gives the entry its id.
+            for (const content of ["O", "One"]) type(content);
+            const flushing = sync.flushResources();
+            await advanceUntil(() => fake.batchCount() === 1);
+            for (const content of ["One two", "One", "One two three"]) type(content);
+            value.push(entry("Castle"));
+            flushSync();
+            value[2].content = "Castle, typed";
+            flushSync();
+            value.splice(1, 1);
+            flushSync();
+            // A reply that ends meanwhile writes the same chat.
+            fake.writeJobChatMeta("c", "k", { scriptstate: { $mood: "calm" } });
+            fake.releaseBatchResponse?.();
+            expect(await settleFlush(flushing)).toEqual({ discarded: [], refused: [] });
+            expect(await settleFlush(sync.flushResources())).toEqual({ discarded: [], refused: [] });
+            expect(stored(fake).localLore).toMatchObject([
+                { comment: "Dragon", content: "One two three" },
+                { comment: "Castle", content: "Castle, typed" },
+            ]);
+            expect(alerts.normal).not.toHaveBeenCalled();
+        },
+    );
+
     it("names the entries of a refused change as the lorebook shows them, at most five", async () => {
         const link = (id: string): loreBook => ({ ...entry("", { id }), key: "", mode: "child" });
         const { fake, sync, chat } = await boot((fake) => {

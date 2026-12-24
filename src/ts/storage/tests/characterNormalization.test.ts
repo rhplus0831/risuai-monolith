@@ -1,8 +1,9 @@
 import { expectNoChatWork } from "./expectNoChatWork";
-import { expectedMetaEdit } from "./expectedMetaEdit";
+import { expectedHeld, expectedMetaEdit } from "./expectedMetaEdit";
 import { tick } from "svelte";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { normalizeCharacter } from "../../../../shared/characters.ts";
+import { loreEntryNames } from "../../../../shared/chats.ts";
 import { warmMutationGraph } from "./mutationStoresHarness";
 import { createResourceSyncLifecycle } from "./resourceSyncLifecycle";
 import { type ServerFeedEvent, StoreBackedServer } from "./storeBackedServer";
@@ -654,9 +655,16 @@ describe("chat defaults on the client", () => {
         expect(mirrorMeta("c", "k")).toMatchObject({ name: "", note: "", localLore: [], fmIndex: -1 });
         await settle();
         // Sets of the defaults, no unset. The emptied list goes out as the entry it removes.
+        const [removed] = loreEntryNames("localLore", [{ key: "l" }]);
         expect(chatGroups(fake).flatMap((group: any) => group.ops)).toEqual([
             expectedMetaEdit({ name: "", note: "" }, { name: "named", note: "noted" }),
-            { op: "patchLore", field: "localLore", order: [], remove: [expect.any(String)] },
+            {
+                op: "patchLore",
+                field: "localLore",
+                order: [],
+                remove: [removed],
+                expect: expectedHeld({ [removed]: { key: "l" } }),
+            },
             { op: "meta", set: { fmIndex: -1 }, unset: [] },
         ]);
         expect(serverMeta("c", "k")).toEqual(mirrorMeta("c", "k"));

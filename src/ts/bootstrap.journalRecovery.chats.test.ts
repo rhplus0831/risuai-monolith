@@ -848,10 +848,10 @@ describe("boot recovery of chat lore changes", () => {
     const addElsewhere = () =>
         remoteChat([{ op: "meta", set: { localLore: [entry("Dragon"), entry("Tower"), castle] } }]);
 
-    /** Opens the chat, whose entries have no id yet, on a page that is current. */
-    async function openLore() {
+    /** Opens the chat, whose entries have no id unless given, on a page that is current. */
+    async function openLore(localLore = [entry("Dragon"), entry("Tower")]) {
         seedChats();
-        remoteChat([{ op: "meta", set: { localLore: [entry("Dragon"), entry("Tower")] } }]);
+        remoteChat([{ op: "meta", set: { localLore } }]);
         const page = await boot();
         await flush();
         await page.chat.ensureChatLoaded(ref());
@@ -899,6 +899,53 @@ describe("boot recovery of chat lore changes", () => {
         await flush();
         expect(storedLore()).toEqual([entry("Dragon"), entry("Tower"), castle]);
         expect(await second.journal.listDrafts()).toMatchObject([{ scope: "chat", target: "c\0chat" }]);
+    });
+
+    it.each(["sent", "unsent"])(
+        "keeps an entry rewritten elsewhere when a new page sends the %s edit of it",
+        async (state) => {
+            const dragon = entry("Dragon", "dragon");
+            const first = await openLore([dragon, entry("Tower")]);
+            if (state === "sent")
+                io.fetch = async (path, init) =>
+                    batchPath(path) ? Promise.reject(new TypeError("Lost")) : transport.fetch(path, init);
+            first.chat.setChatMeta(ref(), { localLore: [edited, entry("Tower")] });
+            if (state === "sent") {
+                await vi.advanceTimersByTimeAsync(500);
+                await drain();
+                io.fetch = transport.fetch;
+            } else await hideUnsent();
+            const second = await reload();
+            const theirs = [{ ...dragon, content: "Theirs" }, entry("Tower")];
+            remoteChat([{ op: "meta", set: { localLore: theirs } }]);
+            await flush();
+            expect(storedLore()).toEqual(theirs);
+            expect(await second.journal.listDrafts()).toMatchObject([{ scope: "chat", target: "c\0chat" }]);
+        },
+    );
+
+    it("keeps an entry rewritten elsewhere when an earlier build's row holds the whole list beside another field", async () => {
+        const dragon = entry("Dragon", "dragon");
+        const theirs = { ...dragon, content: "Theirs" };
+        seedChats();
+        remoteChat([{ op: "meta", set: { localLore: [dragon] } }]);
+        const op = { op: "meta" as const, set: { localLore: [edited], note: "Typed" } };
+        const { page } = await stageBootWrite({
+            scope: "chat",
+            target: "c\0chat",
+            layers: {
+                pending: {
+                    baseRevision: server.chat("c", "chat")!.revision,
+                    groupId: "whole-list",
+                    ops: [{ op, before: { value: { localLore: [dragon], note: "" } } }],
+                },
+            },
+        });
+        const current = await boot(page);
+        remoteChat([{ op: "meta", set: { localLore: [theirs] } }]);
+        await flush();
+        expect(storedLore()).toEqual([theirs]);
+        expect(await current.journal.listDrafts()).toMatchObject([{ scope: "chat", target: "c\0chat" }]);
     });
 });
 

@@ -1,11 +1,17 @@
-import { type ChatOp, type HeldExpectation, heldHash, type TextEditExpectation } from "../../../shared/chats.ts";
+import {
+    type ChatOp,
+    type HeldExpectation,
+    heldHash,
+    loreEntryNames,
+    type TextEditExpectation,
+} from "../../../shared/chats.ts";
 import type { Message } from "../../../shared/database.ts";
 import { textHash } from "../../../shared/textHash.ts";
 import { isPlainObject } from "../../../shared/valueKinds.ts";
 import type { JournalBefore } from "./draftJournal";
 
 /** The chat fields whose text a person writes: a change of one replaces only the value it started from. */
-const GUARDED_FIELDS = ["note", "name"];
+const GUARDED_FIELDS = ["note", "name", "localLore", "loreOverrides"];
 
 type Expectation = TextEditExpectation & Pick<Extract<ChatOp, { op: "meta" }>, "expect" | "expectMemos">;
 
@@ -34,6 +40,18 @@ export function expectationOf(op: ChatOp, before: JournalBefore | undefined): Ex
         // Not `candidatesRevision`: the server also raises that for this tab's own writes (the next message drops
         // the rerolls' snapshots), which the row held here may not show yet.
         return { ...textExpectation(row.data), expectCandidateId: row.candidates?.[row.selected ?? 0]?.id ?? null };
+    }
+    if (op.op === "patchLore") {
+        const list = held && (held[op.field] ?? []);
+        if (!Array.isArray(list)) return { expect: undefined };
+        const names = loreEntryNames(op.field, list);
+        // An entry the list lacks is new: the server may not hold one of its name.
+        return {
+            expect: hashesOf(
+                [...Object.keys(op.set ?? {}), ...(op.remove ?? [])],
+                Object.fromEntries(names.map((name, index) => [name, list[index]])),
+            ),
+        };
     }
     if (op.op !== "meta") return {};
     if (!held) return { expect: undefined, expectMemos: undefined };

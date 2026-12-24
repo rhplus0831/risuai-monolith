@@ -1324,7 +1324,14 @@ function prepareOp(raw: unknown, chatId: string): PreparedOp {
                     throw new ResourceValidationError("patchLore set entries must carry their matching lore id");
                 }
             }
-            return { op: "patchLore", field, order, set: serialize(set).stored as Record<string, unknown>, remove };
+            return {
+                op: "patchLore",
+                field,
+                order,
+                set: serialize(set).stored as Record<string, unknown>,
+                remove,
+                ...(raw.expect !== undefined ? { expect: prepareHeldExpectation(raw.expect, "patchLore.expect") } : {}),
+            };
         }
         case "setText":
             if (!isValidResourceId(raw.id) || typeof raw.text !== "string") {
@@ -3516,9 +3523,14 @@ export function createChatTables(
                     const set = op.set ?? {};
                     const order = new Set(op.order);
                     const remove = new Set(op.remove ?? []);
+                    const unseen = (name: string) => isUnseen(op.expect, name, stored.get(name));
+                    // The first edit of an entry named by its content removes that name and sets another one.
+                    const edited = (name: string) => name.startsWith("#") && Object.keys(set).length > 0;
                     if (
                         op.order.some((id) => !Object.hasOwn(set, id) && !stored.has(id)) ||
-                        [...stored.keys()].some((id) => !order.has(id) && !remove.has(id))
+                        [...stored.keys()].some((id) => !order.has(id) && !remove.has(id)) ||
+                        Object.keys(set).some(unseen) ||
+                        [...remove].some((name) => (stored.has(name) || edited(name)) && unseen(name))
                     )
                         conflictHere(row);
                     if (patchBase && summaryBefore === undefined)

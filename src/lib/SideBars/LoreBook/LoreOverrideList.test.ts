@@ -48,6 +48,7 @@ import { setCharacterWriteListener } from "src/ts/storage/records.svelte";
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import { selectCharacter } from "src/ts/storage/selection.svelte";
 import { chatWindowFixture } from "src/ts/storage/tests/chatWindowFixture";
+import { expectedHeld } from "src/ts/storage/tests/expectedMetaEdit";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 import LoreBookSetting from "./LoreBookSetting.svelte";
 import LoreOverrideList from "./LoreOverrideList.svelte";
@@ -1031,8 +1032,20 @@ it("moves an on orphan atomically with a fresh id, unchanged mode and no folder;
     expect(groups).toHaveLength(1);
     expect(groups[0]).toMatchObject({ characterId: ref.chaId, chatId: ref.chatId, baseRevision: revision });
     expect(groups[0].ops).toEqual([
-        { op: "patchLore", field: "localLore", order: [local.id, moved.id], set: { [moved.id!]: moved } },
-        { op: "patchLore", field: "loreOverrides", order: [off.entry.id], remove: [movable.entry.id] },
+        {
+            op: "patchLore",
+            field: "localLore",
+            order: [local.id, moved.id],
+            set: { [moved.id!]: moved },
+            expect: expectedHeld({ [moved.id!]: undefined }),
+        },
+        {
+            op: "patchLore",
+            field: "loreOverrides",
+            order: [off.entry.id],
+            remove: [movable.entry.id],
+            expect: expectedHeld({ [movable.entry.id!]: movable }),
+        },
     ]);
 
     click(button(strings.delete, orphanRow("Lost off")));

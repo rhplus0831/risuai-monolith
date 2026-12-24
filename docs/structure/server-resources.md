@@ -149,8 +149,8 @@ falls back to the frozen `lastInteraction`.
 - `omitUnchangedMessageIds` suppresses the `create` or `replace` id list, including on replay, unless ids changed.
   `setText`, `patchText`, `patchMessage` and a `remove` of one message check supplied `TextEditExpectation` fields (text
   length and hash, selected candidate id, candidate revision) against the stored row. A mismatch conflicts even on an
-  otherwise eligible by-id edit. So does a `meta` field or memo whose stored value has another `heldHash` than the op
-  names for it (`expect`, `expectMemos`). Removing a message or memo that is gone passes.
+  otherwise eligible by-id edit. So does a `meta` field, memo or lore entry whose stored value has another `heldHash`
+  than the op names for it (`expect`, `expectMemos`). Removing a message, memo or lore entry that is gone passes.
 - Conditional OOC merges keep the first answer. A stale metadata op skips each `hypaV2Data` or `supaMemoryData` set or
   unset superseded by a job since the base. Other eligible fields still apply. `rememberGroup` stores `refusedMeta`
   indices and refused memory fields for [Recovery Apply](draft-recovery.md#apply).

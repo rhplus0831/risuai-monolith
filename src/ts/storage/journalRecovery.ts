@@ -694,11 +694,11 @@ export function decideChatRecovery(
  * this send. A lore list goes as the entries it changed, since whole it would drop one saved elsewhere.
  */
 function replayedOp({ op, before }: JournalChatOp): ChatOp {
-    const sent = { ...op, ...expectationOf(op, before) } as ChatOp;
-    if (op.op !== "meta" || !op.set?.localLore || !before || !("value" in before)) return sent;
+    const naming = (sent: ChatOp) => ({ ...sent, ...expectationOf(sent, before) }) as ChatOp;
+    if (op.op !== "meta" || !op.set?.localLore || !before || !("value" in before)) return naming(op);
     // An older page can have journaled other fields in the same op, which then goes out as it is.
-    if (Object.keys(op.set).length > 1 || op.unset?.length || op.merge || op.mergeUnset) return sent;
-    return lorePatch("localLore", (before.value as Partial<Chat>).localLore, op.set.localLore) ?? sent;
+    if (Object.keys(op.set).length > 1 || op.unset?.length || op.merge || op.mergeUnset) return naming(op);
+    return naming(lorePatch("localLore", (before.value as Partial<Chat>).localLore, op.set.localLore) ?? op);
 }
 
 /**

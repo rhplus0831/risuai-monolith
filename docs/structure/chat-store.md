@@ -45,9 +45,10 @@
 - `setMessageText` can use `patchText` for a small edit to a long message. It requires the exact `baseLength` and
   `baseHash`.
 - `setChatMeta` sends `localLore` and `loreOverrides` as `patchLore`: the changed entries and the order, by `id` (an
-  override's `entry.id`) or by content hash without one (`loreEntryNames`). An unaccounted stored entry conflicts. The
-  refused change becomes a recovery draft, and the reload notice names it (`takeRefusedChanges`). Consecutive edits to
-  the same entries can fold if order and required stored ids agree.
+  override's `entry.id`) or by content hash without one (`loreEntryNames`). A stored entry the op leaves out conflicts,
+  and so does a changed one that is stored with another value or is gone. The refused change becomes a recovery draft,
+  and the reload notice names it (`takeRefusedChanges`). Consecutive edits to the same entries can fold if order and
+  required stored ids agree.
 - The journal keeps whole values (`journalForm`). It records an unanswered `patchText` resend as refused work for
   explicit recovery, since unconditional replay could overwrite text. A `patchLore` resend stays exact.
 - `chatWorkBody` requests `omitUnchangedMessageIds` on creates and replacements. A message id repair returns all ids by
@@ -79,8 +80,8 @@
   `textExpectation`. A stored row that differs conflicts the group, so the edit reaches
   [conflict recovery](resource-sync.md#chat-and-order-conflicts) instead of overwriting another writer or a switched
   candidate. `coalesce` folds two `setText` ops only when the second accepts the first's output.
-- A change of a chat's `name` or `note`, or of a memo, carries the `heldHash` of the value it replaced (`expect`,
-  `expectMemos`). A `patchMessage` of the text (a plugin's write) and a `remove` of one message carry the
+- A change of a chat's `name` or `note`, of a memo or of a lore entry carries the `heldHash` of the value it replaced
+  (`expect`, `expectMemos`). A `patchMessage` of the text (a plugin's write) and a `remove` of one message carry the
   `TextEditExpectation` of the row they replaced. `expectationOf` takes them from the
   [journal before value](draft-recovery.md#chat-journal) when the op leaves the queue. Another stored value conflicts
   the group in the same way.

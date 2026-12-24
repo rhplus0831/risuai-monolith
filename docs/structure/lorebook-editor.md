@@ -158,9 +158,10 @@
   for copying and is pasted again after the reply. A job that replaces the lore list under an open popup closes it the
   same way. Popup text lives only in the popup, so a reload or a closed tab loses it, fenced or not. Decision: Lore
   Popup Through a Fence, Limitations, [archive](../archived-plan/README.md).
-- A chat lore change made from a list that lacks a stored entry is [refused whole](chat-store.md#chat-writes), not
-  merged. This includes a popup close or inline edit made after the fence falls but before the tab installed a job's new
-  entry, or after a feed retirement hid that job. Decision: owner, 2026-12-25.
+- A chat lore change made from a list that lacks a stored entry, or of an entry that another writer changed or removed,
+  is [refused whole](chat-store.md#chat-writes), not merged. This includes a popup close or inline edit made after the
+  fence falls but before the tab installed a job's entries, or after a feed retirement hid that job. Two devices that
+  only reorder entries do not conflict: the later order wins. Decision: owner, 2026-12-25.
 
 ### Gotchas
 
