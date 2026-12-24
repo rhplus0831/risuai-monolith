@@ -57,7 +57,7 @@ import CharConfig from "./CharConfig.svelte";
 import { inlayScreenGenData } from "../../../shared/characters.ts";
 import { changeSelect } from "src/lib/UI/tests/changeSelect";
 import { language } from "src/lang";
-import { alertError } from "src/ts/alert";
+import { alertConfirm, alertError } from "src/ts/alert";
 import { countTokens, tokenCountInput } from "src/ts/tokenizer";
 import { setCurrentChatMeta } from "src/ts/storage/chatEdits";
 import { assembleChats, currentChatRef, selectedChat } from "src/ts/storage/chatStore.svelte";
@@ -940,17 +940,15 @@ describe("CharConfig greeting and bias rows", () => {
 
     function renderRows(fields: { alternateGreetings?: string[]; bias?: [string, number][] }) {
         installFlatDatabaseWithChats({
-            characters: [
-                {
-                    ...createBlankChar(),
-                    additionalData: { creator: "", character_version: "" },
-                    depth_prompt: { depth: 0, prompt: "" },
-                    ...fields,
-                    chaId: "c1",
-                    chatPage: 0,
-                    chats: [{ id: "k1", name: "K", note: "", localLore: [], message: [] }],
-                },
-            ],
+            characters: ["1", "2"].map((n) => ({
+                ...createBlankChar(),
+                additionalData: { creator: "", character_version: "" },
+                depth_prompt: { depth: 0, prompt: "" },
+                ...structuredClone(fields),
+                chaId: `c${n}`,
+                chatPage: 0,
+                chats: [{ id: `k${n}`, name: "K", note: "", localLore: [], message: [] }],
+            })),
         });
         selectCharacter("c1");
         CharConfigSubMenu.set(2);
@@ -990,6 +988,9 @@ describe("CharConfig greeting and bias rows", () => {
         const areas = () => [...target.querySelectorAll<HTMLTextAreaElement>('tr textarea[placeholder="..."]')];
         const shown = () => areas().map((area) => area.value);
         const stored = () => plain(editedCharacter().alternateGreetings);
+        /** Another device's list for the edited character. */
+        const storeGreetings = (alternateGreetings: string[]) =>
+            applyRawCharacter("c1", { ...plain(editedCharacter()), alternateGreetings });
         const press = (area: HTMLElement, icon: string) => {
             area.closest("tr")!.querySelector<HTMLButtonElement>(`button:has(svg.lucide-${icon})`)!.click();
             flushSync();
@@ -1003,9 +1004,67 @@ describe("CharConfig greeting and bias rows", () => {
 
         beforeEach(() => {
             textArea.real = true;
+            vi.mocked(alertConfirm).mockClear();
         });
         afterEach(() => {
             textArea.real = false;
+        });
+
+        it("asks before a greeting with text is deleted, and deletes an empty one at once", async () => {
+            renderRows({ alternateGreetings: ["written", ""] });
+            vi.mocked(alertConfirm).mockResolvedValueOnce(false);
+            press(areas()[0], "trash");
+            await settle();
+            expect(stored()).toEqual(["written", ""]);
+            expect(alertConfirm).toHaveBeenCalledExactlyOnceWith(language.altGreetRemoveConfirm);
+
+            press(areas()[1], "trash");
+            expect(stored()).toEqual(["written"]);
+            expect(alertConfirm).toHaveBeenCalledOnce();
+
+            vi.mocked(alertConfirm).mockResolvedValueOnce(true);
+            press(areas()[0], "trash");
+            await settle();
+            expect(stored()).toEqual([]);
+        });
+
+        it("deletes each greeting it asked about once when quick taps queue several questions", async () => {
+            renderRows({ alternateGreetings: ["same", "same", "other"] });
+            for (const row of [0, 0, 2]) {
+                vi.mocked(alertConfirm).mockResolvedValueOnce(true);
+                press(areas()[row], "trash");
+            }
+            await settle();
+            expect(alertConfirm).toHaveBeenCalledTimes(3);
+            expect(stored()).toEqual(["same"]);
+        });
+
+        it.each<[string, () => void]>([
+            ["another device rewrites it", () => storeGreetings(["rewritten", "b"])],
+            ["another device moves it", () => storeGreetings(["b", "a"])],
+            ["another character is selected", () => selectCharacter("c2")],
+            [
+                "the editor closes and another character is selected",
+                () => {
+                    void unmount(instance!);
+                    instance = null;
+                    selectCharacter("c2");
+                },
+            ],
+        ])("deletes nothing on a yes when %s while the question is open", async (_, change) => {
+            renderRows({ alternateGreetings: ["a", "b"] });
+            let answer!: (yes: boolean) => void;
+            vi.mocked(alertConfirm).mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+            press(areas()[0], "trash");
+            expect(stored()).toEqual(["a", "b"]);
+            change();
+            flushSync();
+            const greetings = () =>
+                plain(characterList().map((entry) => (entry as ClientCharacter).alternateGreetings));
+            const before = greetings();
+            answer(true);
+            await settle();
+            expect(greetings()).toEqual(before);
         });
 
         it.each([
@@ -1013,12 +1072,14 @@ describe("CharConfig greeting and bias rows", () => {
             ["first", 0, ["middle", ""]],
         ] as const)(
             "deleting the %s greeting while its text is edited leaves the others unchanged",
-            (_, index, left) => {
+            async (_, index, left) => {
                 renderRows({ alternateGreetings: ["", "middle", ""] });
                 const area = areas()[index];
                 type(area, "typed");
                 const commit = commitWhenDetached(area);
+                vi.mocked(alertConfirm).mockResolvedValueOnce(true);
                 press(area, "trash");
+                await settle();
 
                 expect(stored()).toEqual(left);
                 expect(shown()).toEqual(left);
@@ -1048,7 +1109,7 @@ describe("CharConfig greeting and bias rows", () => {
             press(areas()[0], "arrow-down");
             expect(shown()).toEqual(["b", "a"]);
             for (const greetings of [["b", "", "", "c"], ["only"], [], ["", ""]]) {
-                applyRawCharacter("c1", { ...plain(editedCharacter()), alternateGreetings: greetings });
+                storeGreetings(greetings);
                 flushSync();
                 expect(shown()).toEqual(greetings);
             }

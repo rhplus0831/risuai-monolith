@@ -180,18 +180,22 @@ it.each([
     { chatId: "latest", expectedIndex: -1 },
     { chatId: "canal-chat", expectedIndex: 0 },
     { chatId: "missing-card-chat", expectedIndex: 0 },
-])("deleting a main-card greeting resets $chatId only when it follows the main card", ({ chatId, expectedIndex }) => {
-    const head = selectAlternateGreeting(chatId);
-    CharConfigSubMenu.set(2);
-    render();
+])(
+    "deleting a main-card greeting resets $chatId only when it follows the main card",
+    async ({ chatId, expectedIndex }) => {
+        const head = selectAlternateGreeting(chatId);
+        CharConfigSubMenu.set(2);
+        render();
 
-    const greeting = [...target.querySelectorAll("textarea")].find((input) => input.value === "At the dock")!;
-    [...greeting.closest("tr")!.querySelectorAll("button")].at(-1)!.click();
-    flushSync();
+        const greeting = [...target.querySelectorAll("textarea")].find((input) => input.value === "At the dock")!;
+        vi.mocked(alertConfirm).mockResolvedValueOnce(true);
+        [...greeting.closest("tr")!.querySelectorAll("button")].at(-1)!.click();
+        await settle();
 
-    expect(head.alternateGreetings).toEqual([]);
-    expect(findChat({ chaId, chatId })?.fmIndex).toBe(expectedIndex);
-});
+        expect(head.alternateGreetings).toEqual([]);
+        expect(findChat({ chaId, chatId })?.fmIndex).toBe(expectedIndex);
+    },
+);
 
 it("shows the restricted editor for a private head and restores Display on return", () => {
     CharConfigSubMenu.set(1);

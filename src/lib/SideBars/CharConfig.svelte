@@ -627,15 +627,21 @@
         currentCharacter.alternateGreetings = alternateGreetings;
     }
 
-    function removeAlternateGreeting(rowKey: number) {
+    async function removeAlternateGreeting(rowKey: number) {
+        const chaId = currentCharacter.chaId;
+        const greeting = currentCharacter.alternateGreetings[greetingRowKeys.indexOf(rowKey)];
+        if (greeting && !(await alertConfirm(language.altGreetRemoveConfirm))) return;
+        // While it asked, the character or its list may have changed: only the greeting asked about is deleted.
         const index = greetingRowKeys.indexOf(rowKey);
-        if (index === -1) return;
+        const character = selectedCharacter();
+        if (index === -1 || character?.chaId !== chaId || character.type !== "character") return;
+        if (character.alternateGreetings[index] !== greeting) return;
         const ref = currentChatRef();
         if (ref && chatFollowsHead(ref)) setChatMeta(ref, { fmIndex: -1 });
         setGreetingRowKeys(greetingRowKeys.filter((key) => key !== rowKey));
-        let alternateGreetings = currentCharacter.alternateGreetings;
+        let alternateGreetings = character.alternateGreetings;
         alternateGreetings.splice(index, 1);
-        currentCharacter.alternateGreetings = alternateGreetings;
+        character.alternateGreetings = alternateGreetings;
     }
 </script>
 

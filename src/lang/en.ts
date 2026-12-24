@@ -1392,6 +1392,7 @@ export const languageEnglish = {
     streamingDisplayOptimizationBalanced: "Balanced",
     streamingDisplayOptimizationStrong: "Strong",
     altGreet: "Alternative First Messages",
+    altGreetRemoveConfirm: "Delete this alternative first message?\n\nThis cannot be undone.",
     scripts: "Scripts",
     settings: "Settings",
     selective: "Selective",

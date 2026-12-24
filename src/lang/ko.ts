@@ -1395,6 +1395,7 @@ export const languageKorean = {
     streamingDisplayOptimizationBalanced: "균형",
     streamingDisplayOptimizationStrong: "강함",
     altGreet: "추가 첫 메시지",
+    altGreetRemoveConfirm: "이 추가 첫 메시지를 삭제할까요?\n\n이 작업은 되돌릴 수 없습니다.",
     scripts: "스크립트",
     settings: "설정",
     selective: "멀티플 키",
