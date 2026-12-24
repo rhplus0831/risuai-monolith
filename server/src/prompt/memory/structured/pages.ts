@@ -729,6 +729,9 @@ export function currentSectionLines(body: string): string[] {
 /** The first colon that names a line's item: not the one of a time. */
 const NAMING_COLON = /(?<!\d)[:：]|[:：](?!\d)/;
 
+/** The label of an old line that names no item: its beginning. */
+export const lineLabel = (line: string): string => clampText(line, 48).trim();
+
 /**
  * `entries` with the lines of `sections` added, old list sections of the same page: each line is an entry
  * with the section's evidence and marks. A line that names its item (`- <name>: <value>`) gives the label,
@@ -755,7 +758,7 @@ export function withSectionLines(
             const name = item.slice(0, Math.max(0, colon)).trim();
             const value = item.slice(colon + 1).trim();
             const named = name !== "" && name.length <= LIMITS.labelChars && value !== "";
-            const label = named ? name : clampText(item, 48).trim();
+            const label = named ? name : lineLabel(item);
             const text = `${disputed}${named ? value : item}`;
             const key = pageEntryKey(slot, label);
             const same = added.get(key);

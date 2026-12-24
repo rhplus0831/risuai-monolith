@@ -18,6 +18,7 @@ import {
     threadLine,
 } from "./card.ts";
 import type { Lane, LaneCandidate } from "./lanes.ts";
+import { withSectionLines } from "./pages.ts";
 
 const candidate = (lane: LaneCandidate["lane"], id: string, line: string, order = 0): LaneCandidate => ({
     lane,
@@ -965,6 +966,31 @@ describe("structured memory card", () => {
         );
         expect(rendered).toBe(
             '[m:ada] Ada | currentState: At the gate | relationships: - Ben: Trusted ally - Gatekeeper (disputed): Suspects him | knows: "The key is silver"',
+        );
+    });
+
+    it("says each line of an old list section once after it became an entry", () => {
+        const goals = [
+            "Find the key",
+            "Guard the harbor until Ben comes back and the lighthouse burns again",
+            // A name that happens to begin its value still names the item.
+            "Will: Will return at dawn",
+        ];
+        const section = {
+            heading: "goals",
+            body: goals.map((goal) => `- ${goal}`).join("\n"),
+            locked: false,
+            updatedAt: 1,
+            provenance: [],
+            sources: [],
+        };
+        const entries = [
+            ...withSectionLines([], [section], () => "goal"),
+            { slot: "goals", label: "Ben", text: "Ben", targetTitle: "Captain", disputed: true },
+        ];
+        const parts = { present: [], sections: [], entries, knowledge: [], unaware: [] };
+        expect(pageLine({ id: "ada", title: "Ada" }, parts)).toBe(
+            `[m:ada] Ada | goals: ${["Ben (Captain) (disputed)", ...goals].map((goal) => `- ${goal}`).join("; ")}`,
         );
     });
 

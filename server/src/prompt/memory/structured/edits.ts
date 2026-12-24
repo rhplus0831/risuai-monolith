@@ -608,9 +608,11 @@ function applyEntryEdit(
     const text = edit.text ?? before!.text;
     if (!label || label.length > LIMITS.labelChars || !text.trim() || text.length > LIMITS.sectionBodyChars)
         throw new MemoryEditRefusal("invalid", "Entry label and text must be nonblank and within their limits");
+    // The lines of the slot's old section become entries in this write, so their names are taken too.
+    const named = withSectionLines(entries, legacySections, () => "");
     if (
         (!before && entries.length >= LIMITS.entriesPerPage) ||
-        entries.some((item) => item !== before && pageEntryKey(item.slot, item.label) === pageEntryKey(slot, label))
+        named.some((item) => item !== before && pageEntryKey(item.slot, item.label) === pageEntryKey(slot, label))
     )
         throw new MemoryEditRefusal("invalid", "The page has no room for this entry or already has its label");
     if (

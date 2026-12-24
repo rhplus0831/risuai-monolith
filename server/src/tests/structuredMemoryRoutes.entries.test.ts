@@ -87,6 +87,21 @@ it("applies entryAdd, entryEdit, entryLock, entryKeep, entryRelease, and entryDe
         400,
     );
 
+    // Rejects the name of a line in the slot's old section, which the write would turn into an entry
+    await answer(
+        await s.json(`${base}/edits`, {
+            revision,
+            edit: {
+                kind: "entryAdd",
+                pageId: "locked-char",
+                slot: "goals",
+                label: "old legacy goal",
+                text: "New goal",
+            },
+        }),
+        400,
+    );
+
     // Rejects adding entry into locked legacy slot, even after initializing another slot
     const addedGoalOnLegacy = await answer(
         await s.json(`${base}/edits`, {

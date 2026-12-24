@@ -27,6 +27,7 @@ import {
     type ReadEntry,
     spendLanes,
 } from "./lanes.ts";
+import { lineLabel } from "./pages.ts";
 
 /**
  * The memory card: a stable part, an optional mid-term part, and a volatile part, each one text the
@@ -266,9 +267,15 @@ export function knowledgeClause({ fact, stance, privateTo = [] }: PageKnowledge)
 export const relationshipClause = ({ label, standing, disputed }: PageLineRelationship) =>
     `${label}${disputed ? " (disputed)" : ""}: ${standing}`;
 
-/** A list item by its label and, when that names something else, its target page. */
-export const entryClause = ({ label, text, targetTitle, disputed }: Omit<PageLineEntry, "slot">) =>
-    `${label}${targetTitle && targetTitle.toLowerCase() !== label.toLowerCase() ? ` (${targetTitle})` : ""}${disputed ? " (disputed)" : ""}: ${text}`;
+/**
+ * A list item by its label and, when that names something else, its target page. A label that only repeats
+ * the text or, as an old line's does, its beginning is left out.
+ */
+export const entryClause = ({ label, text, targetTitle, disputed }: Omit<PageLineEntry, "slot">) => {
+    const target = targetTitle && targetTitle.toLowerCase() !== label.toLowerCase() ? ` (${targetTitle})` : "";
+    const marks = `${target}${disputed ? " (disputed)" : ""}`;
+    return label === text || label === lineLabel(text) ? `${text}${marks}` : `${label}${marks}: ${text}`;
+};
 
 const slotRank = (order: readonly string[] | undefined, name: string): number => {
     if (!order) return Number.MAX_SAFE_INTEGER;
