@@ -609,3 +609,58 @@ it.each([
         ]);
     },
 );
+
+it.each([
+    { changedElsewhere: false, outcome: "keeps" },
+    { changedElsewhere: true, outcome: "reports the loss of" },
+])(
+    "$outcome a plugin setting typed while another plugin's removal waits (changed elsewhere too: $changedElsewhere)",
+    async ({ changedElsewhere }) => {
+        const { fake, settings, sync, collectionStore } = await boot();
+        const { alertReloadNotice } = await import("../../alert");
+        const { language } = await import("src/lang");
+        const { pluginFixture } = await import("../../plugins/tests/pluginsMock");
+        const remove = pluginFixture("Remove");
+        const keep = { ...pluginFixture("Keep"), realArg: { key: "old", other: "old" } };
+        settings.plugins = [remove, keep];
+        await sync.flushResources();
+        const baseRevision = fake.record("plugins", "main")!.revision;
+
+        const answer = deferred<void>();
+        const dispatch = authFetch.getMockImplementation()!;
+        authFetch.mockImplementation(async (path, init, options) => {
+            if (path !== "/api/plugins/uninstall") return dispatch(path, init, options);
+            fake.set("plugins", "main", [keep]);
+            const { revision } = fake.record("plugins", "main")!;
+            if (changedElsewhere) fake.set("plugins", "main", [{ ...keep, realArg: { key: "theirs", other: "old" } }]);
+            await answer.promise;
+            return Response.json({
+                version: 1,
+                epoch: fake.store.epoch(),
+                // Without the removed names the record is read back, with what another device saved since.
+                plugins: {
+                    state: "changed",
+                    baseRevision,
+                    revision,
+                    removedKeys: changedElsewhere ? null : [remove.name],
+                },
+                pluginStorage: { state: "absent", revision: null },
+                removedPluginCount: 1,
+                removedOwnedCount: 0,
+            } satisfies PluginUninstallResult);
+        });
+
+        const pending = sync.uninstallPluginWithStorage(remove.name, { deleteOwnedStorage: false });
+        await vi.advanceTimersByTimeAsync(0);
+        collectionStore.setPluginArgument(keep.name, "key", "typed");
+        answer.resolve();
+        await expect(pending).resolves.toBe(true);
+        await settleFlush(sync.flushResources());
+
+        const expected = [{ ...keep, realArg: { key: changedElsewhere ? "theirs" : "typed", other: "old" } }];
+        expect(settings.plugins).toEqual(expected);
+        expect(fake.record("plugins", "main")!.data).toEqual(expected);
+        if (changedElsewhere) expect(alertReloadNotice).toHaveBeenCalledExactlyOnceWith(language.resourceReloaded);
+        else expect(alertReloadNotice).not.toHaveBeenCalled();
+    },
+);

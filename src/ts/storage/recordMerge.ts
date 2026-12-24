@@ -6,7 +6,8 @@ import type { CollectionKind, SectionKind } from "../../../shared/sections.ts";
 /**
  * Pure three-way record merge policy; no mirror is changed here. A unit is a whole field value,
  * a declared coupled tuple (`SECTION_MERGE_GROUPS`, `CHARACTER_MERGE_GROUPS`), or a whole id-addressed
- * item (`COLLECTION_MERGE_POLICIES`). Objects/arrays inside a field stay atomic. One changed side
+ * item (`COLLECTION_MERGE_POLICIES`). Objects/arrays inside a field stay atomic. An installed plugin is
+ * addressed by name and merges by field and argument (`mergePlugin`). One changed side
  * wins, equal unit values converge, and differing concurrent values conflict. Absence differs from `null`.
  * Required lists cannot merge to empty: no client default is manufactured. The adapter in
  * `src/ts/storage/resourceSync.svelte.ts` validates and detaches the complete result before applying
@@ -84,7 +85,7 @@ const COLLECTION_MERGE_POLICIES = {
     translatorPresets: "selectedItems",
     hypaV3Presets: "selectedItems",
     loreBook: "whole",
-    plugins: "whole",
+    plugins: "plugins",
     hotkeys: "whole",
     authRefreshes: "whole",
     characterOrder: "whole",
@@ -165,11 +166,21 @@ export function mergeCharacterFields(base: Fields, theirs: Fields, ours: Fields,
     return mergeFields(base, theirs, ours, CHARACTER_MERGE_GROUPS, mergeCharacterField, undefined, overrule);
 }
 
-/** Only explicitly id-addressed kinds participate in item merging. */
+/** Only explicitly id-addressed kinds and the installed plugins participate in item merging. */
 export function isItemMergeKind(kind: string): kind is keyof typeof COLLECTION_MERGE_POLICIES {
     if (!Object.hasOwn(COLLECTION_MERGE_POLICIES, kind)) return false;
     const policy = COLLECTION_MERGE_POLICIES[kind as keyof typeof COLLECTION_MERGE_POLICIES];
-    return policy === "items" || policy === "nonemptyItems" || policy === "selectedItems";
+    return policy === "items" || policy === "nonemptyItems" || policy === "selectedItems" || policy === "plugins";
+}
+
+/** An installed plugin merges by field and its settings by argument: they are typed one at a time. */
+function mergePlugin(base: unknown, theirs: unknown, ours: unknown): unknown {
+    const byField = (b: unknown, t: unknown, o: unknown, mergeField?: Parameters<typeof mergeFields>[4]) => {
+        const whole = mergeUnit(b, t, o);
+        if (whole !== CONFLICT || !isPlainObject(b) || !isPlainObject(t) || !isPlainObject(o)) return whole;
+        return mergeFields(b, t, o, [], mergeField) ?? CONFLICT;
+    };
+    return byField(base, theirs, ours, (field, b, t, o) => (field === "realArg" ? byField : mergeUnit)(b, t, o));
 }
 
 /**
@@ -179,14 +190,21 @@ export function isItemMergeKind(kind: string): kind is keyof typeof COLLECTION_M
  * Start from the winning side's full id order, then append unseen ids from the other side.
  * Unchanged items can accept the other side's deletion.
  */
-function mergeItems(base: unknown, theirs: unknown, ours: unknown, overrule?: Overrule): Fields[] | null {
-    const [baseIds, theirIds, ourIds] = [itemIds(base), itemIds(theirs), itemIds(ours)];
+function mergeItems(
+    base: unknown,
+    theirs: unknown,
+    ours: unknown,
+    overrule?: Overrule,
+    key: "id" | "name" = "id",
+    mergeItem = mergeUnit,
+): Fields[] | null {
+    const [baseIds, theirIds, ourIds] = [itemIds(base, key), itemIds(theirs, key), itemIds(ours, key)];
     if (!baseIds || !theirIds || !ourIds) return null;
     const byId = (list: unknown, ids: string[]) => new Map(ids.map((id, index) => [id, (list as Fields[])[index]]));
     const [saved, remote, local] = [byId(base, baseIds), byId(theirs, theirIds), byId(ours, ourIds)];
     const merged = new Map<string, Fields>();
     for (const id of new Set([...baseIds, ...theirIds, ...ourIds])) {
-        let value = mergeUnit(saved.get(id) ?? ABSENT, remote.get(id) ?? ABSENT, local.get(id) ?? ABSENT);
+        let value = mergeItem(saved.get(id) ?? ABSENT, remote.get(id) ?? ABSENT, local.get(id) ?? ABSENT);
         if (value === CONFLICT) {
             if (!overrule) return null;
             overrule([id]);
@@ -237,8 +255,10 @@ export function mergeItemCollection(
     const policy = COLLECTION_MERGE_POLICIES[kind];
     if (policy === "selectedItems")
         return mergeSelectedItems(base === ABSENT ? { items: [] } : base, theirs, ours, overrule);
+    const saved = base === ABSENT ? [] : base;
+    if (policy === "plugins") return mergeItems(saved, theirs, ours, overrule, "name", mergePlugin);
     if (policy !== "items" && policy !== "nonemptyItems") return null;
-    const items = mergeItems(base === ABSENT ? [] : base, theirs, ours, overrule);
+    const items = mergeItems(saved, theirs, ours, overrule);
     return items && (items.length > 0 || policy === "items") ? items : null;
 }
 

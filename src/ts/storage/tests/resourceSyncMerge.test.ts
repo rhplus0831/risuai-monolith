@@ -1540,12 +1540,67 @@ describe("item lists: this tab's adds over another tab's list", () => {
         expect(names(h.settings.presets)).toEqual(["p1", "theirs"]);
     });
 
-    it("conflicts as before for a kind outside the set (plugins), even for disjoint adds with valid ids", async () => {
-        const h = await boot();
-        const collection: CollectionStore = await import("../collectionStore.svelte");
-        h.remote("plugins", "main", (data) => data.push({ id: "q", name: "theirs" }));
-        collection.upsertPlugin({ id: "p", name: "mine" });
-        await discarded(h, "plugins");
-        expect(names(h.settings.plugins)).toEqual(["theirs"]);
+    it("conflicts as before for a kind outside the set (input hooks), even for disjoint adds with valid ids", async () => {
+        const h = await boot({ prepare: (fake) => fake.set("inputHooks", "main", []) });
+        h.remote("inputHooks", "main", (data) => data.push({ id: "q", name: "theirs" }));
+        h.settings.inputHooks = [{ id: "p", name: "mine" }] as any;
+        await discarded(h, "inputHooks");
+        expect(names(h.settings.inputHooks)).toEqual(["theirs"]);
+    });
+
+    describe("installed plugins", () => {
+        const plugin = (name: string, realArg: Record<string, unknown>) => ({ name, enabled: true, realArg });
+        const saved = [plugin("A", { x: "old", y: "old" }), plugin("B", { key: "old", "": 1 }), plugin("Gone", {})];
+        async function bootPlugins(rows: unknown[] = saved) {
+            const h = await boot({ prepare: (fake) => fake.set("plugins", "main", rows) });
+            const collection: CollectionStore = await import("../collectionStore.svelte");
+            return { ...h, collection };
+        }
+
+        it("keeps typed settings beside another tab's changes to other settings, fields and rows", async () => {
+            const { fake, sync, settings, remote, changed, collection } = await bootPlugins();
+            remote("plugins", "main", (data) => {
+                data[0].realArg.x = "theirs";
+                data[1].enabled = false;
+                data.push(plugin("C", { c: "theirs" }));
+            });
+            const theirs = fake.get("plugins", "main")!.revision;
+            collection.setPluginArgument("A", "y", "mine");
+            collection.setPluginArgument("B", "key", "typed");
+            collection.upsertPlugin({ ...plugin("D", { d: "mine" }), script: "" });
+            settings.plugins.splice(2, 1);
+
+            expect((await sync.flushResources()).discarded).toEqual([]);
+            expect(plain(settings.plugins)).toMatchObject([
+                plugin("A", { x: "theirs", y: "mine" }),
+                { ...plugin("B", { key: "typed", "": 1 }), enabled: false },
+                plugin("C", { c: "theirs" }),
+                plugin("D", { d: "mine" }),
+            ]);
+            expect(fake.data("plugins", "main")).toEqual(plain(settings.plugins));
+            expect(fake.batchBodies()[1].ops).toEqual([
+                expect.objectContaining({ kind: "plugins", id: "main", baseRevision: theirs }),
+            ]);
+            noNotice();
+            expect(changed).toEqual(["plugins/main"]);
+            await idle(fake, sync);
+        });
+
+        it.each<[string, (data: any[]) => void]>([
+            ["changed the same setting", (data) => (data[1].realArg.key = "theirs")],
+            ["removed the plugin", (data) => data.splice(1, 1)],
+        ])("conflicts when the other tab %s", async (_case, change) => {
+            const h = await bootPlugins();
+            h.remote("plugins", "main", change);
+            h.collection.setPluginArgument("B", "key", "typed");
+            await discarded(h, "plugins");
+        });
+
+        it("conflicts when two rows share a name", async () => {
+            const h = await bootPlugins([...saved, plugin("B", { key: "second" })]);
+            h.remote("plugins", "main", (data) => (data[0].realArg.x = "theirs"));
+            h.collection.setPluginArgument("Gone", "key", "typed");
+            await discarded(h, "plugins");
+        });
     });
 });

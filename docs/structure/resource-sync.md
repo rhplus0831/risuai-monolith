@@ -165,6 +165,8 @@ wrappers.
   by id, including independent additions. One folder's name and membership conflict as a unit. Differing edits to it
   take the [server record](#conflicts). Moves into separate folders can retain both memberships. `folderOfItem` in
   `shared/itemFolders.ts` resolves by folder order.
+- Installed plugins merge by name, a row by field and its `realArg` by argument (`mergePlugin`). Repeated names or the
+  same argument changed on both sides take the server list.
 - `mergePluginStorage` and `mergePluginNamespace` distinguish whole keys from reserved dictionaries.
   `onPluginStorageDiscarded` reports replaced keys after settlement. `benignChanges` adds local `statics` increments to
   server counts on a best-effort basis.
@@ -249,7 +251,8 @@ deferred hydrations replay on release.
 - Check the held revision, unique name and `expectedRow` again in `beforeDispatch`. Pending writes, doubt, quarantine or
   newer feed or hydration notices on either `plugins` or `pluginStorage` block dispatch.
 - Keep unchanged records at the acknowledged revision. Apply removal summaries only on the exact base. Otherwise read
-  back under the hold. Concurrent edits merge through `mergeConcurrentChange` or become conflict drafts.
+  back under the hold. Concurrent edits merge through `mergeConcurrentChange`; a conflict takes the server record with
+  the reload notice, as neither kind is [journaled](draft-recovery.md#eligibility).
 - Failures reach the caller. Except on epoch mismatch, 409 or `notSent`, queue both records in `remoteRecords` for
   refresh (`readback: true`).
 

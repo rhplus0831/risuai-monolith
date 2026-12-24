@@ -7016,6 +7016,8 @@ export async function uninstallPluginWithStorage(
                 if (!mergeConcurrentChange(item, target)) {
                     if (abandoned) queueConflictDraft(abandoned);
                     acceptRemote(item, true);
+                    // No draft holds a plugin's settings or data, so their loss is at least told.
+                    showReloadedNotice();
                 } else if (projectRecord(kind, SINGLETON_RESOURCE_ID) === persisted.get(target)?.text) {
                     settle(target, generation);
                     dirty.delete(target);
