@@ -772,6 +772,23 @@ describe("a manual trigger job", () => {
         SLOW,
     );
 
+    it("removes the message a Lua script counts back to, and none when the chat is shorter", async () => {
+        const left = async (index: string, message: string[]) => {
+            const chaId = await seedCharacter({
+                triggers: [
+                    trig("cut", [{ type: "triggerlua", code: `function cut(id) removeChat(id, ${index}) end` }]),
+                ],
+                chat: { message: message.map((data) => ({ role: "user", data, chatId: data })) },
+            });
+            expect((await runManual(chaId, "cut")).terminal?.type).toBe("done");
+            return (await readChat(chaId)).data.message.map((m: any) => m.data);
+        };
+        expect(await left("-2", ["just sent"])).toEqual(["just sent"]);
+        expect(await left("-2", ["a", "b", "c"])).toEqual(["a", "c"]);
+        expect(await left("3", ["a", "b", "c"])).toEqual(["a", "b", "c"]);
+        expect(await left("nil", ["a", "b", "c"])).toEqual(["b", "c"]);
+    });
+
     it(
         "ends the job on a Lua load failure, but logs a handler's own error and runs the trigger's next effect",
         async () => {

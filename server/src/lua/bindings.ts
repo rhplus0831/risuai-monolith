@@ -1771,7 +1771,10 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
                 return undefined;
             }
             if (working) {
-                working.chat.message.splice(index as number, 1);
+                const copy = working.chat.message;
+                const at = Math.trunc(index as number) || 0;
+                // `splice` takes the first message for a position before it, where `.at()` below finds none.
+                if (at >= -copy.length) copy.splice(at, 1);
                 return undefined;
             }
             const message = messages().at(index as number);
