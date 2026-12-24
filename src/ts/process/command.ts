@@ -44,6 +44,9 @@ import { runServerManualTrigger } from "./serverCommands";
  * one's argument, and is that argument when it has none. `false` means the line
  * contains an unknown command, even when an earlier part of it ran: the screen then sends the line as
  * ordinary text. `/send` only appends a user message; it does not generate.
+ *
+ * Throws, before any command ran, when the line works from the chat's end and the chat does not end with
+ * the message this tab held last: the screen shows the error and keeps the line.
  */
 export async function processMultiCommand(command: string, ref: ChatRef | null = currentChatRef()) {
     const release = ref ? pinChat(ref) : null;
@@ -73,13 +76,15 @@ async function processPinnedCommands(command: string, ref: ChatRef | null) {
         }
     }
     splited.push(command.slice(lastIndex));
+    // The first command's load can bring messages behind the last one that was on screen.
+    const shown = ref && splited.some(worksFromEnd) ? { last: findChat(ref)?.message.at(-1)?.chatId } : null;
     for (let i = 0; i < splited.length; i++) {
         if (i > 0 && ref && (!findChat(ref) || !isActiveChat(ref))) {
             // The chat was deleted or trashed while an earlier command waited: the line is consumed, not sent.
             return "";
         }
         // A terminal /trigger returns undefined. A following command always receives text.
-        const result = await processCommand(splited[i].trim(), pipe ?? "", ref);
+        const result = await processCommand(splited[i].trim(), pipe ?? "", ref, i === 0 ? shown : null);
         if (result === false) {
             return false;
         } else {
@@ -91,9 +96,15 @@ async function processPinnedCommands(command: string, ref: ChatRef | null) {
 
 /**
  * Add commands to this switch, `commandNames` and the shared `/?` help, and to `chatCommands` when they
- * read or write the chat.
+ * read or write the chat. `shown` names the last message held when the line was sent, for the first
+ * command of a line that works from the chat's end (`worksFromEnd`).
  */
-async function processCommand(command: string, pipe: string, ref: ChatRef | null): Promise<false | string | undefined> {
+async function processCommand(
+    command: string,
+    pipe: string,
+    ref: ChatRef | null,
+    shown: { last: string | undefined } | null,
+): Promise<false | string | undefined> {
     const retired = isRetiredMultisend(command);
     let { commandName, arg, namedArg } = commandParser(command, pipe);
     if (!retired && !commandNames.has(commandName)) return false;
@@ -115,6 +126,11 @@ async function processCommand(command: string, pipe: string, ref: ChatRef | null
         // Consume the command when its chat was deleted or trashed during the waits above, or when it
         // needs a chat and there is none.
         return "";
+    }
+    if (shown && currentChat.message.at(-1)?.chatId !== shown.last) {
+        // The line would delete, or write into, messages the person has not seen. It stops before its
+        // first command, so sending it again repeats none of them.
+        throw new Error(language.slashCommandEndNotShown);
     }
 
     if (!arg) {
@@ -296,6 +312,16 @@ const chatCommands = new Set([
     "getvar",
     "test_lorebook",
 ]);
+
+/**
+ * Whether a written command works from the end of the chat: `/comment`, `/del`, and a `/cut` by a negative
+ * index, by a range (it also removes what lies behind it) or by a value known only when it runs.
+ */
+function worksFromEnd(command: string): boolean {
+    const { commandName, arg } = commandParser(command.trim(), "{{pipe}}");
+    if (commandName === "cut") return !arg || /\{\{|^-\d+$|^-?\d+-\d+$/.test(arg);
+    return commandName === "comment" || commandName === "del";
+}
 
 function matchTextCommand(command: string) {
     return /^\s*\/?(send|sendas|comment)(?=\s|$)/.exec(command);

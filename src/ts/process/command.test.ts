@@ -57,6 +57,7 @@ vi.mock("./serverCommands", async () =>
 
 import { processMultiCommand } from "./command";
 import { alertConfirm, alertError, alertMd, alertNormal, alertSelect } from "../alert";
+import { language } from "src/lang";
 import { isDebugLogEnabled, setDebugLogEnabled } from "../diagnostics/debugLog";
 import * as chat from "../storage/chatStore.svelte";
 import { characterList } from "../storage/characterStore.svelte";
@@ -350,6 +351,70 @@ describe("/cut and /del", () => {
         expect(await processMultiCommand(line, ref)).toBe("");
         expect(texts(ref)).toEqual(["A", "B", "C", "D"]);
         expect(commit().work.groups).toEqual([]);
+    });
+});
+
+describe("a line sent while the end of the chat is not on screen", () => {
+    /** Holds two rows of a saved chat, as a long chat is held, then another device adds E and F. */
+    async function chatBehind(rows: { startIndex?: number } = {}) {
+        const ref = freshChat();
+        vi.spyOn(await import("../storage/serverAuth"), "authFetch").mockImplementation(server.fetch);
+        expect(await chat.loadChatWindow(ref, { ...rows, limit: 2 })).toBe(true);
+        server.chatBatch([
+            {
+                characterId: "c",
+                chatId: ref.chatId,
+                baseRevision: server.chat("c", ref.chatId)!.revision,
+                ops: [{ op: "append", messages: [m("e", "E", "char"), m("f", "F")], anchor: { end: true } }],
+            },
+        ]);
+        expect(texts(ref)).toEqual(rows.startIndex === 0 ? ["A", "B"] : ["C", "D"]);
+        return ref;
+    }
+    /** Sends the line, then what the server holds: the error's text when the line stopped, else null. */
+    async function sendLine(line: string, ref: chat.ChatRef) {
+        const stopped = await processMultiCommand(line, ref).then(
+            () => null,
+            (error: Error) => error.message,
+        );
+        commit();
+        return { stopped, stored: server.texts("c", ref.chatId) };
+    }
+
+    it.each([
+        ["/cut -1", ["A", "B", "C", "D", "E"]],
+        // A range removes what lies outside it, the unseen end included.
+        ["/cut 0-4", ["A", "B", "C", "D"]],
+        ["/del 3", ["D", "E", "F"]],
+        ["/comment note", ["A", "B", "C", "D", "E", "F<Comment>\nnote\n</Comment>"]],
+        // Nothing of the line runs before it stops, or sending it again would cut a second message.
+        ["/cut 0 | /del 5", ["B", "C", "D", "E", "F"]],
+        ["/pass -1 | /cut", ["A", "B", "C", "D", "E"]],
+    ])("stops %s with a notice, and runs it when it is sent again", async (line, expected) => {
+        const ref = await chatBehind();
+        expect(await sendLine(line, ref)).toEqual({
+            stored: ["A", "B", "C", "D", "E", "F"],
+            stopped: language.slashCommandEndNotShown,
+        });
+        expect(texts(ref)).toEqual(["A", "B", "C", "D", "E", "F"]);
+        expect(await sendLine(line, ref)).toEqual({ stored: expected, stopped: null });
+    });
+
+    it("stops a line sent from an older part of the chat", async () => {
+        const ref = await chatBehind({ startIndex: 0 });
+        expect(await sendLine("/del 2", ref)).toEqual({
+            stored: ["A", "B", "C", "D", "E", "F"],
+            stopped: language.slashCommandEndNotShown,
+        });
+    });
+
+    it.each([
+        ["/cut 1", ["A", "C", "D", "E", "F"]],
+        ["/cut c", ["A", "B", "D", "E", "F"]],
+        ["/setvar key=n 1", ["A", "B", "C", "D", "E", "F"]],
+    ])("runs %s, which does not depend on the end", async (line, expected) => {
+        const ref = await chatBehind();
+        expect(await sendLine(line, ref)).toEqual({ stored: expected, stopped: null });
     });
 });
 

@@ -2139,6 +2139,29 @@ it("runs the ordinary Draft hook from a detached window without moving the reade
     expect(io.createJob).not.toHaveBeenCalled();
 });
 
+it("keeps a command that works from the chat's end in the box until that end was on screen", async () => {
+    const { ui, chat, ref, read, revision } = await detachedDraftComposer();
+    const data = JSON.parse(JSON.stringify(chat.findChat(ref))) as Chat;
+    data.message.push({ role: "char", data: "Latest reply", chatId: "latest" });
+    read.mockResolvedValue({
+        epoch: io.server!.epoch,
+        items: [],
+        chats: [{ characterId: "c", id: "a", revision, data, trashedAt: null }],
+    });
+    const ids = () => chat.findChat(ref)!.message.map((message) => message.chatId);
+    ui.type("/cut -1");
+    ui.sendKey();
+    await until(() => io.alertError.mock.calls.length > 0 || ui.input().value === "");
+    expect.soft(ids()).toEqual(["a-user", "a-answer", "latest"]);
+    expect(io.alertError.mock.calls).toEqual([[new Error(language.slashCommandEndNotShown)]]);
+    expect(ui.input().value).toBe("/cut -1");
+
+    ui.sendKey();
+    await until(() => ui.input().value === "");
+    expect(ids()).toEqual(["a-user", "a-answer"]);
+    expect(io.alertError).toHaveBeenCalledOnce();
+});
+
 it("leaves the draft and attachments unsent when the screen remounts during the tail read", async () => {
     const { ui, chat, ref, read } = await detachedDraftComposer();
     const gate = deferred();

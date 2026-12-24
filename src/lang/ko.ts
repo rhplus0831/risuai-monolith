@@ -1592,6 +1592,8 @@ export const languageKorean = {
         checkpointsClosed: "채팅이 휴지통으로 이동하여 체크포인트 창을 닫았습니다.",
     },
     multisendRemoved: "/multisend 명령어가 삭제되었습니다.",
+    slashCommandEndNotShown:
+        "채팅의 마지막 메시지가 화면에 보이던 메시지와 달라 명령어를 실행하지 않았습니다. 최신 메시지를 확인한 뒤 명령어를 다시 보내 주세요.",
     chatGenerating: "이 채팅에서 답변을 생성하고 있습니다. 완료될 때까지 기다려 주세요.",
     rerollRepliesNotRestored:
         "새 답변이 생성되지 않았으며, 다른 곳에서 이 채팅을 생성 중이거나 최신 상태를 불러오지 못해 리롤 전에 지운 답변을 안전하게 되돌리지 못했습니다.",
