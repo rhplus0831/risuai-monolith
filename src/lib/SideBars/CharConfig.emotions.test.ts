@@ -882,6 +882,10 @@ it("opens structured memory ahead of older flags and retains the legacy memory b
     }
 });
 
+const inlay = () => target.querySelector<HTMLInputElement>(`input[alt="${language.inlayViewScreen}"]`)!;
+const viewScreen = () =>
+    [...target.querySelectorAll("select")].find((node) => node.querySelector('option[value="imggen"]'))!;
+
 it("turns the inlay view screen off after a switch from image generation to emotions without any additional assets", () => {
     installCharacters([], []);
     selectCharacter("c1");
@@ -890,9 +894,6 @@ it("turns the inlay view screen off after a switch from image generation to emot
     character.additionalAssets = undefined;
     character.newGenData = inlayScreenGenData("imggen", false);
     render();
-    const inlay = () => target.querySelector<HTMLInputElement>(`input[alt="${language.inlayViewScreen}"]`)!;
-    const viewScreen = () =>
-        [...target.querySelectorAll("select")].find((node) => node.querySelector('option[value="imggen"]'))!;
 
     inlay().click();
     flushSync();
@@ -905,6 +906,34 @@ it("turns the inlay view screen off after a switch from image generation to emot
     expect(character.inlayViewScreen).toBe(false);
     expect(character.newGenData).toEqual(inlayScreenGenData("emotion", false));
 });
+
+it.each([
+    ["imggen", { prompt: "my style, {{slot}}" }],
+    ["emotion", { emotionInstructions: "Pick one of: {{slot}}" }],
+] as const)(
+    "keeps the text written for the %s view screen when its inlay option or the screen changes",
+    (mode, written) => {
+        installCharacters([], []);
+        selectCharacter("c1");
+        const character = editedCharacter();
+        character.viewScreen = mode;
+        character.newGenData = { ...inlayScreenGenData(mode, false), ...written };
+        render();
+
+        inlay().click();
+        flushSync();
+        expect(character.inlayViewScreen).toBe(true);
+        // The texts left as they came follow the mode.
+        expect(character.newGenData).toEqual({ ...inlayScreenGenData(mode, true), ...written });
+
+        for (const next of ["none", mode] as const) {
+            changeSelect(viewScreen(), next);
+            flushSync();
+            expect(character.viewScreen).toBe(next);
+            expect(character.newGenData).toEqual({ ...inlayScreenGenData(next, true), ...written });
+        }
+    },
+);
 
 describe("CharConfig greeting and bias rows", () => {
     const plain = (value: unknown) => JSON.parse(JSON.stringify(value));

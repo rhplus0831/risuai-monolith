@@ -881,10 +881,10 @@
 
             <SelectInput
                 className="mb-2"
-                bind:value={currentCharacter.viewScreen}
-                onchange={() => {
-                    updateInlayScreen(currentCharacter);
-                }}
+                bind:value={
+                    () => currentCharacter.viewScreen,
+                    (viewScreen) => updateInlayScreen(currentCharacter, { viewScreen })
+                }
             >
                 <OptionInput value="none">{language.none}</OptionInput>
                 <OptionInput value="emotion">{language.emotionImage}</OptionInput>
@@ -990,7 +990,10 @@
                 {/if}
 
                 <CheckInput
-                    bind:check={currentCharacter.inlayViewScreen}
+                    bind:check={
+                        () => currentCharacter.inlayViewScreen,
+                        (inlayViewScreen) => updateInlayScreen(currentCharacter, { inlayViewScreen })
+                    }
                     name={language.inlayViewScreen}
                     onChange={() => {
                         if (currentCharacter.inlayViewScreen && currentCharacter.additionalAssets === undefined) {
@@ -1001,8 +1004,6 @@
                         ) {
                             currentCharacter.additionalAssets = undefined;
                         }
-
-                        updateInlayScreen(currentCharacter);
                     }}
                 />
             {/if}
@@ -1027,11 +1028,11 @@
                 />
 
                 <CheckInput
-                    bind:check={currentCharacter.inlayViewScreen}
+                    bind:check={
+                        () => currentCharacter.inlayViewScreen,
+                        (inlayViewScreen) => updateInlayScreen(currentCharacter, { inlayViewScreen })
+                    }
                     name={language.inlayViewScreen}
-                    onChange={() => {
-                        updateInlayScreen(currentCharacter);
-                    }}
                 />
             {/if}
         {:else if viewSubMenu === 2}

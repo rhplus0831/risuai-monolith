@@ -120,7 +120,7 @@ reports and prompt editing.
 - `server/src/prompt/inlayImages.ts` reuses data URLs (including `asset_prompt` PNGs) and successful local captions in
   separate LRUs after metadata, MIME and file identity checks. Maintenance and shutdown clear both. See
   `server/src/tests/promptRunner.inlays.test.ts` for replacement, deletion and retries.
-- `src/ts/process/inlayScreen.ts` derives character generation data from view settings (`updateInlayScreen`).
+- `updateInlayScreen` (`src/ts/process/inlayScreen.ts`) changes the view mode and its unedited built-in image texts.
   `server/src/prompt/postProcess.ts` handles replies (`runInlayScreen`).
 - `src/ts/process/files/inlays.ts` stores inlays (`setInlayAsset`, `getInlayAsset`, `listInlayAssets`,
   `removeInlayAsset`, `getInlayMedia`, `getInlayObjectUrl`, `verifyInlay`, `repairInlayMedia`).
