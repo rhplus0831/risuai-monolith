@@ -918,6 +918,11 @@ function clearRequestCredentials(db: Root): void {
             }
         }
     }
+    // LoRA links can carry a personal download key.
+    if (typeof db.falLora === "string") db.falLora = redactUrlCredentials(db.falLora);
+    for (const lora of asList<Root>((db.wavespeedImage as Root | undefined)?.loras)) {
+        if (typeof lora?.path === "string") lora.path = redactUrlCredentials(lora.path);
+    }
 }
 
 /**

@@ -88,6 +88,32 @@ describe("buildUpstreamDatabase: credentials", () => {
         expect(withKeys.botPresets).toMatchObject([{ forceReplaceUrl: url }]);
     });
 
+    it("omits download keys in fal and WaveSpeed LoRA links from a keys-off export", async () => {
+        const MARKER = "LORA-KEY-MARKER";
+        const link = `https://alice:${MARKER}@files.example/lora.safetensors?token=${MARKER}`;
+        const loras = [
+            { path: link, scale: 1 },
+            { path: "owner/model-name", scale: 0.5 },
+        ];
+        const snapshot = await snapshotOf((w) => {
+            w.put(SECTION_KIND.memoryTranslateMedia, "main", { falLora: link });
+            w.put(SECTION_KIND.secrets, "main", { wavespeedImage: { key: "", model: "m", loras } });
+        });
+        const { db } = exportOf(snapshot);
+        expect(JSON.stringify(db)).not.toContain(MARKER);
+        expect(db.falLora).toMatch(/^https:\/\/files\.example\/lora\.safetensors/);
+        expect((db.wavespeedImage as Root).loras).toEqual([{ path: db.falLora, scale: 1 }, loras[1]]);
+
+        // A model id is no address.
+        const id = "civitai:618692@691639";
+        const named = await snapshotOf((w) => w.put(SECTION_KIND.memoryTranslateMedia, "main", { falLora: id }));
+        expect(exportOf(named).db.falLora).toBe(id);
+
+        const withKeys = exportOf(snapshot, { includeSecrets: true }).db;
+        expect(withKeys.falLora).toBe(link);
+        expect((withKeys.wavespeedImage as Root).loras).toEqual(loras);
+    });
+
     it("without includeSecrets leaves no key in the decoded object or the archive payload and reports them", async () => {
         const snapshot = await snapshotOf();
         const { db, report } = exportOf(snapshot);
