@@ -146,8 +146,13 @@
 - `recoverJournal` adopts orphaned rows, purges expired entries and reserves this tab's rows before classification. If a
   record cannot move to drafts and its source survives, it stays reserved and reports `journalFailed` with reason
   `write`. So does a chat whose newer pending work could not move to its draft. The other entries are still recovered. A
-  failed whole chat or order move stops installation. On read failure or the shared 5 s deadline, boot continues and a
+  failed whole chat or order move stops installation. On failure or the shared 5 s deadline, boot continues and a
   healthy journal stays open for composer writes.
+- A row that needs its chat's whole text is settled after everything else was installed, each chat on its own. Boot
+  waits for these reads until the deadline. A chat still unread keeps its row and is read again at growing intervals
+  while the page lives. By then this page may have edited the chat (`hasChatJournal`), which makes the old row a draft.
+- `ReloadNotice.svelte` says that edits still wait while `recoveryDrafts.waiting`, the number of reserved rows, is above
+  zero.
 - Neither boot nor Apply checks character trash expiry; the server expires trashed characters
   ([purge](server-resources.md#character-trash-store-side)).
 
@@ -157,14 +162,15 @@
   `installRecoveredChat` and `installRecoveredOrder`. Rows with missing parents, malformed data, or refusals become
   drafts.
 - Only chat and order rows in the current epoch require membership. Recovery snapshots their parents' `memberIds`,
-  including trash, and checks membership again after chat reads that may reveal a deletion.
-- `decideChatOpsRecovery` checks final values for landed by-id work and uses before-values to qualify replay. See
-  [Limitations](#limitations) for the revision from boot paired with a later whole-chat read.
+  including trash, and again for each chat it reads, since the read may reveal a deletion.
+- `decideChatOpsRecovery` checks final values for landed by-id work and uses before-values to qualify replay, against
+  the revision the whole-chat read installed.
 - Resends preserve original ops, base and id for `retry: true`. Newer pending work must move to a draft first. A pending
   `selectCandidate` also goes to a draft even on an unchanged chat. Apply reports this click as skipped and leaves the
   current selection alone.
-- A legacy journaled hard delete can still reach `installRecoveredChat`. The batch route refuses a fresh hard delete
-  with `useTrash` for a retained chat. Readback captures abandoned work and restores the chat's server position. See
+- A legacy journaled hard delete can still reach `installRecoveredChat`, together with its character's order. Once boot
+  is over, both become drafts instead. The batch route refuses a fresh hard delete with `useTrash` for a retained chat.
+  Readback captures abandoned work and restores the chat's server position. See
   [Chat and order conflicts](resource-sync.md#chat-and-order-conflicts).
 - Before replay, `replayedHypaV3Data` identifies real summary values a Structured Memory projection could supersede.
   `keepRecoveryMemory` files each distinct value as a memory-only draft. If filing fails, the row becomes a draft whole.
@@ -306,9 +312,6 @@
 - A recovered acknowledgement with a chat revision, including a remembered answer, marks the chat stale. Its
   [idle refresh](live-updates.md#chat-live-updates) follows the held coverage. The mirror can lack recovered edits until
   then and newer local work can delay the read. Decision: Durable Drafts D2 (a), archive.
-- `recoverJournal` pairs the boot revision with the later `ensureChatLoaded` body for pending by-id work. An unrelated
-  commit between the reads can leave the before-values matching, so the server accepts the stale group without the
-  review step. Decision: owner, 2026-11-21 (found-issues review): the window is narrow and nothing is lost.
 - An IndexedDB write started in `pagehide` can be lost on unload. The hide flush can protect a page that stays alive
   while hidden. See the [Chrome observation](../reports/measurements/client/durable-drafts-observations-2026-10-29.md)
   for the lifecycle and lack of a `localStorage` fallback. Decision: the archive's Durable Drafts entry.

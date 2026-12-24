@@ -11,7 +11,8 @@
      * src/ts/alert.ts, plus a recovery-draft reminder from src/ts/storage/recoveryDrafts.svelte.ts.
      * Dismiss shows the next queued conflict reason, and clears the conflict store when none is queued;
      * the draft reminder's own dismissal lasts for this component lifetime and leaves drafts intact.
-     * Review opens RecoveryDrafts and hides its reminder while open.
+     * Review opens RecoveryDrafts and hides its reminder while open. While recovery still owes rows an
+     * answer (`recoveryDrafts.waiting`), a separate reminder says so until they settle or it is dismissed.
      * The server update notice offers a reload and dismisses by server build; util/headlessHost.mjs
      * reads data-server-update-notice and clicks [data-server-update-reload] button when idle.
      * The status panel sits above the alert layer and therefore above a plugin's full-screen container
@@ -22,11 +23,13 @@
 
     let draftsDismissed = $state(false);
     const showDrafts = $derived(!draftsDismissed && !recoveryDrafts.isOpen && recoveryDrafts.entries.length > 0);
+    let waitingDismissed = $state(false);
+    const showWaiting = $derived(!waitingDismissed && recoveryDrafts.waiting > 0);
 </script>
 
 <!-- Conflict and draft notices stay above the alert layer and therefore above a plugin's full-screen container.
      They dismiss independently without becoming modal. -->
-{#if $reloadNotice !== null || showDrafts || $serverUpdateNotice !== null}
+{#if $reloadNotice !== null || showDrafts || showWaiting || $serverUpdateNotice !== null}
     <div
         class="fixed top-2 left-1/2 -translate-x-1/2 z-1110 w-max max-w-[calc(100%-1rem)] bg-darkbg border border-darkborderc p-4 break-any rounded-md flex flex-col shadow-lg"
         data-reload-notice={$reloadNotice !== null ? "" : undefined}
@@ -52,6 +55,14 @@
                 <Button className="mt-4" onclick={() => (draftsDismissed = true)}
                     >{language.resourceNoticeDismiss}</Button
                 >
+            {/if}
+            {#if showWaiting}
+                <div class="flex flex-col not-first:mt-4">
+                    <span class="text-textcolor whitespace-pre-wrap">{language.recoveryDrafts.waiting}</span>
+                    <Button className="mt-4" onclick={() => (waitingDismissed = true)}
+                        >{language.resourceNoticeDismiss}</Button
+                    >
+                </div>
             {/if}
             {#if $serverUpdateNotice !== null}
                 <div class="flex flex-col not-first:mt-4" data-server-update-notice={$serverUpdateNotice.serverBuild}>

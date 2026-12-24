@@ -2099,6 +2099,8 @@ export const languageEnglish = {
         "Unsaved changes from an earlier session could not be applied automatically. Review them as recovery drafts.",
     recoveredChanges: "Recovered changes",
     recoveryDrafts: {
+        waiting:
+            "Some unsaved edits from an earlier session could not be restored yet. They stay in this browser and are tried again automatically.",
         review: "Review",
         close: "Close",
         exportAll: "Export all",

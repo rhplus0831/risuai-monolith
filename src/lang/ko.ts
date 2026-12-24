@@ -2611,6 +2611,8 @@ export const languageKorean = {
     resourceRecoveryDrafts: "이전 세션의 저장되지 않은 변경 사항이 복구 초안으로 보관되어 있습니다.",
     recoveredChanges: "복구된 변경 사항",
     recoveryDrafts: {
+        waiting:
+            "이전 세션의 저장되지 않은 변경 사항 중 일부를 아직 복구하지 못했습니다. 이 브라우저에 보관되어 있으며 자동으로 다시 시도합니다.",
         review: "검토",
         close: "닫기",
         exportAll: "모두 내보내기",

@@ -1534,24 +1534,32 @@ export function adoptRecoveredRecord(
     journalPending.add(entry.target);
 }
 
+/** Whether this page has journaled the chat itself, so that an older row of it can no longer be installed. */
+export function hasChatJournal(target: string): boolean {
+    return journalChatViews.has(`chat\u0000${target}`);
+}
+
 /**
- * Hands installed or settled boot intent from src/ts/storage/journalRecovery.ts to the journal queue
- * before saving starts, copying the stored epoch/layers/versions. The first flush replaces or
- * removes them atomically; an empty settled projection clears its layers. Until then another
- * service-worker reload can recover the durable row again.
+ * Hands installed or settled boot intent from src/ts/storage/journalRecovery.ts to the journal queue,
+ * copying the stored epoch/layers/versions. The first flush replaces or removes them atomically; an
+ * empty settled projection clears its layers. Until then another service-worker reload can recover
+ * the durable row again. A chat that could not be read at boot arrives after saving started: the
+ * caller checks `hasChatJournal` before it installs, in the same task.
  */
 export function adoptRecoveredChat(
     entry: Extract<MutationEntry, { scope: "chat" | "order" }>,
     layers: StoredLayers<"chat"> | StoredLayers<"order">,
 ) {
-    if (started || halted || entry.epoch !== getResourceEpoch()) {
-        throw new Error("Chat recovery requires the current boot before saving starts");
+    if (halted || entry.epoch !== getResourceEpoch()) {
+        throw new Error("Chat recovery requires the current boot");
     }
     const key = { scope: entry.scope, target: entry.target };
     const scoped = `${key.scope}\u0000${key.target}`;
     journalChatViews.set(scoped, { key, epoch: entry.epoch, written: structuredClone(layers) });
     journalChatPending.add(scoped);
     refreshUnconfirmed();
+    // As for records, no timer before the start: its marks schedule this reconciliation.
+    if (started) scheduleJournal();
 }
 
 /**

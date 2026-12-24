@@ -20,6 +20,8 @@ let epoch = $state("");
 let now = $state(Date.now());
 let isOpen = $state(false);
 let refreshing = $state(false);
+/** Journal rows recovery could not settle yet; they are neither installed nor listed as drafts. */
+let waiting = $state(0);
 /** Drafts applied and saved whose delete failed; Apply stays off for them while the page lives. */
 let applied = $state.raw(new Set<string>());
 /** Save receipts belong to this page; export always reads the original journal entry. */
@@ -132,6 +134,13 @@ export const recoveryDrafts = {
     },
     get refreshing() {
         return refreshing;
+    },
+    /** How many unsaved edits still wait to be recovered (reactive). */
+    get waiting() {
+        return waiting;
+    },
+    noteWaiting(journal = pageDraftJournal()) {
+        waiting = journal.enabled ? journal.reserved.size : 0;
     },
     replace(rows: DraftEntry[], currentEpoch: string) {
         refreshVersion += 1;

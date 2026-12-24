@@ -5,7 +5,7 @@ import { language } from "src/lang";
 import { alertReloadNotice, dismissReloadNotice, reloadNotice } from "src/ts/alert";
 import { noteServerBuild } from "src/ts/network/serverUpdateNotice";
 import { recoveryDrafts } from "src/ts/storage/recoveryDrafts.svelte";
-import type { DraftEntry } from "src/ts/storage/draftJournal";
+import type { DraftEntry, DraftJournal } from "src/ts/storage/draftJournal";
 import ReloadNotice from "./ReloadNotice.svelte";
 
 vi.mock(
@@ -53,6 +53,7 @@ afterEach(async () => {
     if (component) await unmount(component);
     target.remove();
     recoveryDrafts.replace([], "current-epoch");
+    recoveryDrafts.noteWaiting();
     dismissReloadNotice();
     noteServerBuild("123456789");
     vi.clearAllTimers();
@@ -124,4 +125,21 @@ it("reactively links to the recovery dialog without a conflict and keeps drafts 
     expect(target.querySelector('[role="dialog"]')).not.toBeNull();
     recoveryDrafts.close();
     flushSync();
+});
+
+it("says that unsaved edits still wait until they are recovered, apart from the draft reminder", () => {
+    const wait = (keys: string[]) => {
+        recoveryDrafts.noteWaiting({ enabled: true, reserved: new Set(keys) } as unknown as DraftJournal);
+        flushSync();
+    };
+    wait(["chat"]);
+    expect(target.querySelector('[role="status"]')!.textContent).toContain(language.recoveryDrafts.waiting);
+    recoveryDrafts.replace([draft], "current-epoch");
+    wait([]);
+    expect(target.textContent).not.toContain(language.recoveryDrafts.waiting);
+    expect(target.textContent).toContain(language.resourceRecoveryDrafts);
+    wait(["chat"]);
+    click(language.resourceNoticeDismiss, 1);
+    expect(target.textContent).not.toContain(language.recoveryDrafts.waiting);
+    expect(target.textContent).toContain(language.resourceRecoveryDrafts);
 });

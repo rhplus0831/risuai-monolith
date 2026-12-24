@@ -936,6 +936,200 @@ describe("boot recovery of chat work", () => {
         expect(await page.journal.readOwn()).toEqual([row]);
     });
 
+    describe("while a chat cannot be read", () => {
+        const pendingEdit = (chatId: string, text: string) => ({
+            scope: "chat" as const,
+            target: `c\0${chatId}`,
+            layers: {
+                pending: {
+                    baseRevision: server.chat("c", chatId)!.revision,
+                    groupId: `unsent-${chatId}`,
+                    ops: [{ op: { op: "setText" as const, id: "m", text }, before: { value: "before" } }],
+                },
+            },
+        });
+        const chatRow = async (page: Awaited<ReturnType<typeof openPage>>, chatId = "chat") =>
+            (await page.journal.readOwn()).filter(({ target }) => target === `c\0${chatId}`);
+
+        /** The page a crash left with unsent edits, where whole reads of "chat" go through `read` first. */
+        async function crashedPage(read: () => Promise<unknown> | void) {
+            const reached = latch();
+            const ui = server.record("ui", "main")!;
+            const page = await openPage();
+            expect(await page.journal.start()).toBe(true);
+            const epoch = server.store.epoch();
+            const theme = JSON.stringify({ ...plain(ui.data), theme: "recovered theme" });
+            expect(
+                await writeEntries(page.journal, [
+                    { ...pendingEdit("chat", "waiting edit"), epoch, version: page.journal.nextVersion() },
+                    { ...pendingEdit("other", "quick edit"), epoch, version: page.journal.nextVersion() },
+                    {
+                        epoch,
+                        scope: "record",
+                        target: "ui\0main",
+                        version: page.journal.nextVersion(),
+                        layers: { latest: { op: "update", baseRevision: ui.revision, text: theme } },
+                    },
+                ]),
+            ).toEqual(["written", "written", "written"]);
+            io.fetch = async (path, init) => {
+                const chats = path === "/api/resources/read" ? JSON.parse(init!.body as string).chats : undefined;
+                if (chats?.some(({ id }: { id: string }) => id === "chat")) {
+                    reached.resolve();
+                    await read();
+                }
+                return transport.fetch(path, init);
+            };
+            return { page, reached: reached.promise };
+        }
+
+        it.each(["fails", "hangs"] as const)(
+            "recovers every other edit at the start and that chat's edit once its read works again (%s)",
+            async (kind) => {
+                seedChats(["chat", "other"]);
+                const answer = latch();
+                releases.push(answer.resolve);
+                let reachable = false;
+                const { page, reached } = await crashedPage(() => {
+                    if (reachable) return;
+                    if (kind === "hangs") return answer.promise;
+                    throw new TypeError("Failed to fetch");
+                });
+                const [waiting] = await chatRow(page);
+                const loading = page.loadData();
+                await reached;
+                await vi.advanceTimersByTimeAsync(5000);
+                await loading;
+
+                expect(get(page.stores.loadedStore)).toBe(true);
+                expect(page.settings.ui.theme).toBe("recovered theme");
+                await flush();
+                expect(server.record("ui", "main")!.data.theme).toBe("recovered theme");
+                expect(server.texts("c", "other")).toEqual(["quick edit", "second"]);
+                expect(await chatRow(page)).toEqual([waiting]);
+                expect(page.recoveryDrafts.entries).toEqual([]);
+                expect(page.recoveryDrafts.waiting).toBe(1);
+
+                reachable = true;
+                answer.resolve();
+                await vi.advanceTimersByTimeAsync(60_000);
+                await drain();
+                await flush();
+                expect(server.texts("c", "chat")).toEqual(["waiting edit", "second"]);
+                expect(await page.journal.readOwn()).toEqual([]);
+                expect(await page.journal.listDrafts()).toEqual([]);
+                expect(page.recoveryDrafts.waiting).toBe(0);
+            },
+        );
+
+        it.each(["edited here", "changed on another device"] as const)(
+            "keeps the waiting edit as a draft when its chat was meanwhile %s",
+            async (change) => {
+                seedChats(["chat", "other"]);
+                let reachable = false;
+                const { page } = await crashedPage(() => {
+                    if (!reachable) throw new TypeError("Failed to fetch");
+                });
+                const [waiting] = await chatRow(page);
+                await boot(page);
+                await flush();
+                expect(await chatRow(page)).toEqual([waiting]);
+
+                reachable = true;
+                if (change === "edited here") {
+                    await page.chat.ensureChatLoaded(ref());
+                    page.chat.setMessageText(ref(), "m", "typed again");
+                } else remoteChat([{ op: "meta", set: { note: "remote note" } }]);
+                await vi.advanceTimersByTimeAsync(60_000);
+                await drain();
+                await flush();
+                expect(server.texts("c", "chat")[0]).toBe(change === "edited here" ? "typed again" : "before");
+                expect(page.recoveryDrafts.entries).toMatchObject([
+                    { scope: "chat", target: waiting.target, createdAt: waiting.createdAt, layers: waiting.layers },
+                ]);
+                expect(await page.journal.listDrafts()).toHaveLength(1);
+                expect(await page.journal.readOwn()).toEqual([]);
+                expect(page.recoveryDrafts.waiting).toBe(0);
+            },
+        );
+
+        it("drops the waiting edit when its chat turns out to hold it already", async () => {
+            seedChats(["chat", "other"]);
+            let reachable = false;
+            const { page } = await crashedPage(() => {
+                if (!reachable) throw new TypeError("Failed to fetch");
+            });
+            await boot(page);
+            await flush();
+            remoteChat([{ op: "setText", id: "m", text: "waiting edit" }]);
+            reachable = true;
+            await vi.advanceTimersByTimeAsync(60_000);
+            await drain();
+            expect(await page.journal.readOwn()).toEqual([]);
+            expect(await page.journal.listDrafts()).toEqual([]);
+            expect(page.recoveryDrafts.waiting).toBe(0);
+        });
+
+        it.each(["at the start", "only later"] as const)(
+            "recovers an older build's chat deletion and its order together when the chat can be read %s",
+            async (when) => {
+                seedChats(["chat", "a", "b"]);
+                const epoch = server.store.epoch();
+                const page = await openPage();
+                expect(await page.journal.start()).toBe(true);
+                expect(
+                    await writeEntries(page.journal, [
+                        {
+                            epoch,
+                            scope: "chat",
+                            target: "c\0chat",
+                            version: page.journal.nextVersion(),
+                            layers: {
+                                pending: {
+                                    baseRevision: server.chat("c", "chat")!.revision,
+                                    groupId: "old-delete",
+                                    delete: true,
+                                    ops: [{ op: { op: "delete" } }],
+                                },
+                            },
+                        },
+                        {
+                            epoch,
+                            scope: "order",
+                            target: "c",
+                            version: page.journal.nextVersion(),
+                            layers: { latest: { baseRevision: server.order("c")!.revision, ids: ["b", "a"] } },
+                        },
+                    ]),
+                ).toEqual(["written", "written"]);
+                const rows = await page.journal.readOwn();
+                let reachable = when === "at the start";
+                io.fetch = (path, init) => {
+                    if (!reachable && path === "/api/resources/read")
+                        return Promise.reject(new TypeError("Failed to fetch"));
+                    return transport.fetch(path, init);
+                };
+                await boot(page);
+                const ids = () => page.chat.chatList("c").map(({ id }) => id);
+                if (reachable) {
+                    expect(ids()).toEqual(["b", "a"]);
+                    expect(page.recoveryDrafts.entries).toEqual([]);
+                    return;
+                }
+                expect(await page.journal.readOwn()).toEqual(rows);
+                reachable = true;
+                await vi.advanceTimersByTimeAsync(60_000);
+                await drain();
+                // The chat is back in the list by then, so nothing is removed without asking.
+                expect(ids()).toEqual(["chat", "a", "b"]);
+                expect(await page.journal.listDrafts()).toEqual(
+                    expect.arrayContaining(rows.map(({ scope, layers }) => expect.objectContaining({ scope, layers }))),
+                );
+                expect(await page.journal.readOwn()).toEqual([]);
+            },
+        );
+    });
+
     it("automatically refreshes the displayed chat after an undispatched text edit is recovered and saved", async () => {
         seedChats();
         const edit = { op: "setText" as const, id: "m", text: "recovered text" };

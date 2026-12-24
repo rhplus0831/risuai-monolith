@@ -17,6 +17,7 @@ import {
 } from "../../../shared/structuredMemory.ts";
 import { recordClientEvent } from "../diagnostics/collector";
 import { applyDisplaySettings } from "../gui/displayApply";
+import { sleep } from "../util";
 import {
     characterList,
     addCharacter,
@@ -59,6 +60,7 @@ import {
     type RecoveryChatWrite,
 } from "./chatStore.svelte";
 import {
+    chatTarget,
     JOURNAL_ENTRY_TTL_MS,
     JOURNAL_FORMAT,
     pageDraftJournal,
@@ -67,6 +69,7 @@ import {
     type DraftJournal,
     type ChatDraftRetry,
     type DraftMove,
+    type KeyedEntry,
     type MutationEntry,
     type RecordLayerValues,
     type StoredLayers,
@@ -90,6 +93,7 @@ import {
     assertSaveAdmission,
     beginMutationScope,
     flushResources,
+    hasChatJournal,
     heldRecordSnapshot,
     refreshStaleChat,
     sameJson,
@@ -101,13 +105,18 @@ import { reconcileSelection, settings } from "./settingsViews.svelte";
  * Classifies durable record, chat and order intent against the untouched server boot snapshot.
  * Only safe current-epoch intent replays; ambiguous or other-epoch rows become drafts, while
  * ineligible content is removed without copying it. Record decisions establish surviving parents
- * before chat/order decisions. All decisions and draft moves precede local installation.
+ * before chat/order decisions. A row's decision and draft move precede its installation.
  *
  * One 5 s deadline covers src/ts/storage/draftJournal.ts startup, orphan adoption, expiry purge,
  * reads, classification, draft moves and handoff. Installation is synchronous: characters, other
  * records, characterOrder, chats, orders, then selection and language. Local intent never seeds the
  * server baseline or the boot cache's captured texts. src/ts/storage/resourceSync.svelte.ts adopts
  * the stored layers and versions before saving starts; its first flush reconciles them durably.
+ *
+ * Rows that need a chat's whole text come after that installation, each chat on its own. Boot waits
+ * for them until the deadline; a chat still unread then keeps its row and is read again while the
+ * page lives. The decision compares the revision that read installed, and a row whose chat this page
+ * has edited since becomes a draft.
  *
  * Mutation rows handed back to saving remain reserved until synchronous installation and adapter
  * adoption succeed, then release frees them. Failed installations retain their reservations.
@@ -1518,12 +1527,19 @@ async function writeRecoveryDraft(
 
 class RecoveryTimeout extends Error {}
 
+/** Rows that wait until the whole text of `refs` was read. */
+type UnreadRows = { refs: ChatRef[]; rows: KeyedEntry<MutationEntry>[] };
+/** The first pause after a failed chat read, doubling up to the longest one. */
+const READ_RETRY_MS = 5000;
+const MAX_READ_RETRY_MS = 60_000;
+
 /**
  * Claims and classifies durable intent before any recovered local write. The deadline covers all
  * reads, moves, and handoff. Once opened, the journal outlives this boot walk: unresolved mutations
  * remain reserved while composer durability stays available, including after a recovery timeout.
- * Lifetime checks after awaits prevent late results from installing intent after timeout or failure;
- * journalFailed is reported and boot continues. Malformed rows are isolated from other targets.
+ * Lifetime checks after awaits prevent late results from installing intent after timeout or failure,
+ * except for the chats read later; journalFailed is reported and boot continues. Malformed rows are
+ * isolated from other targets. `recoveryDrafts.waiting` counts what is still reserved.
  * Successful decisions emit journalRecovered with entries, separately from adoption's orphan event.
  */
 export async function recoverJournal(
@@ -1533,7 +1549,6 @@ export async function recoverJournal(
     const now = options.now ?? Date.now;
     const timeoutMs = options.timeoutMs ?? 5000;
     const deadline = now() + timeoutMs;
-    const unpin: (() => void)[] = [];
     let active = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const check = () => {
@@ -1549,6 +1564,26 @@ export async function recoverJournal(
         check();
         const rows = await journal.readOwn({ reserve: true });
         check();
+        const unread = await settle(rows, check);
+        await Promise.all(
+            unread.map(async (chats) => {
+                await settleRead(chats).catch(() =>
+                    recordClientEvent({ kind: "sync", phase: "journalFailed", reason: "readFailed" }),
+                );
+                void retryRead(chats);
+            }),
+        );
+    };
+    /**
+     * Decides, files and installs `rows`, and answers the rows that need a chat's whole text first.
+     * With `read` (that text by target) nothing is left out, and saving may already have started: a chat
+     * this page has edited since keeps its old row as a draft.
+     */
+    const settle = async (
+        rows: KeyedEntry<MutationEntry>[],
+        check: () => void,
+        read?: ReadonlyMap<string, DeepReadonly<Chat> | undefined>,
+    ) => {
         const epoch = getResourceEpoch();
         const moves: DraftMove[] = [];
         const installations: Installation[] = [];
@@ -1586,7 +1621,7 @@ export async function recoverJournal(
         const orders = rows
             .filter((entry) => entry.epoch === epoch && entry.scope === "order")
             .map((entry) => ({
-                entry: entry as Extract<MutationEntry, { scope: "order" }>,
+                entry: entry as KeyedEntry<Extract<MutationEntry, { scope: "order" }>>,
                 server: {
                     revision: heldOrderRevision(entry.target) ?? null,
                     ids: [...(membership.get(entry.target) ?? [])],
@@ -1595,16 +1630,20 @@ export async function recoverJournal(
         const chats: {
             entry: Extract<MutationEntry, { scope: "chat" }>;
             ref: ChatRef;
+            revision: string | null;
             decision: Exclude<ChatDecision, { action: "draft" | "satisfied" | "load" }> | { action: "satisfied" };
             splitIndex?: number;
         }[] = [];
+        const unread: UnreadRows[] = [];
+        // A character's order depends on which of its deletes are replayed: they wait together.
+        const unreadDeletes = new Map<string, UnreadRows>();
         const candidates = rows
             .filter((entry) => entry.epoch === epoch && entry.scope === "chat")
             .map((entry) => {
                 const [chaId, chatId, extra] = entry.target.split("\u0000");
                 const ref = { chaId, chatId };
                 const revision = heldChatRevision(ref);
-                return { entry: entry as Extract<MutationEntry, { scope: "chat" }>, ref, extra, revision };
+                return { entry: entry as KeyedEntry<Extract<MutationEntry, { scope: "chat" }>>, ref, extra, revision };
             });
         let existingDrafts: DraftEntry[] | undefined;
         for (const { entry, ref, extra, revision } of candidates) {
@@ -1612,10 +1651,16 @@ export async function recoverJournal(
             const context = {
                 parent: membership.has(ref.chaId),
                 chatId: ref.chatId,
-                canDelete: (membership.get(ref.chaId)?.length ?? 0) > 1 && !isChatGenerating(ref),
+                // After boot the chat is back in the list, so its deletion is only offered as a draft.
+                canDelete: active && (membership.get(ref.chaId)?.length ?? 0) > 1 && !isChatGenerating(ref),
             };
             let decision: ChatDecision = { action: "draft" };
-            if (recoveryId(ref.chaId) && recoveryId(ref.chatId) && extra === undefined) {
+            if (
+                recoveryId(ref.chaId) &&
+                recoveryId(ref.chatId) &&
+                extra === undefined &&
+                !hasChatJournal(entry.target)
+            ) {
                 const decide = (server: RecoveryChatState): ChatDecision => {
                     try {
                         return decideChatRecovery(entry.layers, server, context);
@@ -1626,13 +1671,17 @@ export async function recoverJournal(
                 decision = decide(revision ? { revision } : null);
                 const deleting = decision.action === "replay" && decision.ops.some((op) => op.op === "delete");
                 if (decision.action === "load" || deleting) {
-                    unpin.push(pinChat(ref));
-                    const data = await ensureChatLoaded(ref);
-                    check();
-                    context.canDelete = context.canDelete && !isChatGenerating(ref);
-                    decision = data
-                        ? decide({ revision: deleting ? heldChatRevision(ref)! : revision!, data })
-                        : { action: "draft" };
+                    if (!read) {
+                        const deletes = deleting ? unreadDeletes.get(ref.chaId) : undefined;
+                        const waiting = deletes ?? { refs: [], rows: [] };
+                        waiting.refs.push(ref);
+                        waiting.rows.push(entry);
+                        if (!deletes) unread.push(waiting);
+                        if (deleting) unreadDeletes.set(ref.chaId, waiting);
+                        continue;
+                    }
+                    const data = read.get(entry.target);
+                    decision = data ? decide({ revision: revision!, data }) : { action: "draft" };
                 }
             }
             if (decision.action === "draft" || decision.action === "load") {
@@ -1677,7 +1726,7 @@ export async function recoverJournal(
                 splitIndex = moves.length;
                 moves.push({ epoch, scope: "chat", target: entry.target, version: entry.version, layers: ["pending"] });
             }
-            chats.push({ entry, ref, decision, splitIndex });
+            chats.push({ entry, ref, revision, decision, splitIndex });
             if (decision.action === "create") membership.get(ref.chaId)!.push(ref.chatId);
             if (decision.action === "replay" && decision.ops.some((op) => op.op === "delete")) {
                 membership.set(
@@ -1713,12 +1762,19 @@ export async function recoverJournal(
         }
         const recoveredOrders: { entry: Extract<MutationEntry, { scope: "order" }>; decision: OrderDecision }[] = [];
         for (const { entry, server } of orders) {
-            const decision = decideOrderRecovery(
-                entry.layers,
-                server,
-                membership.get(entry.target) ?? [],
-                membership.has(entry.target) && recoveryId(entry.target),
-            );
+            const deletes = unreadDeletes.get(entry.target);
+            if (deletes) {
+                deletes.rows.push(entry);
+                continue;
+            }
+            const decision: OrderDecision = active
+                ? decideOrderRecovery(
+                      entry.layers,
+                      server,
+                      membership.get(entry.target) ?? [],
+                      membership.has(entry.target) && recoveryId(entry.target),
+                  )
+                : { action: "draft" };
             if (decision.action === "draft")
                 moves.push({ epoch, scope: "order", target: entry.target, version: entry.version });
             else recoveredOrders.push({ entry, decision });
@@ -1746,7 +1802,7 @@ export async function recoverJournal(
                 recordClientEvent({ kind: "sync", phase: "journalFailed", reason: "write", entries: failed.length });
         }
         // Adoption may itself have drafted a collision, even when this tab has no mutation rows.
-        const drafts = await journal.listDrafts();
+        const drafts = read ? undefined : await journal.listDrafts();
         check();
 
         // Install synchronously before handing reservations over. The server baseline and the boot
@@ -1767,10 +1823,12 @@ export async function recoverJournal(
                 recordClientEvent({ kind: "sync", phase: "journalSkipped", reason: "format", entries: 1 });
             }
         }
-        for (const { entry, ref, decision, splitIndex } of chats) {
+        for (const { entry, ref, revision, decision, splitIndex } of chats) {
             try {
                 if (failedParents.has(ref.chaId) || !findCharacter(ref.chaId))
                     throw new Error("Recovered parent was not installed");
+                if (hasChatJournal(entry.target) || heldChatRevision(ref) !== revision)
+                    throw new Error("The chat changed after its recovery was decided");
                 if (splitIndex !== undefined && !moved[splitIndex]) {
                     // The newer work could not move to its draft, so the resend may not be installed
                     // ahead of it. That is a storage failure of this chat alone: its row stays
@@ -1810,9 +1868,11 @@ export async function recoverJournal(
                 recordClientEvent({ kind: "sync", phase: "journalSkipped", reason: "format", entries: 1 });
             }
         }
-        reconcileSelection();
-        void changeLanguage(settings.ui.language);
-        recoveryDrafts.replace(drafts, epoch);
+        if (drafts) {
+            reconcileSelection();
+            void changeLanguage(settings.ui.language);
+            recoveryDrafts.replace(drafts, epoch);
+        }
         if (released.length > 0) {
             const layers = await journal.release(released);
             check();
@@ -1820,6 +1880,36 @@ export async function recoverJournal(
         }
         // Adoption has its own reason: orphan. This count describes only this boot's decisions.
         if (recovered > 0) recordClientEvent({ kind: "sync", phase: "journalRecovered", entries: recovered });
+        if (read) await recoveryDrafts.refresh();
+        return unread;
+    };
+    const checkPage = () => {
+        assertSaveAdmission();
+        if (!journal.enabled) throw new Error("The draft journal is closed");
+    };
+    /** Reads the chats, then settles the rows that still wait. A failure leaves them reserved. */
+    const settleRead = async ({ refs, rows }: UnreadRows) => {
+        const unpin = refs.map((ref) => pinChat(ref));
+        try {
+            const read = new Map(
+                await Promise.all(
+                    refs.map(async (ref) => [chatTarget(ref.chaId, ref.chatId), await ensureChatLoaded(ref)] as const),
+                ),
+            );
+            const waiting = rows.filter(({ key }) => journal.reserved.has(key));
+            if (waiting.length > 0) await settle(waiting, checkPage, read);
+        } finally {
+            for (const release of unpin) release();
+            recoveryDrafts.noteWaiting(journal);
+        }
+    };
+    /** Boot no longer waits for these chats: reads them again, at growing intervals, while the page lives. */
+    const retryRead = async (unread: UnreadRows) => {
+        const waits = () => journal.enabled && unread.rows.some(({ key }) => journal.reserved.has(key));
+        for (let pause = READ_RETRY_MS; waits(); pause = Math.min(pause * 2, MAX_READ_RETRY_MS)) {
+            await sleep(pause);
+            if (waits()) await settleRead(unread).catch(() => {});
+        }
     };
     try {
         await Promise.race([
@@ -1844,7 +1934,7 @@ export async function recoverJournal(
     } finally {
         active = false;
         clearTimeout(timer);
-        for (const release of unpin) release();
+        recoveryDrafts.noteWaiting(journal);
     }
 }
 

@@ -505,6 +505,8 @@ export interface DraftJournal {
     readonly enabled: boolean;
     /** This tab's journal id, once `start` succeeded. */
     readonly tabId: string | null;
+    /** The keys of the mutation rows recovery has not settled yet: reserved, and neither released nor moved. */
+    readonly reserved: ReadonlySet<string>;
     /** The next per-tab version; a caller captures it with what it writes. */
     nextVersion(): number;
     /**
@@ -2561,6 +2563,7 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
         get tabId() {
             return tabId;
         },
+        reserved,
         nextVersion: () => ++counter,
         write: writeBatch,
         readOwn,

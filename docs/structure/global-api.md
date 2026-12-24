@@ -70,9 +70,9 @@
   reasons and dismissal order.
 - `src/lib/Others/TerminalNotice.svelte` renders the restore notice; it prevents default `Escape` keydown events (with
   `oncancel`/`onclose` fallbacks) so repeated `Escape` strokes never close the modal or leak keys.
-  `src/lib/Others/ReloadNotice.svelte` renders the save and refusal notices, the independent recovery-draft reminder,
-  and the [server upgrade notice](network-jobs.md#server-upgrade-notice) with its reload button. Their headers describe
-  layers and input.
+  `src/lib/Others/ReloadNotice.svelte` renders the save and refusal notices, the independent reminders of recovery
+  drafts and of edits still waiting for recovery, and the [server upgrade notice](network-jobs.md#server-upgrade-notice)
+  with its reload button. Their headers describe layers and input.
 - [Headless host](build-test-platforms.md#headless-host) reads `data-terminal-notice` on the terminal dialog and finds
   its single OK button there. `data-reload-notice` identifies the reload panel only while it shows a reload reason.
   `data-server-update-notice` carries the server build id on the upgrade block, and its reload control lives inside
