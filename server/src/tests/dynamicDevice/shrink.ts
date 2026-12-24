@@ -151,27 +151,6 @@ export const KNOWN_DEFECTS: readonly KnownDefect[] = [
             return cause?.type === "loreOff" && sharesId(sequence, cause.slot);
         },
     })),
-    // server/src/prompt/memory/structured/dynamicItems.ts, about line 997: marked removed, it counts as accounted for.
-    ...everyKind([...ROUND_KINDS, ...PAST_KINDS], (kind) => ({
-        name: "a memory the writer removed, a person restored and then deleted",
-        signature: { check: "scope", rule: "M-09", kind } as const,
-        causes: ["recordDelete"],
-        when: ({ action, item }: CheckVerdict, { actions }: Sequence) =>
-            actions.slice(0, action).some((one) => one.type === "writerDrop" && one.item === item),
-    })),
-    // The same: with another reason beside it, the new base is made and the withdrawal is not named.
-    ...everyKind(ROUND_KINDS, (kind) => ({
-        name: "a memory the writer removed, a person restored and then deleted",
-        signature: { check: "cache", rule: "R-17", kind } as const,
-        causes: ["recordDelete"],
-        expected: /^revoked$/,
-        when: ({ action }: CheckVerdict, { actions }: Sequence) => {
-            const gone = actions[action];
-            return actions
-                .slice(0, action)
-                .some((one) => one.type === "writerDrop" && gone.type === "recordDelete" && one.item === gone.item);
-        },
-    })),
     // server/src/prompt/runner.ts, about lines 1431-1434: the second reroll takes the person's value for the reply's.
     ...(["scope", "meaning", "cache"] as const).flatMap((check) =>
         (["L-07", "L-25", "L-05", "L-24", "L-08", "L-21", "L-27", "L-06"] as const).flatMap((rule) =>

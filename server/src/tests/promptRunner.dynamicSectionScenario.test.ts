@@ -9,6 +9,7 @@ import {
 } from "../../../shared/dynamicCompaction.ts";
 import type { MemoryPage, MemoryRelationship } from "../../../shared/structuredMemory.ts";
 import * as dynamicSection from "../prompt/dynamicSection.ts";
+import { changeRelationship, type PageChanges } from "../prompt/memory/structured/pages.ts";
 import { memoryRecords, writeMemory } from "./memoryFixtures.ts";
 import {
     api,
@@ -414,6 +415,45 @@ it("accepts confirmation under default automatic cadence when the background wri
         providerState.onRequest = null;
         await setCadence("manual");
     }
+});
+
+it("does not send a relationship the writer had removed once a person restores it and deletes it", async () => {
+    const id = await seed();
+    const adaPage = () => runnerStore.memory.readRecord(id, "k", "pages", "ada")!.data as MemoryPage;
+    await send(id, "rain");
+    const dropped: PageChanges = new Map();
+    changeRelationship(
+        dropped,
+        adaPage(),
+        { target: { kind: "page", pageId: "ben" }, standing: null, kind: "delete" },
+        { eventId: "writer", sources: [], at: 2, newId: () => "drop" },
+        [],
+        new Map(),
+    );
+    writeMemory(runnerStore, id, "k", { pages: [...dropped.values()].map(({ page }) => page) });
+    const removed = await send(id, "rain");
+    expect(removed.sent.at(-1)).toContain(`<Update 1>\nRemoved: ${BEN}\n</Update 1>`);
+    expect(texts().join("\n")).toContain("Trusts him");
+    const untouched = await send(id, "rain");
+    expect(untouched.section).toMatchObject({ action: "reuse", patches: 1 });
+    expect(untouched.sent).toEqual(removed.sent);
+
+    /** What the memory panel posts for a person's change. */
+    const post = async (route: "edits" | "revert", change: Record<string, unknown>) => {
+        const { revision } = runnerStore.memory.readContents(id, "k")!;
+        const res = await api(`/api/memory/structured/${id}/k/${route}`, {
+            method: "POST",
+            body: JSON.stringify({ revision, ...change }),
+        });
+        expect(res.status, JSON.stringify(res.body)).toBe(200);
+    };
+    await post("revert", { pageId: "ada", historyId: adaPage().history.at(-1)!.id });
+    expect(adaPage().relationships!.map((rel) => rel.id)).toContain("rel-ben");
+    await post("edits", { edit: { kind: "relationshipDelete", pageId: "ada", relationshipId: "rel-ben" } });
+    const deleted = await send(id, "rain");
+    expect(texts().join("\n")).not.toContain("Trusts him");
+    expect(deleted.section).toMatchObject({ action: "rebuild", reason: "revoked", patches: 0 });
+    expect((await send(id, "rain")).sent).toEqual(deleted.sent);
 });
 
 it.each(["delete", "disable"])("does not send withdrawn injected lore after %s", async (mode) => {

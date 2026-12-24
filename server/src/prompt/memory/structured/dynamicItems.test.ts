@@ -1200,6 +1200,68 @@ describe("text that may not be sent again", () => {
             expect(patch).toContain("Dora: Old rival");
         });
 
+        it.each([
+            { record: "relationship", how: "deleted it" },
+            { record: "relationship", how: "undid its creation too" },
+            { record: "list entry", how: "deleted it" },
+            { record: "list entry", how: "undid its creation too" },
+        ])("drops a $record marked removed once a person restored it and $how", async ({ record, how }) => {
+            const ada = character("ada", "Ada", { contextMode: "always" });
+            const chat = conversation({ records: { pages: [ada, character("ben", "Ben")] } });
+            const target = { kind: "page", pageId: "ben" } as const;
+            const writes =
+                (text: string | null): Step =>
+                (ada) =>
+                    written(ada, (changes) => {
+                        const kind = text === null ? "delete" : "create";
+                        if (record === "list entry") {
+                            changeEntry(
+                                changes,
+                                ada,
+                                { target: { slot: "goals", label: "Boat" }, text, kind },
+                                byWriter,
+                            );
+                        } else {
+                            const { pages } = chat.state.records;
+                            changeRelationship(
+                                changes,
+                                ada,
+                                { target, standing: text, kind },
+                                byWriter,
+                                pages,
+                                new Map(),
+                            );
+                        }
+                    });
+            run(chat, [writes("SecretOld")]);
+            const { id: created, entryId, relationshipId } = chat.page("ada").history.at(-1)!;
+            await chat.send();
+            run(chat, [writes(null)]);
+            const removed = await chat.send();
+            expect(removed.texts.at(-1)).toContain("Removed: [Ada: ");
+            expect(removed.sent).toContain("SecretOld");
+            // The writer's removal that nobody touched keeps its mark, and the section as sent.
+            expectUnchanged(removed, await chat.send());
+
+            run(chat, [
+                personReverts,
+                (ada) =>
+                    how !== "deleted it"
+                        ? revertChange(ada, created, byPerson)!.page
+                        : applyPageEdit(
+                              ada,
+                              entryId
+                                  ? { kind: "entryDelete", pageId: "ada", entryId }
+                                  : { kind: "relationshipDelete", pageId: "ada", relationshipId: relationshipId! },
+                              byPerson,
+                          )!,
+            ]);
+            const second = await chat.send();
+            expect(second.update.rebuild).toBe("revoked");
+            expect(JSON.stringify(second.plan.section)).not.toContain("SecretOld");
+            expectUnchanged(second, await chat.send());
+        });
+
         it("drops a hidden relationship the writer deleted since", async () => {
             const chat = conversation({ records: { pages: cast() } });
             await chat.send();

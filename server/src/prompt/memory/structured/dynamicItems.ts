@@ -482,11 +482,14 @@ export function pageParts(
  * - `live`: it stands. `forms` are the texts that say it, the poorest first, and `item` gives the last.
  * - `kept`: a quotation, true for as long as its source is.
  * - `ended`: the story moved past it: the writer dropped it, a thread closed, a character learned of it.
- * - `gone`: no record is left and no writer's change accounts for it, so a person took it out.
+ * - `gone`: no record is left and no writer's change accounts for it, so a person took it out. `byPerson`
+ *   when the page's history says so, false when it no longer says anything.
  * - `hidden`: the record or its page is there, or not, but none of it may be sent.
  */
 export type MemoryRecordState =
-    { state: "live"; item: DynamicItem; forms: readonly string[] } | { state: "kept" | "ended" | "gone" | "hidden" };
+    | { state: "live"; item: DynamicItem; forms: readonly string[] }
+    | { state: "gone"; byPerson: boolean }
+    | { state: "kept" | "ended" | "hidden" };
 
 const live = ({ item }: LanePart): MemoryRecordState => ({ state: "live", item, forms: [item.text] });
 const HIDDEN: MemoryRecordState = { state: "hidden" };
@@ -502,7 +505,7 @@ const isPersons = ({ kind }: MemoryPageHistoryEntry) => PERSON_CHANGES.includes(
  * What was hidden stays so when the writer drops it.
  */
 const absence = (left: MemoryPageHistoryEntry | undefined): MemoryRecordState => {
-    if (!left || isPersons(left)) return { state: "gone" };
+    if (!left || isPersons(left)) return { state: "gone", byPerson: left !== undefined };
     return (left.before ?? left.entryBefore ?? left.relationshipBefore)?.suppressed ? HIDDEN : ENDED;
 };
 
@@ -992,9 +995,10 @@ export async function planMemoryDynamicUpdate({
     const newest = new Map(versions.map((version) => [version.key, version]));
     const mayStand = (sent: DynamicItem) => {
         const state = stateOf(sent.key);
-        // Already marked removed, an absent record was accounted for when it went.
+        // Already marked removed, an absent record was accounted for when it went, unless a person has
+        // restored it since and then taken it out.
         const held = latest.has(sent.key);
-        if (state.state === "hidden" || (state.state === "gone" && held)) return false;
+        if (state.state === "hidden" || (state.state === "gone" && (held || state.byPerson))) return false;
         return (sent.sources ?? []).every(
             // Current text stands without the event behind it, as on the card; a replaced version does not.
             (source) =>

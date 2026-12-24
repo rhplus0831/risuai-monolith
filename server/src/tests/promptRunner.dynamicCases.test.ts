@@ -162,18 +162,6 @@ describe.runIf(process.env.DYNAMIC_ACCEPTANCE === "1")("known defects reported, 
             expect(await explained(run)).toEqual(["lore switched off in the chat whose id another entry has"]);
         });
 
-        // server/src/prompt/memory/structured/dynamicItems.ts, about line 997.
-        it("a goal the writer dropped and a person restored and deleted before the next send (M-09)", async () => {
-            const goal = { item: "P1.goal.1", part: "goal", label: "Pier", text: "Mk0012x calm", marker: "Mk0012x" };
-            const start = world({ pages: [{ ...PAGE, records: [...PAGE.records, goal as RecordSeed] }] });
-            const about = (type: "writerDrop" | "dropUndo" | "recordDelete"): Action => ({ type, item: goal.item });
-            const steps = [about("writerDrop"), send(), about("dropUndo"), about("recordDelete"), send()];
-            const run = await play(start, send(), ...steps);
-            expect(run.trace.requests[1].report).toMatchObject({ action: "append", patches: 1 });
-            expect(verdicts(run)).toContainEqual(["scope", "M-09", "send", "P1.goal.1"]);
-            expect(await explained(run)).toEqual(["a memory the writer removed, a person restored and then deleted"]);
-        });
-
         // server/src/prompt/runner.ts, about lines 1431-1434.
         it("a chat variable set back by the second reroll (L-07)", async () => {
             const moody = { ...lore("L1", "Mk0001x", "zephyr"), text: "Mk0001x calm {{getvar::mood}}", reads: "mood" };
@@ -307,18 +295,6 @@ describe.runIf(process.env.DYNAMIC_ACCEPTANCE === "1")("known defects reported, 
             // Only the reason is wrong: it names the changed text in front, not the withdrawal (R-17).
             expect(verdicts(next)).toEqual([["cache", "R-17", "send", undefined]]);
             expect(await known(next)).toEqual({ names: [name], failure: null });
-        });
-
-        it("a goal dropped, restored and deleted: only where every request between is a reroll", async () => {
-            const about = (type: "writerDrop" | "dropUndo" | "recordDelete"): Action => ({ type, item: GOAL.item });
-            const [drop, restore, remove] = [about("writerDrop"), about("dropUndo"), about("recordDelete")];
-            const start = paged(SHIPPED, GOAL);
-            const rerolled = await play(start, send(), drop, REROLL, restore, remove, REROLL);
-            expect(verdicts(rerolled)).toEqual([["scope", "M-09", "reroll", GOAL.item]]);
-            const between = await play(start, send(), drop, send(), restore, remove, REROLL);
-            expect(failed(between)).toEqual([]);
-            const next = await play(start, send(), drop, REROLL, restore, remove, send());
-            expect(verdicts(next)).toEqual([["cache", "R-17", "send", undefined]]);
         });
 
         it("a chat variable set back by the second reroll", async () => {
