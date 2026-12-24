@@ -154,7 +154,7 @@ memory step recovers or completes, a later error keeps its own status.
 
 - `runSpeaker` locks a Continue's [eligible turn](chat-pipeline.md#send) for output and inlaid errors. `continueTurn` in
   `shared/eligibleHistory.ts` resolves the same target for the lock and variable baseline. A typed Continue can extend
-  its own user input. In-place rerolls also reuse a locked row.
+  its own user input. The extended row keeps its role and speaker. In-place rerolls also reuse a locked row.
 - `readReply` ignores `__` metadata and meters the first raw choice before punctuation trimming and prefixing. Unchanged
   text after the first `chunk` consumes no sequence. Only replies can request Half Streaming (`forceStreaming`). Quiet
   streams keep the [feed estimate](#generation-channels) but send no chunks or checkpoints. `openDeferredRow` waits for

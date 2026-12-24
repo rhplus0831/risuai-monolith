@@ -224,7 +224,7 @@ export const batch = (body: unknown) => api("/api/resources/batch", { method: "P
 
 /** Run a prompt job directly through the registry without a tab attached, with job deadlines frozen. */
 export async function runPromptJob(
-    kind: "send" | "continue" | "preview",
+    kind: "send" | "continue" | "reroll" | "preview",
     characterId: string,
     extra: Partial<GenerationContext> = {},
 ) {

@@ -2492,9 +2492,9 @@ async function runSpeaker(arg: {
                         op: "setMessage",
                         message: {
                             ...structuredClone(storedReply() ?? lastMessage),
-                            role: "char",
+                            // A continue only extends the row, as a stream does: typed input stays the user's.
+                            ...(arg.continueSend ? {} : { role: "char" as const, saying: currentChar.chaId }),
                             data: rawText,
-                            saying: currentChar.chaId,
                             time: Date.now(),
                             generationInfo,
                             promptInfo,

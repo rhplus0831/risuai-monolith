@@ -266,6 +266,44 @@ it("extends the user input submitted with a buffered Continue", async () => {
     expect(chat.message.map(({ chatId, data }) => [chatId, data])).toEqual([["typed", "Before. More."]]);
 });
 
+it.each([
+    { mode: "buffered", target: "the typed input", id: "typed", role: "user", saying: undefined },
+    { mode: "streamed", target: "the typed input", id: "typed", role: "user", saying: undefined },
+    { mode: "buffered", target: "another speaker's reply", id: "reply", role: "char", saying: "other" },
+    { mode: "streamed", target: "another speaker's reply", id: "reply", role: "char", saying: "other" },
+])("keeps the role and speaker of $target that a $mode Continue extends", async ({ mode, id, role, saying }) => {
+    const chaId = await seedCharacter(
+        { name: "Ann", messages: [{ role: "char", chatId: "reply", data: "Before.", saying: "other" }] },
+        inProcessBatch,
+    );
+    const upstream = vi.spyOn(server.context.llmRequests, "runInJob").mockImplementation(async () =>
+        mode === "buffered"
+            ? { type: "success", result: " More." }
+            : {
+                  type: "streaming",
+                  result: new ReadableStream<Record<string, string>>({
+                      start(controller) {
+                          controller.enqueue({ "0": " More." });
+                          controller.close();
+                      },
+                  }),
+              },
+    );
+    onTestFinished(() => upstream.mockRestore());
+    const stored = () => runnerStore.readRefs([], { chats: [{ characterId: chaId, id: "k" }] }).chats[0];
+
+    const typed = id === "typed" ? { input: "I said.", userMessageId: "typed" } : {};
+    expect(await runPromptJob("continue", chaId, typed)).toMatchObject({ type: "done", messageId: id });
+    const extended = stored().data!.message.at(-1)!;
+    expect.soft([extended.role, extended.saying]).toEqual([role, saying]);
+
+    if (id !== "typed") return expect(texts(stored())).toEqual(["char:Before. More."]);
+    expect.soft(texts(stored())).toEqual(["char:Before.", "user:I said. More."]);
+    // Regenerate takes replies away, never the row that holds the user's words.
+    expect(await runPromptJob("reroll", chaId)).toMatchObject({ type: "done" });
+    expect(texts(stored())).toEqual(["char:Before.", "user:I said. More.", "char:More."]);
+});
+
 const unfinished = "One sentence. An unfinished tail";
 it.each([
     { answer: "nothing", samples: [""], stored: [unfinished] },
