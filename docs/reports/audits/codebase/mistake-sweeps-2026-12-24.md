@@ -329,3 +329,16 @@ Every entry with steps, places, fix and test: [p2.md](mistake-sweeps-2026-12-24/
 ## Not settled, accepted and refuted
 
 26 findings that reading could not settle, 2 that a guide accepts and 5 that turned out wrong are in [open.md](mistake-sweeps-2026-12-24/open.md).
+
+## Owner decisions, 2026-12-25
+
+These 14 P2s could not be fixed without a decision. The owner answered:
+
+- **P2-163, P2-165:** message text must be readable in every theme with every color scheme.
+- **P2-147:** a summary or translation cut off at the output limit is not stored. The message says which limit to raise.
+- **P2-153:** a reply's figures add up over its Continue requests, and the chat total counts replies discarded by a reroll too, since they were paid.
+- **P2-089:** a card's hidden music marker plays only the app's own sounds. Cards that name a web address there fall silent.
+- **P2-090:** remote pictures and other media of a card load only after a question, once per card and server.
+- **P2-096, P2-138, P2-142:** a plugin cannot change a voice's address or key, turn on Low Level Access or add a tool server without the user's agreement.
+- **P2-097:** a plugin that may read the database does not get the settings of other plugins.
+- **P2-092, P2-093, P2-139, P2-140:** what these entries let a plugin do without asking needs the same permission as its other ways. Existing plugins may ask more often.
