@@ -10,6 +10,7 @@ vi.mock("src/ts/process/request/request", async () =>
     (await import("src/ts/process/request/tests/requestMock")).createRequestMock(),
 );
 
+import { ParseMarkdown, postTranslationParse, trimMarkdown } from "src/ts/parser/parser.svelte";
 import { isTransient } from "src/ts/parser/renderErrors";
 import type { CapturedTransform } from "src/ts/parser/transformClient";
 import * as transformClient from "src/ts/parser/transformClient";
@@ -18,7 +19,7 @@ import { globalFetchFromResponse } from "src/ts/tests/globalApiMock";
 import { requestChatData } from "src/ts/process/request/request";
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
-import { LLMCacheStorage, translateHTML } from "./translator";
+import { LLMCacheStorage, llmTranslationCacheKey, translateHTML } from "./translator";
 
 const provider = vi.fn<typeof fetch>();
 
@@ -300,5 +301,109 @@ describe("translateHTML document ownership", () => {
             expect(createdElements).toContain(node);
             expect(node.ownerDocument).toBe(dom);
         }
+    });
+});
+
+describe("a card's style sheet in a translated message", () => {
+    const child = ".a > .b{color:red}";
+    const scopedChild = ".chattext .x-risu-a > .x-risu-b{color:red;}";
+    // The sanitizer drops a plain <style> that has a "<" in it.
+    const image = `.a{background:url("data:image/svg+xml,<svg xmlns='x'/>")}`;
+    const scopedImage = `.chattext .x-risu-a{background:url("data:image/svg+xml,<svg xmlns='x'/>");}`;
+    const message = (css: string, tag = "<style>", text = "Hello") =>
+        `${tag}${css}</style>\n\n<p class="b">${text}</p>`;
+    const googleRequests = () => provider.mock.calls.map(([input]) => new URL(String(input)).searchParams.get("q"));
+    const llmRequests = () =>
+        vi.mocked(requestChatData).mock.calls.map(([request]) => request.formated.map((row) => row.content).join(""));
+
+    /** What the row shows. With Legacy Translation on, Markdown comes before the translation. */
+    async function shown(text: string, legacy = false) {
+        const source = await ParseMarkdown(text, null, legacy ? "notrim" : "pretranslate");
+        const translated = await translateHTML(source, false, "", -1, false, null);
+        const html = trimMarkdown(legacy ? translated : await postTranslationParse(translated));
+        return new DOMParser().parseFromString(`<body>${html}`, "text/html").body;
+    }
+    const styles = (body: HTMLElement) => [...body.querySelectorAll("style")].map((style) => style.textContent);
+
+    beforeEach(() => {
+        settings.ui.returnCSSError = true;
+        vi.spyOn(performance, "now").mockReturnValue(0);
+        provider.mockImplementation(async (input) =>
+            Response.json([[[`Translated ${new URL(String(input)).searchParams.get("q")}`]]]),
+        );
+        // Browsers escape the text of every element in XML; happy-dom leaves a style's as it is.
+        const serialize = XMLSerializer.prototype.serializeToString;
+        vi.spyOn(XMLSerializer.prototype, "serializeToString").mockImplementation(function (root) {
+            for (const style of (root as Document).querySelectorAll("style")) {
+                style.textContent = style.textContent
+                    .replaceAll("&", "&amp;")
+                    .replaceAll("<", "&lt;")
+                    .replaceAll(">", "&gt;");
+            }
+            return serialize.call(this, root);
+        });
+        const entries = new Map<string, unknown>();
+        vi.spyOn(LLMCacheStorage, "getItem").mockImplementation(async (key) => (entries.get(key) ?? null) as never);
+        vi.spyOn(LLMCacheStorage, "setItem").mockImplementation(async (key, value) => {
+            entries.set(key, value);
+            return value;
+        });
+        vi.mocked(requestChatData).mockImplementation(async (request) => ({
+            type: "success",
+            result: String(request.formated.at(-1)!.content).replace("Hello", "Translated Hello"),
+        }));
+    });
+
+    it.each([
+        ["before Markdown", "<style>", false],
+        ["before Markdown, with a tag only the HTML parser reads as a style", "<style/data-card>", false],
+        ["after Markdown (Legacy Translation)", "<style>", true],
+    ])("keeps its rules, and Google gets the text alone, translated %s", async (order, tag, legacy) => {
+        // A text of its own: the tab remembers Google's answers.
+        const text = `Hello ${order}`;
+        const body = await shown(message(child, tag, text), legacy);
+
+        expect(body.textContent).not.toContain("CSS ERROR");
+        expect(styles(body)).toEqual([scopedChild]);
+        expect(body.querySelector("p.x-risu-b")?.textContent).toBe(`Translated ${text}`);
+        expect(googleRequests()).toEqual([text]);
+    });
+
+    it("keeps its rules inside a paragraph that is translated in one piece", async () => {
+        settings.memoryTranslateMedia.combineTranslation = true;
+        const body = await shown(`<p class="b">Hello in a paragraph<style>${child}</style></p>`);
+
+        expect(styles(body)).toEqual([scopedChild]);
+        expect(googleRequests()).toEqual(["Hello in a paragraph"]);
+    });
+
+    it("stays out of the model's request and keeps its rules", async () => {
+        settings.memoryTranslateMedia.translatorType = "llm";
+        const body = await shown(message(image));
+
+        expect(styles(body)).toEqual([scopedImage]);
+        expect(body.querySelector("p.x-risu-b")?.textContent).toBe("Translated Hello");
+        expect(llmRequests()).toEqual(['<style-data style-index="0"></style-data>\n\n<p class="x-risu-b">Hello</p>']);
+    });
+
+    it("is readable in the request of a preset with Send Text As-Is", async () => {
+        settings.memoryTranslateMedia.translatorType = "llm";
+        settings.translatorPresets.items[0].sendTextAsIs = true;
+        const body = await shown(message(child, '<style media="all">'));
+
+        expect(llmRequests()).toEqual([`<style media="all">${child}</style>\n\n<p class="x-risu-b">Hello</p>`]);
+        expect(styles(body)).toEqual([scopedChild]);
+    });
+
+    it("is whole again in a translation cached with the restored sheet in its key", async () => {
+        settings.memoryTranslateMedia.translatorType = "llm";
+        const source = `<style>${scopedImage}</style>\n\n<p class="x-risu-b">Hello</p>`;
+        await LLMCacheStorage.setItem(llmTranslationCacheKey(source), source.replace("Hello", "Corrected"));
+
+        const body = await shown(message(image));
+
+        expect(body.querySelector("p.x-risu-b")?.textContent).toBe("Corrected");
+        expect(styles(body)).toEqual([scopedImage]);
+        expect(requestChatData).not.toHaveBeenCalled();
     });
 });

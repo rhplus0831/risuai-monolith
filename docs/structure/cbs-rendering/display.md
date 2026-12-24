@@ -63,8 +63,9 @@ edits.
    `ChatBody` checks `finishedRows`. A hit can skip formatting and sanitizing only with matching inputs and
    `displayCbsReady` for both pre-passes. See [Caches](#caches).
 4. On a miss, `formatPreparedMarkdown` handles thoughts, tools and styles and renders Markdown in `normal` and `notrim`
-   modes. Only `notrim` defers sanitizing to `shownBody`, which calls `trimMarkdown` before bilingual pruning or
-   `trimMarkdownSharingStyles` for a `<style>` or `<risu-style>` under a [`ChatStyleRegistry`](#shared-styles).
+   modes. `pretranslate` sanitizes but keeps styles encoded through the translation. Only `notrim` defers sanitizing to
+   `shownBody`, which calls `trimMarkdown` before bilingual pruning or `trimMarkdownSharingStyles` for a `<style>` or
+   `<risu-style>` under a [`ChatStyleRegistry`](#shared-styles).
 
 ### Windowed and streaming rows
 

@@ -39,7 +39,12 @@ import { alertError } from "../alert";
 import { requestChatData, type ChatlessRequestIds } from "../process/request/request";
 import type { FixedPluginTarget } from "../plugins/apiV3/pluginContext";
 import { anyLocalSend } from "../process/localSends";
-import { applyMarkdownToNode, risuChatParser, type simpleCharacterArgument } from "../parser/parser.svelte";
+import {
+    applyMarkdownToNode,
+    risuChatParser,
+    trimMarkdown,
+    type simpleCharacterArgument,
+} from "../parser/parser.svelte";
 import { getModuleRegexScripts } from "../process/modules";
 import { getNodetextToSentence, sleepAbortable } from "../util";
 import { type CapturedTransform, captureTransform, serverProcessScript } from "../parser/transformClient";
@@ -715,7 +720,7 @@ export function isExpTranslator() {
  * await before the LLM context is the read of the version snapshot of a pinned chat that is not
  * loaded yet (the transform is captured before it): the note and the character's `edittrans`
  * scripts are those of the card the chat uses.
- * The non-LLM traversal skips script/style elements and `translate=no` subtrees it visits. With
+ * The non-LLM traversal skips script, style and `<risu-style>` elements and `translate=no` subtrees it visits. With
  * combineTranslation, paragraphs with a blacklisted or `translate=no` descendant at any depth take
  * the per-node path. Other eligible paragraphs are flattened by `getNodetextToSentence` in
  * `src/ts/util.ts`, and their inline markup can be replaced. The LLM path has no DOM skip traversal.
@@ -830,7 +835,7 @@ export async function translateHTML(
         } else if (node.nodeType === Node.ELEMENT_NODE) {
             // Translate child nodes
             //skip if it's a script or style tag
-            if (node.nodeName.toLowerCase() === "script" || node.nodeName.toLowerCase() === "style") {
+            if (["script", "style", "risu-style"].includes(node.nodeName.toLowerCase())) {
                 return;
             }
             // combineTranslation feature
@@ -839,7 +844,7 @@ export async function translateHTML(
                 node.nodeName.toLowerCase() === "p" &&
                 node instanceof HTMLElement
             ) {
-                const blacklist = ["img", "iframe", "script", "style", "div", "button", "audio", "video"];
+                const blacklist = ["img", "iframe", "script", "style", "risu-style", "div", "button", "audio", "video"];
                 const hasProtectedDescendant = node.querySelector(`${blacklist.join(", ")}, [translate="no"]`) !== null;
                 if (!hasProtectedDescendant && (node as Element)?.getAttribute("translate") !== "no") {
                     const text = getNodetextToSentence(node);
@@ -1157,10 +1162,17 @@ function retainRenderedAnswer(key: string, value: string) {
     renderedFallback.set(key, value);
 }
 
-/** Reads a full captured cache key, treating blank values as misses. */
+/**
+ * Reads a full captured cache key, treating blank values as misses. A formatted message used to reach the
+ * translator with its styles restored: an entry from then, a corrected one included, is still under that text.
+ */
 export async function readLLMCacheEntry(key: string): Promise<string | null> {
     try {
-        const value = renderedFallback.get(key) ?? (await LLMCacheStorage.getItem<string>(key));
+        let value = renderedFallback.get(key) ?? (await LLMCacheStorage.getItem<string>(key));
+        if (value == null) {
+            const restored = replaceStyleBlocks(key, "translate", ({ raw }) => trimMarkdown(raw));
+            if (restored !== key) value = await LLMCacheStorage.getItem<string>(restored);
+        }
         return value?.trim() ? value : null;
     } catch (error) {
         throw markTransient(error);
@@ -1261,7 +1273,7 @@ function translateRenderedLLM(
 /**
  * Uses the detached context captured before the caller's first await. Cache lookup precedes input
  * reasoning removal, which precedes style placeholders; blank stripped input caches "" without a
- * request. Send Text As-Is bypasses placeholders. Otherwise each `<risu-style ...>…</risu-style>` block,
+ * request. Send Text As-Is bypasses placeholders and sends the CSS. Otherwise each `<risu-style ...>` block,
  * in any letter case and with optional quoted attributes, becomes an indexed `<style-data>` placeholder.
  * Reply placeholders restore the complete captured block, retaining its attributes and encoded CSS.
  * Steps use `src/ts/process/request/request.ts` in translate mode: explicit profiles use profileId,
@@ -1313,12 +1325,16 @@ async function translateLLM(
     }
     // Protect the whole block so neither encoded CSS nor its attributes reach the model.
     const styleDecodes: string[] = [];
-    const sourceText = context.sendTextAsIs
-        ? requestText
-        : replaceStyleBlocks(requestText, "translate", ({ raw }) => {
-              styleDecodes.push(raw);
-              return `<style-data style-index="${styleDecodes.length - 1}"></style-data>`;
-          });
+    const sourceText = replaceStyleBlocks(requestText, "translate", ({ attributes, body, raw }) => {
+        if (context.sendTextAsIs) {
+            // A model repeats CSS more safely than hex, but the sanitizer can drop a plain style with a "<".
+            const css = Buffer.from(body, "hex").toString("utf-8");
+            const readable = Buffer.from(css).toString("hex") === body.toLowerCase() && !css.includes("<");
+            return readable ? `<style${attributes}>${css}</style>` : raw;
+        }
+        styleDecodes.push(raw);
+        return `<style-data style-index="${styleDecodes.length - 1}"></style-data>`;
+    });
 
     let result: string;
     try {

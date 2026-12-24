@@ -254,6 +254,8 @@ describe("ChatBody under a chat style registry", () => {
         "regenerates non-legacy pretranslation on approval and blocks stale deferred imports after revocation (%s styles)",
         async (styleMode) => {
             const imported = '@import "https://live.example/a.css";';
+            // A translator gets the whole sheet, encoded; the policy decides what the shown sheet holds.
+            const encoded = `<risu-style>${Buffer.from(`${imported}.probe{color:red}`).toString("hex")}</risu-style>`;
             const pendingTranslations: {
                 source: string;
                 signal: AbortSignal | undefined;
@@ -294,28 +296,27 @@ describe("ChatBody under a chat style registry", () => {
             });
             mounted.push(mount(ChatBody, { target, props }));
 
-            // Initial denied render strips @import during pretranslation.
+            // The initial denied render shows the sheet without its @import.
             await until(() => pendingTranslations.length === 1);
-            expect(pendingTranslations[0].source).not.toContain(imported);
+            expect(pendingTranslations[0].source).toContain(encoded);
             pendingTranslations[0].resolve(pendingTranslations[0].source.replace("hello", "denied-translated"));
             await until(() => target.querySelector("p.x-risu-probe")?.textContent === "denied-translated");
             expect(renderedStyles()).toEqual([RED]);
 
-            // Approving the host regenerates pretranslation source from msgDisplay and restores @import.
+            // Approving the host translates msgDisplay again and restores @import.
             allowCssImportHost("live.example");
             await until(() => pendingTranslations.length === 2);
-            expect(pendingTranslations[1].source).toContain(imported);
+            expect(pendingTranslations[1].source).toContain(encoded);
             pendingTranslations[1].resolve(pendingTranslations[1].source.replace("hello", "approved-translated"));
-            await until(() => renderedStyles().some((css) => css?.includes(imported) === true));
+            await until(() => target.querySelector("p.x-risu-probe")?.textContent === "approved-translated");
             expect(renderedStyles()).toEqual([imported + RED]);
-            expect(target.querySelector("p.x-risu-probe")?.textContent).toBe("approved-translated");
 
             // Start a new approved translation, defer it, and revoke before it resolves.
             props.renderRevision += 1;
             flushSync();
             await until(() => pendingTranslations.length === 3);
             const staleApproved = pendingTranslations[2];
-            expect(staleApproved.source).toContain(imported);
+            expect(staleApproved.source).toContain(encoded);
             expect(staleApproved.signal?.aborted).toBe(false);
 
             settings.ui.allowedCssImportHosts = [];
@@ -325,7 +326,7 @@ describe("ChatBody under a chat style registry", () => {
             expect(renderedStyles().some((css) => css?.includes(imported) === true)).toBe(false);
 
             const freshRevoked = pendingTranslations[3];
-            expect(freshRevoked.source).not.toContain(imported);
+            expect(freshRevoked.source).toContain(encoded);
             freshRevoked.resolve(freshRevoked.source.replace("hello", "revoked-translated"));
             await until(() => target.querySelector("p.x-risu-probe")?.textContent === "revoked-translated");
             expect(renderedStyles()).toEqual([RED]);

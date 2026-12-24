@@ -1251,7 +1251,8 @@ function parseThoughtsAndTools(data: string) {
  *    successful hydration refreshes affected mounted rows, including their streaming style caches. This also
  *    covers `notrim`: ChatBody trims it later, and the trim CBS-parses each style for the selected chat.
  *    `literalStyles` evaluates no style, so it skips this step;
- * 8. `trimMarkdown`, except in `notrim`, which answers the Markdown output unsanitized.
+ * 8. `trimMarkdown`, except in `notrim`, which answers the Markdown output unsanitized, and in `pretranslate`,
+ *    which sanitizes it but leaves every style encoded for the trim that follows the translation.
  *
  * The transform context is `capturedTransform` (null: none), or captured here before the first await when it is
  * omitted. `{{source::char}}` is the image of the owner of the render's chat (the capture's, else the selected
@@ -1435,7 +1436,10 @@ async function formatPreparedMarkdown(
         }
     }
     noteRenderText(data, metadata);
-    return mode === "notrim" ? data : trimMarkdown(data, metadata, literalStyles);
+    if (mode === "notrim") return data;
+    // Serializing the translated HTML would escape a restored style's text, and a model would have to repeat it.
+    if (mode === "pretranslate") return encodeStyle(DOMPurify.sanitize(data, trimPurifyConfig));
+    return trimMarkdown(data, metadata, literalStyles);
 }
 
 type StyleHistoryState = {
@@ -1799,11 +1803,11 @@ export function trimMarkdownSharingStyles(
 
 /**
  * Trims translated HTML lines and renders Markdown, checking the signal before each code fence and after each
- * language import during highlighting.
+ * language import during highlighting. A plain style in the translation is encoded first, as `ParseMarkdown` does.
  */
 export async function postTranslationParse(data: string, signal?: AbortSignal, metadata?: MarkdownRenderMetadata) {
     noteRenderText(data, metadata);
-    let lines = data.split("\n");
+    let lines = encodeStyle(data).split("\n");
 
     for (let i = 0; i < lines.length; i++) {
         const trimed = lines[i].trim();

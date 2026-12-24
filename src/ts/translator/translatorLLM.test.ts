@@ -54,6 +54,7 @@ vi.mock("src/ts/alert", async () =>
 vi.mock("src/ts/parser/parser.svelte", () => ({
     risuChatParser: vi.fn((text: string) => text),
     applyMarkdownToNode: vi.fn(),
+    trimMarkdown: (html: string) => html,
 }));
 vi.mock("src/ts/parser/transformClient", () => ({
     captureTransform: vi.fn(() => null),

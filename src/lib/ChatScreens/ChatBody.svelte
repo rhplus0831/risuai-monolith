@@ -33,7 +33,7 @@
      * ChatRowStyles reacquires descriptors by value in the current screen's registry.
      * Transform, asset and inlay passes still run before lookup; translation still runs, as do checkImg
      * and media recovery on fresh DOM. Policy changes restart only rows whose render saw styles or @import
-     * at any stage, including styles/imports later removed during pretranslation.
+     * at any stage, including styles/imports a translation later left out.
      */
     const finishedRows = new Map<string, FinishedEntry>();
     let finishedRowBytes = 0;
@@ -897,7 +897,7 @@
         } finally {
             // Keep the final source for the next pending render's prepared body.
             if (!destroyed && run === parseRun) {
-                // Union includes sheets removed by pretranslation, so grants restart from the original source.
+                // Union includes sheets a translation left out, so grants restart from the original source.
                 queueMicrotask(() => {
                     if (destroyed || run !== parseRun) return;
                     renderHasStyles = metadata.hasStyles;
@@ -1069,7 +1069,7 @@
         moduleAssets;
         confirmedRevision;
         rawStreamingRevision;
-        // Pretranslation can filter imports, so a policy change restarts parsing from msgDisplay.
+        // A cached translation can hold a sheet without its imports: a policy change restarts parsing from msgDisplay.
         const policyVersion = policyRelevant ? cssImportTrust.cssImportPolicyVersion : -1;
         displayCbsReady;
         parseController?.abort();
