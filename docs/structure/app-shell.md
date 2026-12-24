@@ -173,6 +173,8 @@ back to the stores. Follow [Add a screen or modal](#add-a-screen-or-modal) to ad
 - `MemoPanel` and the BTW `InputHookPicker` yield to `doingAlert()`, the terminal notice, `topBindingLayer()`, and IME
   composition. `MemoPanel` also yields to the memory modal and in Remote Host Mode. Closing a memo with an unsaved card
   asks the editor draft leave question.
+- The V2 trigger editor takes Escape and its list keys only while `topEscapeOwner()` is null. Escape closes its menu,
+  then its palette or form, then the editor. A field in its list view keeps the key.
 - Document capture runs before the global hotkey. `PromptDiffModal` yields to `doingAlert()` and the terminal notice.
   `MessageSearch`, `BookmarkList`, and `OocPanel` also yield to `topBindingLayer()`. OOC yields to search and bookmarks
   and acts only on an Escape inside OOC or from the page body.

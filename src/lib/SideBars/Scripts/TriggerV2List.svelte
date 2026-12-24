@@ -31,6 +31,8 @@
     } from "./triggerEffectDisplay";
     import { recordValueIdentity } from "src/ts/storage/records.svelte";
     import { draftSnapshot, sameDraft, useEditorDraft } from "src/ts/gui/editorDrafts.svelte";
+    import { topEscapeOwner } from "src/ts/gui/dialogLayers";
+    import { isImeComposing } from "src/ts/ime";
 
     /**
      * The v2 trigger editor's palette is `effectCategories`; `makeDefaultEditType` supplies the
@@ -2245,24 +2247,29 @@
         return host !== null && host.getAttribute("contenteditable") !== "false";
     };
 
-    const handleKeydown = (e: KeyboardEvent) => {
-        const inEditable = isEditableTarget(e.target);
-        if (e.key === "Escape") {
-            if (contextMenu) {
-                contextMenu = false;
-                return;
-            }
-            if (menuMode === 0) {
-                if (!inEditable) close();
-            } else {
-                if (selectedIndex > 0) {
-                    selectedTriggerIndex = selectedIndex;
-                    selectedEffectIndexSaved = selectedEffectIndex;
-                }
-                leaveEffectForm(0);
-            }
+    /**
+     * Escape closes the menu, the palette or form, or the editor, before the global hotkey sees it and closes
+     * Settings behind the editor. A layer above closes first, and a field in the list view keeps the key.
+     */
+    const closeOnEscape = (e: KeyboardEvent) => {
+        if (selectedIndex <= 0 || e.key !== "Escape" || isImeComposing(e) || topEscapeOwner() !== null) return;
+        if (contextMenu) {
+            contextMenu = false;
+        } else if (menuMode !== 0) {
+            selectedTriggerIndex = selectedIndex;
+            selectedEffectIndexSaved = selectedEffectIndex;
+            leaveEffectForm(0);
+        } else if (isEditableTarget(e.target)) {
+            return;
+        } else {
+            close();
         }
-        if (inEditable) return;
+        e.preventDefault();
+        e.stopPropagation();
+    };
+
+    const handleKeydown = (e: KeyboardEvent) => {
+        if (isEditableTarget(e.target) || topEscapeOwner() !== null) return;
         if (selectedIndex > 0 && selectedEffectIndex !== -1 && menuMode === 0 && selectMode === 1) {
             if (e.key === "ArrowUp") {
                 if (selectedEffectIndex > 0) {
@@ -2429,6 +2436,8 @@
     });
 </script>
 
+<svelte:window onkeydowncapture={closeOnEscape} />
+
 <div class="contain w-full max-w-full mt-2 flex flex-col border-selected border-1 bg-darkbg rounded-md">
     <Button
         onclick={(e) => {
@@ -2450,6 +2459,10 @@
         <!-- svelte-ignore a11y_no_static_element_interactions -->
         <div
             class="text-textcolor absolute top-0 bottom-0 bg-black/50 max-w-full w-full h-full z-40 flex justify-center items-center"
+            role="dialog"
+            aria-modal="true"
+            aria-label={language.triggerScript}
+            tabindex="-1"
             {@attach backdropDismiss(() => {
                 contextMenu = false;
                 if (menuMode === 0) {

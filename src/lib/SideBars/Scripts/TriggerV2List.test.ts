@@ -1,17 +1,25 @@
 // @vitest-environment happy-dom
 import { flushSync, mount, tick, unmount } from "svelte";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { get, type Writable } from "svelte/store";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { changeSelect } from "src/lib/UI/tests/changeSelect";
 import { reactiveProps } from "src/lib/UI/tests/reactiveProps.svelte";
 
 vi.mock("src/ts/globalApi.svelte", async () => (await import("src/ts/tests/globalApiMock")).createGlobalApiMock());
-vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
+vi.mock("src/ts/alert", async () =>
+    (await import("src/ts/tests/alertMock")).createAlertMock({
+        terminalNotice: (await import("svelte/store")).writable<string | null>(null),
+    }),
+);
 
 import { language } from "src/lang";
-import { alertError } from "src/ts/alert";
+import { alertError, terminalNotice } from "src/ts/alert";
+import { NEXT_DIALOG_GAP_MS } from "src/ts/alertQueue";
 import { discardEditorDraft, editorDrafts } from "src/ts/gui/editorDrafts.svelte";
+import { initHotkey } from "src/ts/hotkey";
 import type { triggerscript } from "../../../../shared/triggers.ts";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
+import { alertStore, openPersonaList, settingsOpen } from "src/ts/stores.svelte";
 import TriggerV2List from "./TriggerV2List.svelte";
 
 let instance: ReturnType<typeof mount> | null = null;
@@ -667,6 +675,9 @@ it("keeps the list open on Escape from the Name input, and leaves the effect for
 
     editFirstEffect();
     expect(button("First")).toBeUndefined();
+    // This one only ends a Korean syllable.
+    press(inputWith("count"), "Escape", { isComposing: true });
+    expect(button("First")).toBeUndefined();
     press(inputWith("count"), "Escape");
     expect(button("First")).toBeDefined();
 
@@ -792,5 +803,92 @@ describe("returning to the trigger list", () => {
         vi.advanceTimersByTime(1000);
         flushSync();
         expect(read).not.toHaveBeenCalled();
+    });
+});
+
+// Last in the file: the app's key listeners cannot be taken off again.
+describe("with the app's keys installed", () => {
+    beforeAll(() => initHotkey());
+    afterEach(() => settingsOpen.set(false));
+
+    it("closes one layer of the editor per Escape, never Settings behind it", () => {
+        openTriggerEditor(noteTrigger("First", note("A")));
+        settingsOpen.set(true);
+
+        effectRows()[0].dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+        flushSync();
+        expect(button(language.paste)).toBeDefined();
+        press(effectRows()[0], "Escape");
+        expect(get(settingsOpen)).toBe(true);
+        expect(button(language.paste)).toBeUndefined();
+        expect(button("First")).toBeDefined();
+
+        click(effectRows()[0]);
+        click(effectRows()[0]);
+        expect(button("First")).toBeUndefined();
+        press(button(language.triggerDesc.v2Comment)!, "Escape");
+        expect(button("First")).toBeDefined();
+
+        // The drop-down and the Name input keep the list open, and Settings too.
+        press(document.querySelector("select")!, "Escape");
+        press(inputWith("First"), "Escape");
+        expect(button("First")).toBeDefined();
+        expect(get(settingsOpen)).toBe(true);
+
+        press(button("First")!, "Escape");
+        expect(button("First")).toBeUndefined();
+        expect(get(settingsOpen)).toBe(true);
+
+        // With the editor closed the key belongs to Settings again.
+        press(document.body, "Escape");
+        expect(get(settingsOpen)).toBe(false);
+    });
+
+    it.each([
+        [
+            "a message window",
+            () => void alertStore.open({ type: "normal", msg: "Saved" }),
+            () => alertStore.hasDialogs(),
+        ],
+        [
+            "the terminal notice",
+            () => (terminalNotice as Writable<string | null>).set("Restored"),
+            () => get(terminalNotice) !== null,
+        ],
+        ["a picker list", () => openPersonaList.set(true), () => get(openPersonaList) !== false],
+    ] as const)("leaves the lists and the editor alone while %s is on top", (_, open, isOpen) => {
+        const triggers = [
+            noteTrigger("First"),
+            noteTrigger("Second", note("A"), note("B"), note("C")),
+            noteTrigger("Third"),
+        ];
+        const props = openTriggerEditor(...triggers);
+        const keys = [
+            ["Delete", {}],
+            ["c", { ctrlKey: true }],
+            ["v", { ctrlKey: true }],
+            ["ArrowUp", { altKey: true }],
+            ["ArrowDown", { altKey: true }],
+        ] as const;
+        click(button("Second")!);
+        for (const row of [effectRows()[1], button("Second")!]) {
+            click(row);
+            press(document.body, "c", { ctrlKey: true });
+            open();
+            expect(isOpen()).toBe(true);
+            for (const [key, init] of keys) {
+                const event = press(document.body, key, init);
+                expect(props.value.slice(1), key).toEqual(triggers);
+                expect(event.defaultPrevented, key).toBe(false);
+            }
+            press(document.body, "Escape");
+            (terminalNotice as Writable<string | null>).set(null);
+            expect(isOpen()).toBe(false);
+            vi.advanceTimersByTime(NEXT_DIALOG_GAP_MS);
+            expect(button("Second")).toBeDefined();
+        }
+        // The list takes its keys again.
+        press(document.body, "v", { ctrlKey: true });
+        expect(props.value.slice(1)).toHaveLength(4);
     });
 });
