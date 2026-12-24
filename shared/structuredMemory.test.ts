@@ -38,6 +38,7 @@ import {
     memoryAnchorState,
     memoryRerecordTarget,
     memorySourceHashVersion,
+    memorySourceHashFields,
     memorySourceText,
     parseStoryDate,
     formatStoryDate,
@@ -744,6 +745,16 @@ describe("memorySourceText", () => {
         ]) {
             expect(memorySourceText(marked)).toBe(prose);
         }
+    });
+
+    it("leaves out the comments and hidden keys a message keeps, whatever they hold", () => {
+        expect(memorySourceText("He{{comment::is <b late}} waits > 1 hour.{{hidden_key::elf}}")).toBe(
+            "He waits > 1 hour.",
+        );
+        const hashed = (data: string) => memorySourceHashFields({ role: "char", data }, 3);
+        expect(hashed("He waits.{{comment::check this}}")).toBe(hashed("He waits."));
+        // A greeting's stored hash was made over the card's text, which has always kept them.
+        expect(memoryGreetingHashFields("Hi.{{hidden_key::elf}}")).toBe('["greeting","Hi.{{hidden_key::elf}}"]');
     });
 });
 

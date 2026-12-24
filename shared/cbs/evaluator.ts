@@ -64,6 +64,11 @@ export type CbsParseArg = {
     tokenizeAccurate?: boolean;
     consistantChar?: boolean;
     visualize?: boolean;
+    /**
+     * The result replaces the stored text, so `{{comment::...}}` and `{{hidden_key::...}}` stay in it: the chat
+     * display and the lore scan read them there. Like `visualize`, it does not reach a text that a macro inserts.
+     */
+    forStorage?: boolean;
     role?: string;
     runVar?: boolean;
     functions?: Map<string, { data: string; arg: string[] }>;
@@ -842,6 +847,10 @@ function parseText(ev: Evaluator, da: string, arg: CbsParseArg, budget: CbsBudge
         var: arg.var ?? null,
         tokenizeAccurate: arg.tokenizeAccurate ?? false,
         displaying: arg.visualize ?? false,
+        /** Not in the arguments of another call: a literal call's colons would split them. */
+        get storing() {
+            return arg.forStorage === true && !stackType.subarray(2, nested.length + 1).includes(1);
+        },
         role: arg.role,
         runVar: arg.runVar ?? false,
         consistantChar: arg.consistantChar ?? false,
@@ -1023,7 +1032,12 @@ function parseText(ev: Evaluator, da: string, arg: CbsParseArg, budget: CbsBudge
                             }
                             data = data.replaceAll(`{{arg::${i}}}`, argData[i]);
                         }
-                        nested[0] += parse(ev, data, { ...arg, functions, callStack });
+                        nested[0] += parse(ev, data, {
+                            ...arg,
+                            forStorage: matcherObj.storing,
+                            functions,
+                            callStack,
+                        });
                         break;
                     }
                 }

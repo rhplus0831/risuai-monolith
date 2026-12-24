@@ -1,3 +1,4 @@
+import { withoutHiddenCalls } from "../cbs/comments.ts";
 import { isCbsPlainText } from "../cbs/evaluator.ts";
 import type { customscript } from "../database.ts";
 
@@ -189,7 +190,8 @@ export function runRegexScripts(data: string, scripts: customscript[], run: Rege
 
         let input = script.in;
         if (pscript.actions.includes("cbs")) {
-            input = parse(input);
+            // `parse` may keep a comment for the stored text. In a pattern it would have to match.
+            input = withoutHiddenCalls(parse(input));
         }
 
         const key = typeof input === "string" ? `${flag}:${input}` : undefined;
@@ -259,7 +261,7 @@ export function runRegexScripts(data: string, scripts: customscript[], run: Rege
                         chatID !== -1
                     ) {
                         const v = outScript.split(" ", 2)[1];
-                        const lastChat = run.repeatBackSource();
+                        const lastChat = withoutHiddenCalls(run.repeatBackSource());
 
                         // `match` answers null when the previous message does not match; reading
                         // `r[0]` then throws and stops the script, as on the client.

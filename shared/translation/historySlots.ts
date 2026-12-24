@@ -1,3 +1,4 @@
+import { withoutHiddenCalls } from "../cbs/comments.ts";
 import type { Message } from "../database.ts";
 import type { DeepReadonly } from "../readonly.ts";
 import { storedTranslation } from "./messageTranslation.ts";
@@ -36,7 +37,7 @@ export function translatorHistoryMaxTokens(value: unknown): number {
 
 export interface TranslatorHistoryEntry {
     role: "user" | "char";
-    /** The message's `data`, as it is stored (no CBS). */
+    /** The message's `data` as it is stored (no CBS), without its comments and hidden keys. */
     source: string;
     /** Its fresh stored translation (`storedTranslation`), an empty one included; absent when none. */
     translated?: string;
@@ -70,7 +71,7 @@ export function collectTranslatorHistory(
         const translated = storedTranslation(message);
         newestFirst.push({
             role: message.role === "user" ? "user" : "char",
-            source: transformText(message.data),
+            source: transformText(withoutHiddenCalls(message.data)),
             ...(translated !== null ? { translated: transformText(translated) } : {}),
         });
     }

@@ -1,5 +1,6 @@
 import { chatMemoryAlgorithm, chatMemoryEnabled, type ChatMemorySettings } from "../../../shared/chatMemory.ts";
 import { isDeepStrictEqual } from "node:util";
+import { withoutHiddenCalls } from "../../../shared/cbs/comments.ts";
 import type { CbsParseArg } from "../../../shared/cbs/evaluator.ts";
 import { inlayScreenGenData } from "../../../shared/characters.ts";
 import {
@@ -554,7 +555,7 @@ async function additionalInformations(host: AssemblyHost, char: character, chats
                     }
                 }
 
-                return `${name}: ${chat.data}`;
+                return `${name}: ${withoutHiddenCalls(chat.data)}`;
             })
             .join("\n\n");
         const searched = await processer.similaritySearch(filteredChat);

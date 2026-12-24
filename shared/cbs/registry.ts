@@ -2,6 +2,7 @@ import type { Chat, character, groupChat } from "../database.ts";
 import { LLMFlags, LLMFormat, type LLMModel } from "../llm.ts";
 import { greetingText } from "../greetings.ts";
 import { mergeOwnerLore } from "../lore/overrides.ts";
+import { withoutHiddenCalls } from "./comments.ts";
 import { replaceAllBound } from "./limits.ts";
 import type { CbsCharacter, CBSRegisterArg, matcherArg } from "./types.ts";
 
@@ -200,7 +201,7 @@ export function registerCBS(arg: CBSRegisterArg) {
             let pointer = matcherArg.chatID !== -1 ? matcherArg.chatID - 1 : chat.message.length - 1;
             while (pointer >= 0) {
                 if (chat.message[pointer].role === "char") {
-                    return chat.message[pointer].data;
+                    return withoutHiddenCalls(chat.message[pointer].data);
                 }
                 pointer--;
             }
@@ -220,7 +221,7 @@ export function registerCBS(arg: CBSRegisterArg) {
                 let pointer = chatID - 1;
                 while (pointer >= 0) {
                     if (chat.message[pointer].role === "user") {
-                        return chat.message[pointer].data;
+                        return withoutHiddenCalls(chat.message[pointer].data);
                     }
                     pointer--;
                 }
@@ -731,7 +732,7 @@ export function registerCBS(arg: CBSRegisterArg) {
                 return "";
             }
             const chat = contextChat(matcherArg);
-            return chat.message[chat.message.length - 1].data;
+            return withoutHiddenCalls(chat.message[chat.message.length - 1].data);
         },
         alias: [],
         description:
@@ -1205,7 +1206,8 @@ export function registerCBS(arg: CBSRegisterArg) {
         name: "previouschatlog",
         callback: (str, matcherArg, args, vars) => {
             const chat = contextChat(matcherArg);
-            return chat?.message[Number(args[0])]?.data ?? "Out of range";
+            const data = chat?.message[Number(args[0])]?.data;
+            return data == null ? "Out of range" : withoutHiddenCalls(data);
         },
         alias: ["previous_chat_log"],
         description:
@@ -1655,7 +1657,7 @@ export function registerCBS(arg: CBSRegisterArg) {
                     if (args.includes("role")) {
                         data += f.role + ": ";
                     }
-                    data += f.data;
+                    data += withoutHiddenCalls(f.data);
                     return data;
                 }),
             );
@@ -2295,7 +2297,7 @@ export function registerCBS(arg: CBSRegisterArg) {
     registerFunction({
         name: "hiddenkey",
         callback: (str, matcherArg, args, vars) => {
-            return "";
+            return matcherArg.storing && args.length > 0 ? null : "";
         },
         alias: [],
         description:
@@ -2314,6 +2316,9 @@ export function registerCBS(arg: CBSRegisterArg) {
     registerFunction({
         name: "comment",
         callback: (str, matcherArg, args, vars) => {
+            if (matcherArg.storing && args.length > 0) {
+                return null;
+            }
             if (!matcherArg.displaying) {
                 return "";
             }

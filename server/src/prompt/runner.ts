@@ -30,6 +30,7 @@ import type {
     ScriptstateSnapshot,
     MessageGenerationInfo,
 } from "../../../shared/database.ts";
+import { withoutHiddenCalls } from "../../../shared/cbs/comments.ts";
 import { greetingText } from "../../../shared/greetings.ts";
 import { supaMemoryOnCount } from "../../../shared/characters.ts";
 import {
@@ -1540,6 +1541,7 @@ async function runSpeaker(arg: {
                     chatRef,
                     chara: currentChar,
                     runVar: true,
+                    forStorage: true,
                 });
                 if (data === message.data) {
                     continue;
@@ -2626,12 +2628,16 @@ async function runSpeaker(arg: {
                         chatRef,
                         chara: privateCharacter,
                         runVar: true,
+                        forStorage: true,
                     });
                 }
                 isolated.setup.check();
                 samples.push(streamedAlternatives ? runInlayScreen(privateCharacter, reply.data).text : reply.data);
             }
         }
+
+        // The stored reply keeps its comments and hidden keys; the checks and the emotion request below do not read them.
+        result = withoutHiddenCalls(result);
 
         // Auto-continue: the reply is closed and the next round continues it.
         let needsAutoContinue = false;
@@ -2814,10 +2820,11 @@ async function runSpeaker(arg: {
                 const chatMessages = chatNow()?.message ?? [];
                 let msgStr = "";
                 for (let i = chatMessages.length - 1; i >= 0; i--) {
+                    const text = withoutHiddenCalls(chatMessages[i].data).replace(/\n/g, " ");
                     if (chatMessages[i].role === "char") {
-                        msgStr = `character: ${chatMessages[i].data.replace(/\n/g, " ")} \n` + msgStr;
+                        msgStr = `character: ${text} \n` + msgStr;
                     } else {
-                        msgStr = `user: ${chatMessages[i].data.replace(/\n/g, " ")} \n` + msgStr;
+                        msgStr = `user: ${text} \n` + msgStr;
                         break;
                     }
                 }

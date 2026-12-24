@@ -365,6 +365,44 @@ describe("evaluators", () => {
     });
 });
 
+describe("comments and hidden keys", () => {
+    const parse = (text: string, arg?: CbsParseArg, db: Database = parity.database) =>
+        createNodeCbsEvaluator(db, { selectedCharID: 0 }).risuChatParser(text, arg);
+
+    it.each([
+        ["a note with colons", "Hi {{comment::see {{user}}::now}}!", "Hi {{comment::see User::now}}!"],
+        ["other spellings", "{{ Comment :x}}{{hidden-key::{{user}}}}", "{{ Comment :x}}{{hidden-key::User}}"],
+        ["one in a block", "{{#when::1}}{{comment::x}}{{/when}}", "{{comment::x}}"],
+        ["one a function returns", "{{#func f}}a{{comment::b::c}}{{/func}}{{call::f}}", "a{{comment::b::c}}"],
+        ["none without a text", "{{comment}}{{hidden_key}}.", "."],
+        ["none in another call", "{{upper::a{{comment::b::c}}{{hidden_key::d}}e}}", "AE"],
+        ["none a function returns there", "{{#func f}}a{{comment::b::c}}{{/func}}{{upper::{{call::f}}e}}", "AE"],
+    ])("a text to store keeps %s, and storing it again changes nothing", (_title, text, stored) => {
+        expect(parse(text, { forStorage: true })).toBe(stored);
+        expect(parse(stored, { forStorage: true })).toBe(stored);
+    });
+
+    it("a text to store gets none from the card text it quotes", () => {
+        const db = clone(parity.database) as Database;
+        (db.characters[0] as character).desc = "Tall{{comment::draft}}{{hidden_key::elf}}.";
+        expect(parse("{{description}}", { forStorage: true }, db)).toBe("Tall.");
+    });
+
+    it("the macros that quote a message leave both out", () => {
+        const db = clone(parity.database) as Database;
+        const chat = db.characters[0].chats[0] as Chat;
+        const calls = "{{comment::a {{x}} b}}{{hidden_key::k}}";
+        chat.message = [
+            { role: "user", data: `Ask${calls}.` },
+            { role: "char", data: `Answer${calls}.` },
+        ];
+        const quotes = "{{previouschatlog::0}} {{previouscharchat}} {{lastmessage}} {{previouschatlog::2}}";
+        expect(parse(quotes, {}, db)).toBe("Ask. Answer. Answer. Out of range");
+        expect(parse("{{previoususerchat}}", { chatID: 1 }, db)).toBe("Ask.");
+        expect(JSON.parse(parse("{{history::role}}", {}, db))).toEqual(["user: Ask.", "char: Answer."]);
+    });
+});
+
 describe("number and code block macros", () => {
     const parse = (text: string) => createNodeCbsEvaluator(parity.database, { selectedCharID: 0 }).risuChatParser(text);
 

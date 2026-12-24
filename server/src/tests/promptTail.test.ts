@@ -913,6 +913,37 @@ describe("the emotion modes", () => {
     );
 
     it(
+        "the emotion request and the image view get no comment and no hidden key, which the messages keep",
+        async () => {
+            const calls = "{{comment::note to self}}{{hidden_key::dragon}}";
+            const messages = [{ role: "user", data: `Show me${calls}.`, chatId: "u" }];
+            const kept = [`user:Show me${calls}.`, `char:Fine${calls}.`];
+            await withSettings({ emotionProcesser: "submodel" }, async () => {
+                const extra = { viewScreen: "emotion", emotionImages: EMOTIONS };
+                const chaId = await seedCharacter({ name: "Ann", messages, extra });
+                providerState.answers = [{ chunks: [`Fine${calls}.`] }, { chunks: ["calm"] }];
+                const { terminal } = await job("send", chaId);
+                expect(terminal?.type, JSON.stringify(terminal)).toBe("done");
+                expect(bodies.at(-1).messages[3]).toEqual({ role: "user", content: "Fine." });
+                expect(texts(await readChat(chaId))).toEqual(kept);
+            });
+            const chaId = await seedCharacter({ name: "Ann", messages, extra: { viewScreen: "imggen" } });
+            providerState.answers = [{ chunks: [`Fine${calls}.`] }];
+            const { events } = await job(
+                "send",
+                chaId,
+                {},
+                { answerCallback: () => ({ outcome: "answered", value: true }) },
+            );
+            expect(callbacks(events).map((event) => event.payload.text)).toEqual([
+                "user: Show me. \ncharacter: Fine. \n",
+            ]);
+            expect(texts(await readChat(chaId))).toEqual(kept);
+        },
+        SLOW,
+    );
+
+    it(
         "the embedding mode ranks by the dot product with the recency penalty on the history trimmed to four",
         async () => {
             const chaId = await seedCharacter({

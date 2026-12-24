@@ -804,6 +804,39 @@ describe("a card edited while its reply is written", () => {
     });
 });
 
+describe("comments and hidden keys in a message", () => {
+    const typed = "Hi {{comment::note to self}}{{hidden_key::dragon}}";
+    beforeEach(async () => {
+        await prepareLoreBudgetJob();
+        const preset = (await single("presets")).data.find((p: any) => p.id === presetId);
+        onTestFinished(() => patchPreset("presets", presetId, preset));
+        await patchPreset("presets", presetId, {
+            promptTemplate: [{ type: "lorebook" }, { type: "chat", rangeStart: 0, rangeEnd: "end" }],
+            regex: [],
+        });
+    });
+    const dragon = { key: "dragon", comment: "Dragon", content: "Dragon lore", insertorder: 100, mode: "normal" };
+
+    it("keeps both as written, activates the entry of the hidden key, and sends neither", async () => {
+        const older = "Welcome{{comment::added with the editor}}.";
+        const chaId = await seedCharacter({
+            name: "Ann",
+            messages: [{ role: "char", chatId: "older", data: older }],
+            extra: { globalLore: [dragon] },
+        });
+        for (const input of [typed, "And then?"]) {
+            const { terminal } = await job("send", chaId, { input });
+            expect(terminal?.type, JSON.stringify(terminal)).toBe("done");
+            expect(texts(await readChat(chaId)).slice(0, 2)).toEqual([`char:${older}`, `user:${typed}`]);
+            const { messages } = bodies.at(-1);
+            expect(messages).toContainEqual({ role: "system", content: "Dragon lore" });
+            expect(messages).toContainEqual({ role: "assistant", content: "Welcome." });
+            expect(messages).toContainEqual({ role: "user", content: "Hi" });
+            expect(JSON.stringify(messages)).not.toMatch(/note to self|editor|dragon|comment|hidden/);
+        }
+    });
+});
+
 describe("automatic translation of a send's messages", () => {
     /** Polls the chat until `condition` holds on it. */
     async function chatUntil(chaId: string, condition: (chat: any) => boolean) {

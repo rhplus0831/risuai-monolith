@@ -419,6 +419,22 @@ describe("suggestions when this device withholds a plugin", () => {
 });
 
 describe("Suggestion's requests follow the local sends per chat", () => {
+    it.each([
+        ["gpt-test", [{ role: "user", content: "User:hello from k,User:Go on." }]],
+        [
+            "mancer",
+            [
+                { role: "user", content: "hello from k" },
+                { role: "user", content: "Go on." },
+            ],
+        ],
+    ])("sends %s a message without the comment and the hidden key it keeps", (model, rows) => {
+        mocks.subModel = model;
+        chatStore.appendMessage(chatK, message("k2", "user", "Go on{{comment::note to self}}{{hidden_key::dragon}}."));
+        open();
+        expect(vi.mocked(requestChatData).mock.lastCall![0].formated.slice(1)).toEqual(rows);
+    });
+
     it.each(["gpt-test", "mancer"])("omits stored reasoning from the last ten turns sent to %s", (model) => {
         mocks.subModel = model;
         const data = Array.from({ length: 10 }, (_, i) => `<Thoughts>Step ${i}\nDetails</Thoughts>Reply ${i}`);

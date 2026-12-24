@@ -16,7 +16,9 @@ Owns the shared CBS evaluator, host integration, variables, ChatML and Playgroun
 - `shared/cbs/evaluator.ts`: the parse loop, block statements, and matcher (module header; `createCbsEvaluator`,
   `CbsHost`, `CbsParseArg` `callStack`, `risuEscape`/`risuUnescape`, `isCbsPlainText`).
 - `plainMatchText` in `shared/cbs/comments.ts` skips complete comments for plain lore keys and memory page names. It
-  balances nested `{{...}}` calls without evaluating them and keeps unfinished comments searchable.
+  balances nested `{{...}}` calls without evaluating them and keeps unfinished comments searchable. `withoutHiddenCalls`
+  drops complete comments and hidden keys the same way, for code that sends, speaks or hashes a stored message without
+  evaluating it.
 - `shared/cbs/historyProof.ts`: `isCbsHistoryFree`, which proves that text reads no transcript row beyond its own, so a
   windowed chat can evaluate it without loading its history (module header; `safeNames`).
 - `shared/cbs/limits.ts`: cooperative evaluation limits (module header; `CbsLimits`, `CbsLimitError`, `CbsLimitReason`,
@@ -156,6 +158,9 @@ tests.
   keys (`searchMatch` in `shared/lore/activation.ts`) and Structured Memory page names
   ([`pageNamedInTexts`](../structured-memory/read.md#gotchas)). Decision: client/server and upstream parity
   (`server/src/tests/fixtures/cbs-parity.json`).
+- A pass whose result is stored as the message (`forStorage`: `editinput`, `editoutput` and the CBS pass over the chat)
+  keeps `{{comment:...}}` and `{{hidden_key:...}}` in it, except inside another call's arguments. The display shows the
+  comment and the lore scan reads the key. Upstream deletes both when it sends.
 - The evaluator has quadratic paths in nesting, `#each` and `filter`. The cooperative budget bounds total work across
   branches of a `call::` fan-out, while the call stack limit bounds nesting. A budget error terminates server jobs that
   hit it. Decision: the limits are policy (`server/src/jobs/cbsHost.ts`); the `call::` trade-off is pinned in
@@ -165,5 +170,5 @@ tests.
 
 - `{{time}}` and `{{date}}` print unpadded fields. Use `{{time::HH:mm:ss}}` and `{{date::YYYY-MM-DD}}` for leading
   zeros. Both take Unix microseconds and divide by 1,000 before reading milliseconds. Zero uses the current clock.
-- `{{lastmessage}}` returns the stored text without parsing it. `server/src/tests/fixtures/cbs-parity.json` pins these
-  quirks.
+- `{{lastmessage}}` returns the stored text without parsing it, less its comments and hidden keys.
+  `server/src/tests/fixtures/cbs-parity.json` pins these quirks.

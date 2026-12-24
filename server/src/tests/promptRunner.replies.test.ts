@@ -810,6 +810,24 @@ describe("isolated reply alternatives", () => {
         expect(reply.candidates[1]).toEqual({ id: expect.any(String), data: "edited B" });
     });
 
+    it("keeps a comment and a hidden key in the selected reply and in its alternatives", async () => {
+        const chaId = await seedCharacter({
+            name: "Notes",
+            messages: [{ role: "user", chatId: "u", data: "Question." }],
+        });
+        const replies = ["A{{comment::note}}.", "B{{hidden_key::dragon}}."];
+        const upstream = vi.spyOn(server.context.llmRequests, "runInJob").mockImplementationOnce(async () => {
+            await socketOpen;
+            return { type: "multiline", result: replies.map((text) => ["char", text] as ["char", string]) };
+        });
+        onTestFinished(() => upstream.mockRestore());
+        const result = await job("send", chaId);
+        expect(result.terminal?.type, JSON.stringify(result.terminal)).toBe("done");
+        const reply = (await readChat(chaId)).data.message.at(-1);
+        expect(reply.data).toBe(replies[0]);
+        expect(reply.candidates.map((candidate: { data: string }) => candidate.data)).toEqual(replies);
+    });
+
     it("evaluates buffered alternatives with private Lua variables and notices while only the selected reply runs output effects", async () => {
         await patchSection("memoryTranslateMedia", { ttsAutoSpeech: true });
         const chaId = await seedCharacter({

@@ -1,3 +1,4 @@
+import { withoutHiddenCalls } from "./cbs/comments.ts";
 import type { Message } from "./database.ts";
 import { truncateCheckpointText as clampText } from "./chatCheckpoints.ts";
 import { type DynamicCompactionPolicy, resolveDynamicCompactionPolicy } from "./dynamicCompaction.ts";
@@ -590,7 +591,7 @@ export function memoryChatGreeting(
         return null;
     }
     const text = greetingText(owner, chat.fmIndex);
-    return typeof text !== "string" || memorySourceText(text) === ""
+    return typeof text !== "string" || withoutMarkup(text) === ""
         ? null
         : {
               fmIndex: greetingIndex(chat.fmIndex, owner.alternateGreetings?.length ?? 0),
@@ -598,9 +599,9 @@ export function memoryChatGreeting(
           };
 }
 
-/** The version-3 greeting preimage, shared by the server and tab digesters. */
+/** The version-3 greeting preimage over the text as the card holds it, shared by the server and tab digesters. */
 export function memoryGreetingHashFields(text: string): string {
-    return JSON.stringify(["greeting", memorySourceText(text)]);
+    return JSON.stringify(["greeting", withoutMarkup(text)]);
 }
 
 /** The model's scores for a record, each 0 to `STRUCTURED_MEMORY_LIMITS.axisMax`; code computes grades from them. */
@@ -2735,7 +2736,15 @@ export function memorySourceSpeaker(message: { saying?: unknown }): string | nul
 }
 
 /**
- * A message's `data` as memory reads it: HTML tags and comments removed with their inner text kept,
+ * A message's `data` as memory reads it: without its `{{comment::...}}` and `{{hidden_key::...}}` calls, which the
+ * stored message keeps, then `withoutMarkup`. A note added to an old message changes no source hash.
+ */
+export function memorySourceText(data: string): string {
+    return withoutMarkup(withoutHiddenCalls(data));
+}
+
+/**
+ * `data` without display markup: HTML tags and comments removed with their inner text kept,
  * runs of blank lines collapsed to one, and the ends trimmed, so display markup a plugin adds (an
  * illustration block) neither changes a source's hash nor reaches the writer's prompt. A `<` not
  * followed by a letter, `/` or `!`, or with no `>` after it, stays (`a < b`). The scan is linear
@@ -2743,7 +2752,7 @@ export function memorySourceSpeaker(message: { saying?: unknown }): string | nul
  * as `<Name>`, is removed too, `<br>` joins its lines, and a `>` inside a quoted attribute ends the tag
  * early. Entities and CBS outside tags stay as written.
  */
-export function memorySourceText(data: string): string {
+function withoutMarkup(data: string): string {
     const parts: string[] = [];
     let copied = 0;
     let cursor = 0;

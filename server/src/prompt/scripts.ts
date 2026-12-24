@@ -244,7 +244,9 @@ export async function runScriptTail(
     const { bindings, nativeCtx, scope } = setup;
     const { services, evaluator } = bindings;
     const chatRef = { chaId: scope.characterId, chatId: scope.chatId };
-    const parse = (text: string) => evaluator.risuChatParser(text, { chatID, cbsConditions, chatRef });
+    // What these two modes return is stored as the message.
+    const forStorage = mode === "editinput" || mode === "editoutput";
+    const parse = (text: string) => evaluator.risuChatParser(text, { chatID, cbsConditions, chatRef, forStorage });
     let data = parse(input);
     const scripts = (scope.db.presetRegex ?? [])
         .concat(char.customscript ?? [])

@@ -373,8 +373,25 @@ describe("the effects", () => {
     });
 });
 
+it("matches a <cbs> pattern without the comment its author wrote in it", () => {
+    const { risuChatParser } = createNodeCbsEvaluator({ characters: [], personas: [] } as unknown as Database, {
+        selectedCharID: 0,
+    });
+    const parse = (text: string) => risuChatParser(text, { chara: "Risu", forStorage: true });
+    const tag = script({ in: "{{comment::the name}}{{char}}", out: "[$&]", ableFlag: true, flag: "g<cbs>" });
+    expect(run("Hi Risu {{comment::note}}", [tag], { parse }).data).toBe("Hi [Risu] {{comment::note}}");
+});
+
 describe("@@repeat_back", () => {
     const previous = () => "the previous reply ends here";
+
+    it("quotes the previous message without its comments and hidden keys", () => {
+        const data = "<status>calm{{comment::check}}{{hidden_key::k}}</status>";
+        const scripts = [script({ in: "<status>.*</status>", out: "@@repeat_back end_nl" })];
+        expect(run("now", scripts, { chatID: 1, repeatBackSource: () => data }).data).toBe(
+            "now\n<status>calm</status>",
+        );
+    });
 
     it("appends the previous message's match in the requested position when the text has none", () => {
         const at = (variant: string) =>

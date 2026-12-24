@@ -1158,6 +1158,27 @@ describe("credentials and the other consumers", () => {
     );
 
     it(
+        "additionalInformations searches with the messages less their comments and hidden keys",
+        async () => {
+            const chaId = await seedCharacter({
+                messages: [
+                    {
+                        role: "user",
+                        data: "At the river{{comment::note to self}}{{hidden_key::dragon}}.",
+                        chatId: "m0",
+                    },
+                ],
+                extra: { supaMemory: false, additionalText: "far\n\nnear" },
+            });
+            const { terminal } = await job("preview", chaId);
+            expect(terminal?.type, JSON.stringify(terminal)).toBe("done");
+            const persona = (await single("personas")).data[0].name;
+            expect(embedCalls.at(-1)!.input).toEqual([`${persona}: At the river.`]);
+        },
+        SLOW,
+    );
+
+    it(
         "answers a WebLLM model's previewPrompt without inference, as the browser does",
         async () => {
             await patchPreset("modelProfiles", { modelId: "hf:::Xenova/tiny-random-mistral" });

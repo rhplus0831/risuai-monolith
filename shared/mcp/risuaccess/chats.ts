@@ -1,3 +1,4 @@
+import { withoutHiddenCalls } from "../../cbs/comments.ts";
 import { type MCPTool, MCPToolHandler, type RisuAccessHost, type RPCToolCallContent } from "./host.ts";
 
 const defaultCount = 20;
@@ -75,7 +76,7 @@ export class ChatHandler extends MCPToolHandler {
         const ordered = page
             .map((entry) => ({
                 type: "text",
-                text: `${entry.role === "char" ? char.name : "User"}: ${entry.data}`,
+                text: `${entry.role === "char" ? char.name : "User"}: ${withoutHiddenCalls(entry.data)}`,
             }))
             .reverse();
 

@@ -650,6 +650,31 @@ describe("createTranslationRunner over a fake request layer", () => {
         "user: hello\n\n---\n\n",
         "user: 안녕\n\n---\n\n",
     ];
+
+    it("leaves comments and hidden keys out of the source and the history; a comment alone needs no request", async () => {
+        const { runner } = build();
+        useHistoryPreset([{ prompt: "A[{{slot::history::10}}] {{slot::content}}" }], true);
+        const data = "Hi{{hidden_key::dragon}} there{{comment::note to self}}.";
+        chatBatch([
+            {
+                op: "append",
+                messages: [
+                    { ...m("cut", "cut here"), disabled: "allBefore" },
+                    m("h", "hello{{comment::earlier note}}", "char"),
+                    m("t", data),
+                    m("only", "{{comment::note to self}}"),
+                ],
+                anchor: { end: true },
+            },
+        ]);
+        expect(await runner.translate(req("t"))).toMatchObject({
+            outcome: "applied",
+            translation: { sourceHash: translationSourceHash(data) },
+        });
+        expect(await runner.translate(req("only"))).toMatchObject({ outcome: "applied", translation: { text: "" } });
+        expect(contents()).toEqual(["A[char: hello\n\n---\n\n] Hi there."]);
+    });
+
     /** A `tokens.count` whose first call stays pending until the test settles it; the rest count characters. */
     function holdFirstCount() {
         const held = deferred<number>();

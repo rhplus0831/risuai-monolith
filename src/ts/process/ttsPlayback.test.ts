@@ -214,6 +214,14 @@ describe("sayTTS and stopTTS", () => {
         expect(deps.alert).not.toHaveBeenCalled();
     });
 
+    it("speaks no comment and no hidden key of a message", async () => {
+        await sayTTS(character("elevenlab"), "Hello {{comment::ask about *this*}}{{hidden_key::dragon}}there.");
+        expect(elevenCalls().map(([, , { body }]) => body.text)).toEqual(["Hello there."]);
+        await sayTTS({ ...character("elevenlab"), ttsReadOnlyQuoted: true }, 'Quiet.{{comment::the "real" one}}');
+        await sayTTS(character("elevenlab"), "{{comment::only a note}}");
+        expect(deps.auxFetch).toHaveBeenCalledOnce();
+    });
+
     it("reuses one verified GPT-SoVITS reference across distinct lines and clears it with the speech cache", async () => {
         const voice = character("gptsovits");
         const audio = new Uint8Array([1, 0, 128, 255, 3, 4]).subarray(1, 5);

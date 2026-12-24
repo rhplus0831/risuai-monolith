@@ -1,3 +1,4 @@
+import { withoutHiddenCalls } from "../../../shared/cbs/comments.ts";
 import { secretValues } from "../../../shared/llmSecrets.ts";
 import { randomUUID } from "node:crypto";
 import { createCbsEvaluator } from "../../../shared/cbs/evaluator.ts";
@@ -451,7 +452,8 @@ export function createTranslationRunner(deps: {
         // Exclude Chain-of-Thought: the reasoning blocks leave the source (once, the whole
         // text, before the line protection cuts it) and every history entry.
         const excludeThoughts = preset.excludeThoughts === true;
-        const sourceText = excludeThoughts ? stripTranslatorReasoning(message.data) : message.data;
+        const visibleText = withoutHiddenCalls(message.data);
+        const sourceText = excludeThoughts ? stripTranslatorReasoning(visibleText) : visibleText;
         // The history slots of the message, from the scope's chat copy (the one `message`
         // comes from), built once for every part and step, when the first pipeline run starts: a text
         // that sends nothing counts nothing. Each count yields a turn and checks the run before and
@@ -556,9 +558,9 @@ export function createTranslationRunner(deps: {
             );
         };
         // Send Text As-Is passes the whole source to the pipeline in one run (one batch). Otherwise the
-        // pipeline batches chunks around protected lines. A source the reasoning strip left blank needs no request.
+        // pipeline batches chunks around protected lines. A source that a strip left blank needs no request.
         let text = "";
-        if (!excludeThoughts || sourceText.trim() !== "") {
+        if (sourceText.trim() !== "" || (!excludeThoughts && sourceText === message.data)) {
             if (preset.sendTextAsIs === true) {
                 sink.batch(1, 1);
                 text = await translateText(sourceText);

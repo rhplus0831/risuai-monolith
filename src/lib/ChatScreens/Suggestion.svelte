@@ -147,6 +147,7 @@
     import { alertConfirm } from "src/ts/alert";
     import { language } from "src/lang";
     import { onDestroy, untrack } from "svelte";
+    import { withoutHiddenCalls } from "../../../shared/cbs/comments.ts";
     import { removeThoughtsBlocks } from "../../../shared/llm/responseChecks.ts";
     import { isProtectedTranslationLine } from "../../../shared/translation/pipeline.ts";
     import { parseRevisionToken } from "../../../shared/resources.ts";
@@ -350,11 +351,12 @@
             const promptbody: OpenAIChat[] = [
                 { role: "system", content: replacePlaceholders(prompt, requestChar.name) },
             ];
+            const promptText = (data: string) => withoutHiddenCalls(removeThoughtsBlocks(data));
             if (subModel === "textgen_webui" || subModel === "mancer" || subModel.startsWith("local_")) {
                 for (const { role, data } of lastMessages) {
                     promptbody.push({
                         role: role === "user" ? "user" : "assistant",
-                        content: removeThoughtsBlocks(data),
+                        content: promptText(data),
                     });
                 }
             } else {
@@ -363,7 +365,7 @@
                     content: lastMessages
                         .map(
                             ({ role, data }) =>
-                                (role === "char" ? requestChar.name : getUserName()) + ":" + removeThoughtsBlocks(data),
+                                (role === "char" ? requestChar.name : getUserName()) + ":" + promptText(data),
                         )
                         .join(","),
                 });

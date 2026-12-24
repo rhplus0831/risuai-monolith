@@ -5,7 +5,7 @@ import type { RisuAccessCharacter, RisuAccessHost } from "./host.ts";
 import { createRisuAccess } from "./index.ts";
 import { ReadMemory } from "./reads.ts";
 
-function setup() {
+function setup(text: (index: number) => string = String) {
     const lorebook = ["North", "South"].map((content): loreBook => ({
         comment: "Town",
         content,
@@ -46,7 +46,7 @@ function setup() {
         currentMessages: async (_char, count = 101, offset = 0) => {
             const end = Math.max(0, 101 - offset);
             const start = Math.max(0, end - count);
-            return Array.from({ length: end - start }, (_, i) => ({ role: "user" as const, data: String(start + i) }));
+            return Array.from({ length: end - start }, (_, i) => ({ role: "user" as const, data: text(start + i) }));
         },
         updateCharacter: write,
         findModule: () => module,
@@ -85,6 +85,13 @@ it("advertises the actual default and maximum number of chat messages", async ()
     expect(JSON.parse(await call(name, { id: "c", count: 2, offset: 1 }))).toEqual([
         { type: "text", text: "User: 99" },
         { type: "text", text: "User: 98" },
+    ]);
+});
+
+it("answers the chat history without the comments and hidden keys of its messages", async () => {
+    const { call } = setup((index) => `${index}{{comment::note}}{{hidden_key::dragon}}!`);
+    expect(JSON.parse(await call("risu-get-chat-history", { id: "c", count: 1 }))).toEqual([
+        { type: "text", text: "User: 100!" },
     ]);
 });
 

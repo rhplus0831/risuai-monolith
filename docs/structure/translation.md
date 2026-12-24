@@ -205,7 +205,8 @@ language see [settings-i18n](settings-i18n.md).
 
 The write carries the run's starting translation (`expectTranslation`). A changed source hash or stored translation
 yields `ignored`, preserving a hand edit saved meanwhile. The runner maps the pipeline's `EmptyTranslationError` to 502.
-A source emptied by Exclude Chain-of-Thought can store an empty translation.
+A message's comments and hidden keys (`withoutHiddenCalls`) stay out of the source and the history slots. A source left
+blank by that or by Exclude Chain-of-Thought can store an empty translation.
 
 This tab's request is `waiting` through the save and the slot queue, then `running` from the POST's `beforeDispatch`
 until it settles, `heldCatchesUp` included. A follow runs from its start, which a repeated follow (`followAgain`) keeps.

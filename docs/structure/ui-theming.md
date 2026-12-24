@@ -270,9 +270,9 @@ Look for component contracts in their `<script>` headers and module contracts in
   [detached read](chat-store.md#selection) before a full load. A translation or memory save can advance the revision
   without invalidating the inputs or stored list. Verifying an answer after a revision change re-reads a detached tail
   and never forces a full load.
-- Both prompt formats omit paired `<Thoughts>` blocks while retaining the original rows for comparison.
-  `suggestionBatch` numbers short, single-line options for one translation. If numbering or line boundaries change, the
-  strip translates options separately. The send button uses the original text.
+- Both prompt formats omit paired `<Thoughts>` blocks, comments and hidden keys while retaining the original rows for
+  comparison. `suggestionBatch` numbers short, single-line options for one translation. If numbering or line boundaries
+  change, the strip translates options separately. The send button uses the original text.
 
 ### Display settings
 
