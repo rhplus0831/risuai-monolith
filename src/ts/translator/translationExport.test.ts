@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { Message } from "../../../shared/database.ts";
+import { translationSourceHash } from "../../../shared/translation/hash.ts";
 import { createTranslatorPreset } from "../../../shared/translatorPresets.ts";
 import type { TransformRequest } from "../../../shared/transform.ts";
 import type { LlmCallbackAnswer, LlmRequestBody, LlmRequestEvent } from "../../../shared/llm/request.ts";
@@ -27,7 +29,13 @@ const callbackAnswers: LlmCallbackAnswer[] = [];
 const ids = { presetId: "other", modelPresetId: "other", personaId: "other-user" };
 const exported = { chaId: "owner", chatId: "export" };
 
-function prepareExport(translatorType: "google" | "llm", saved = true, bound = true) {
+function prepareExport(
+    translatorType: "google" | "llm",
+    saved = true,
+    bound = true,
+    message: Message[] = [{ role: "char", data: "Reply", chatId: "reply" }],
+    mode = "2",
+) {
     installFlatDatabaseWithChats({
         characters: [
             {
@@ -42,7 +50,7 @@ function prepareExport(translatorType: "google" | "llm", saved = true, bound = t
                         id: "export",
                         characterVersionId: "version",
                         fmIndex: -1,
-                        message: [{ role: "char", data: "Reply", chatId: "reply" }],
+                        message,
                         translatorPresetId: "export",
                         ...(bound
                             ? {
@@ -80,6 +88,7 @@ function prepareExport(translatorType: "google" | "llm", saved = true, bound = t
             { id: ids.personaId, name: "Pat" },
         ],
         translatorType,
+        llmTranslationTarget: "message",
         requestRetrys: 0,
         banCharacterset: [],
         translator: "ko",
@@ -97,7 +106,7 @@ function prepareExport(translatorType: "google" | "llm", saved = true, bound = t
     seedChats(saved ? [{ characterId: "owner", id: "export", revision: "r1" }] : [], []);
     selectCharacter("owner");
     selectChat("owner", "selected");
-    vi.mocked(alertSelect).mockResolvedValueOnce("2").mockResolvedValueOnce("0").mockResolvedValueOnce("1");
+    vi.mocked(alertSelect).mockResolvedValueOnce(mode).mockResolvedValueOnce("0").mockResolvedValueOnce("1");
 }
 
 beforeEach(() => {
@@ -256,6 +265,51 @@ it.each([
         }
     },
 );
+
+it.each([
+    ["HTML File", "2"],
+    ["HTML Embed", "3"],
+])("shows the messages' stored translations in an %s and asks the model only for the rest", async (_, mode) => {
+    const translated = (
+        chatId: string,
+        data: string,
+        text: string,
+        targetLanguage: string,
+        source = data,
+    ): Message => ({
+        role: "char",
+        chatId,
+        data,
+        translation: { text, sourceHash: translationSourceHash(source), targetLanguage, translatedAt: 1 },
+    });
+    prepareExport(
+        "llm",
+        true,
+        true,
+        [
+            translated("corrected", "First source", "**Corrected** by Pat", "ko"),
+            { ...translated("typed", "Second source", "As it was typed", "original"), role: "user" },
+            translated("edited", "Third source", "Of an older text", "ko", "Before the edit"),
+            translated("other", "Fourth source", "In another language", "ja"),
+        ],
+        mode,
+    );
+    vi.spyOn(LLMCacheStorage, "getItem").mockResolvedValue(null);
+    vi.spyOn(LLMCacheStorage, "setItem").mockResolvedValue("");
+    const copy = vi.spyOn(navigator.clipboard, "write").mockResolvedValue();
+
+    await exportChat("export");
+
+    expect(alertError).not.toHaveBeenCalled();
+    const asked = llmRequests.map(({ arg }) => String(arg.formated[0].content).match(/<p>(.*)<\/p>/)?.[1]);
+    expect(asked).toEqual(["Third source", "Fourth source", "Greeting"]);
+    const html =
+        mode === "2" ? await downloadedHtml() : await (await copy.mock.calls[0][0][0].getType("text/html")).text();
+    const page = new DOMParser().parseFromString(html, "text/html");
+    const texts = [...page.querySelectorAll("p")].map((paragraph) => paragraph.innerHTML);
+    expect(texts).toEqual(expect.arrayContaining(["<strong>Corrected</strong> by ×××", "As it was typed"]));
+    expect(html).not.toMatch(/(First|Second) source|older text|another language/);
+});
 
 it("sends combined paragraphs to the exported chat owner's display scripts", async () => {
     prepareExport("google");

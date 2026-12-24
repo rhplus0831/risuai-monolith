@@ -151,6 +151,8 @@ language see [settings-i18n](settings-i18n.md).
   `translateHTML` and `postTranslationParse`, including `legacyTranslation`, `translateBeforeHTMLFormatting`, and the
   `autoTranslateCachedOnly` probe. Automatic cache-only renders use a cached LLM result or return the input, even if a
   producer is in flight. A user-controlled translation can still run the provider.
+- With [stored translations](#stored-translation) on, `exportChat` shows each message's fresh one in the current target
+  language, or the typed `original`, and asks only for the other messages and the greeting.
 - `exportChat` passes the exported chat, owner lifetime and optional transform with its parsed text. With a transform,
   combined paragraphs run `editdisplay` on the chat owner. `renderedLLMContext` uses that chat's translator preset, card
   note and [display ids](chat-metadata.md#chat-binding). Its `ChatlessRequestIds` keep tab hooks, MCP tools and CBS

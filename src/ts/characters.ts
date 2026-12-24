@@ -35,6 +35,7 @@ import { AppendableBuffer, changeChatTo, downloadFile, getFileSrc, getThumbSrc }
 import { parseMarkdownSafe } from "./parser/parser.svelte";
 import { escapeHtml, sanitizeExportHtml } from "./parser/safeHtml";
 import { translateHTML } from "./translator/translator";
+import { freshTranslation, usesStoredTranslation } from "./translator/storedTranslation.svelte";
 import { captureTransform } from "./parser/transformClient";
 import {
     activeChatList,
@@ -433,10 +434,15 @@ export async function exportChat(target: string | ChatRef) {
             if (message.saying) return message.saying === chaId ? char.name : findCharacterbyId(message.saying).name;
             return message.role === "char" ? char.name : userName;
         };
-        const htmlChatParse = async (v: string) => {
-            v = parseMarkdownSafe(v);
+        // "original" marks the person's own words, kept beside the translation that was sent for them.
+        const shownLanguages = [settings.memoryTranslateMedia.translator || "en", "original"];
+        const htmlChatParse = async (v: string, message?: Chat["message"][number]) => {
+            // The chat shows the stored translation: it holds the person's corrections and is already paid for.
+            const stored = translation && message && usesStoredTranslation() ? freshTranslation(message) : null;
+            const reuse = stored !== null && shownLanguages.includes(stored.targetLanguage);
+            v = parseMarkdownSafe(reuse ? stored.text : v);
 
-            if (translation) {
+            if (translation && !reuse) {
                 v = await translateHTML(v, false, "", -1, false, translation);
             }
 
@@ -475,7 +481,7 @@ export async function exportChat(target: string | ChatRef) {
                 const name = speaker(v);
                 chatContentHTML += `<div class="chat">
                     <h2>${escapeHtml(name)}</h2>
-                    <div>${await htmlChatParse(v.data)}</div>
+                    <div>${await htmlChatParse(v.data, v)}</div>
                 </div>`;
             }
 
@@ -544,7 +550,7 @@ export async function exportChat(target: string | ChatRef) {
                 const name = speaker(v);
                 chatContentHTML += `<tr>
                     <td>${escapeHtml(name)}</td>
-                    <td>${await htmlChatParse(v.data)}</td>
+                    <td>${await htmlChatParse(v.data, v)}</td>
                 </tr>`;
             }
 
