@@ -18,6 +18,9 @@ export const lorebookRow = (entry: Pick<loreBook, "alwaysActive" | "comment" | "
     keys: entry.key,
     name: lorebookName(entry),
 });
+/** The script types a tool call may set: the ones the script editor offers. */
+export const SCRIPT_TYPES = ["editdisplay", "editinput", "editoutput", "editprocess", "edittrans", "disabled"];
+
 /** A regex script as the tools show it. */
 export const scriptRow = (script: customscript) => ({
     comment: scriptName(script),

@@ -157,6 +157,18 @@ describe("write tools on a character that is not selected", () => {
         ]);
     });
 
+    it.each(["edittrans", "disabled"])(
+        "a regex script takes the type %s, which the editor offers too",
+        async (type) => {
+            const { call, sync, saved, characterStore } = await boot();
+            characterStore.updateCharacter("c", { customscript: [regex("a")] });
+            await sync.flushResources();
+            await call("risu-set-character-regex-scripts", { id: "c", name: "a", type });
+            await sync.flushResources();
+            expect(saved().customscript).toEqual([{ ...regex("a"), type }]);
+        },
+    );
+
     it("the regex, asset, and Lua tools patch their one list and keep the rest of the record", async () => {
         const { call, sync, saved, characterStore } = await boot();
         characterStore.updateCharacter("c", {

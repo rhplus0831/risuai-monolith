@@ -60,6 +60,7 @@ Regex Scripts are used to replace text in the chat based on regex patterns. Fiel
   - 'editprocess': Modifies the text before sending the HTTP request.
   - 'editdisplay': Modifies the text before displaying it in the chat.
   - 'edittrans': Modifies the text after translation.
+  - 'disabled': The script does not run.
 - 'in': The regex pattern to match, without the leading and trailing slashes and flags. Should be a valid ECMAScript regex.
 - 'out': The replacement text for the matches. It can use $1, $2, or $<name> (for named capture groups) to refer to the captured groups.
   - Note: It can accept Markdown and HTML, even <style> tags which will be prepended and deduplicated. One can use regex scripts for decoration with 'editdisplay' type. Same restriction as backgroundEmbedding applies; see below.

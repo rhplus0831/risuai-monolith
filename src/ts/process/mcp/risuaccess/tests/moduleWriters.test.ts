@@ -111,6 +111,16 @@ describe("write tools", () => {
         ]);
     });
 
+    it.each(["edittrans", "disabled"])(
+        "a regex script takes the type %s, which the editor offers too",
+        async (type) => {
+            const { call, sync, savedModule } = await boot();
+            await call("risu-set-module-regex-script", { id: "m", name: "a", type });
+            await sync.flushResources();
+            expect(savedModule().regex).toContainEqual({ ...regex("a"), type });
+        },
+    );
+
     it("the lorebook, regex, and Lua tools patch their one list and keep the rest of the module", async () => {
         const { call, sync, savedModule } = await boot();
         expect(

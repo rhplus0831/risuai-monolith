@@ -9,6 +9,7 @@ import {
     lorebookRow,
     luaEffect,
     namedEntryIndex,
+    SCRIPT_TYPES,
     scriptName,
     scriptRow,
 } from "./entries.ts";
@@ -338,7 +339,7 @@ export class CharacterHandler extends MCPToolHandler {
                         },
                         type: {
                             description: "The hook where the regex is applied.",
-                            enum: ["editdisplay", "editinput", "editoutput", "editprocess"],
+                            enum: SCRIPT_TYPES,
                             type: "string",
                         },
                     },
