@@ -333,7 +333,7 @@ main box's translated text.
 
 Its reactive `running` (the provider request, not the debounce) and `sendWaiting` describe only the current run.
 `DefaultChatScreen.svelte` spins the translation box's icon once `running` has lasted 300 ms, and then shows
-`sendsAfterTranslation` over the box's bottom edge while a send waits.
+`sendsAfterTranslation` over the box's bottom edge while a message waits (`messageHeld`).
 
 When typing in the translation box, the direct Google request takes its source from the translation language, including
 on experimental fallback. Forward requests to that endpoint use `translatorInputLanguage`.

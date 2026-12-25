@@ -364,6 +364,8 @@ export function createInputTranslation(deps: InputTranslationDependencies) {
         get sendHeld() {
             return heldSend() !== undefined;
         },
+        /** Whether `send`, as it was passed to `sendTranslated`, is the one that waits (reactive). */
+        holds: (send: () => unknown) => heldSend()?.send === send,
         filesArriving,
         attach,
         dropFiles,

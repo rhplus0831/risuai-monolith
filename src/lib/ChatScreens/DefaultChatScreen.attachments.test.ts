@@ -355,6 +355,66 @@ it("says how many files are on their way and whether a send waits, only in their
     expect(attachmentStatus(ui)).toBe("");
 });
 
+it("says that the files come before sending only for a press that sends, not for one that makes a Draft", async () => {
+    const ui = await mountHookComposer();
+    const uploads = await holdUploads();
+    pastePicture(ui);
+    await until(() => uploads.length === 1);
+    ui.enter(ui.input(), "Look at this.");
+    ui.enter(ui.draft()!, "Look at this, please.");
+    await settle(300);
+    const press = {
+        "Create Draft": () => pressSend(ui),
+        "Send Draft": () => ui.click(ui.sendDraft()),
+        Continue: () => {
+            ui.menu();
+            ui.click(ui.menuItem(language.continueResponse));
+        },
+    };
+    for (const [way, sends] of [
+        ["Create Draft", false],
+        ["Send Draft", true],
+        ["Create Draft", false],
+        ["Continue", true],
+    ] as const) {
+        press[way]();
+        expect(attachmentStatus(ui)).toBe(language.attachingFiles(1, sends));
+    }
+    // Without text there is nothing to make a Draft of.
+    ui.enter(ui.input(), "");
+    pressSend(ui);
+    expect(attachmentStatus(ui)).toBe(language.attachingFiles(1, true));
+});
+
+it("promises to send after the translation only without a Draft hook, which makes a Draft of it", async () => {
+    const ui = await mountHookComposer();
+    await holdUploads();
+    vi.spyOn(await import("src/ts/globalApi.svelte"), "globalFetch").mockReturnValue(new Promise(() => {}));
+    Object.assign(ui.settings.memoryTranslateMedia, {
+        useAutoTranslateInput: true,
+        translatorType: "google",
+        translator: "ko",
+    });
+    flushSync();
+    pastePicture(ui);
+    const box = ui.translation()!;
+    box.value = "강을 바라본다.";
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle(700);
+    const lines = () => [
+        ui.target.querySelector("[data-composer-translation-status]")!.textContent!.trim(),
+        attachmentStatus(ui),
+    ];
+    ui.sendKey(box);
+    expect(lines()).toEqual(["", language.attachingFiles(1, false)]);
+
+    const { setChatMeta } = await import("src/ts/storage/chatStore.svelte");
+    setChatMeta(open, {}, ["draftHookId"]);
+    flushSync();
+    ui.sendKey(box);
+    expect(lines()).toEqual([language.translationStatus.sendsAfterTranslation, language.attachingFiles(1, true)]);
+});
+
 it.each(["a file on its way", "text whose translation is still to come"] as const)(
     "offers no Continue with %s where it would offer none once that is in the box",
     async (coming) => {

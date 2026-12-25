@@ -470,6 +470,14 @@
     const arrivingFiles = $derived(inputTranslation.filesArriving(chatKey));
     const attaching = $derived(arrivingFiles > 0);
     const attachingSince = delayedBusySince(() => attaching);
+    /**
+     * The press that waits sends a message, unlike a main Send that only makes a Draft of the text in the box or of the
+     * translation it waits for.
+     */
+    const messageHeld = $derived(
+        inputTranslation.sendHeld &&
+            !(inputTranslation.holds(sendMessage) && (sendMakesDraft || (draftHook && inputTranslation.sendWaiting))),
+    );
     // Only this page can still send a message that waits here.
     $effect(() => {
         if (inputTranslation.sendHeld) return holdUnloadWarning();
@@ -1071,9 +1079,13 @@
     );
 
     const holdsCommands = () => isCommandLine(composer.input);
+    /** The main Send. One function, so that `messageHeld` can tell it from the other sends that wait. */
+    function sendMessage() {
+        return sendMain(false);
+    }
     /** A suggestion's send. Its text replaced the one that is translated, so it waits only for files. */
     async function send() {
-        return inputTranslation.sendTranslated(() => sendMain(false), false, holdsCommands);
+        return inputTranslation.sendTranslated(sendMessage, false, holdsCommands);
     }
     function sendDraft() {
         return inputTranslation.sendTranslated(sendDraftMessage, false);
@@ -1111,14 +1123,11 @@
     function submitTranslated(continueResponse: boolean) {
         const ref = currentChatRef();
         if (!ref || isScreenBusy(ref) || bindingIncomplete) return sendMain(continueResponse);
-        inputTranslation.sendTranslated(
-            () => {
-                if (!continueResponse || canContinue) return sendMain(continueResponse);
-                alertToast(language.waitingSendEnded(false));
-            },
-            translatesInput,
-            holdsCommands,
-        );
+        const continueReply = () => {
+            if (canContinue) return sendMain(true);
+            alertToast(language.waitingSendEnded(false));
+        };
+        inputTranslation.sendTranslated(continueResponse ? continueReply : sendMessage, translatesInput, holdsCommands);
     }
 
     /** Attaches picked or pasted files to `ref`'s composer, even if another chat is shown by then. */
@@ -3040,7 +3049,7 @@
                     <div class="flex items-center gap-1 pl-4 text-sm text-textcolor2">
                         <span role="status" data-composer-attachment-status>
                             {#if attachingSince.current !== null}
-                                {language.attachingFiles(arrivingFiles, inputTranslation.sendHeld)}
+                                {language.attachingFiles(arrivingFiles, messageHeld)}
                             {/if}
                         </span>
                         {#if attachingSince.current !== null}
@@ -3459,7 +3468,7 @@
                         role="status"
                         data-composer-translation-status
                     >
-                        {#if inputTranslation.sendWaiting && composerTranslating.current !== null}
+                        {#if inputTranslation.sendWaiting && messageHeld && composerTranslating.current !== null}
                             <span class="rounded-sm bg-bgcolor/90 px-1.5 py-0.5"
                                 >{language.translationStatus.sendsAfterTranslation}</span
                             >
