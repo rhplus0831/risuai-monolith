@@ -211,8 +211,8 @@
      *   `getTranslationEditContext`, it edits the translation or nothing, never the original; a translation edit
      *   goes through the awaitable `saveTranslation` instead when it is passed, and the draft stays open when that
      *   write is refused (a delete's confirmation closes either way).
-     * - Escape cancels and Ctrl/Meta+Enter saves in the editor, neither while an IME composes
-     *   (`src/ts/ime.ts` `isImeComposing`).
+     * - Escape leaves the editor and Ctrl/Meta+Enter saves, neither while an IME composes
+     *   (`src/ts/ime.ts` `isImeComposing`). Only Cancel discards changed text.
      * - The edit buttons live on `document.body` and hide before any dialog opens. A mode's button also hides
      *   when that mode turns off, the row leaves the viewport, or the component unmounts.
      * - Pointer, scroll and selection listeners are on `document`, one per event type shared by every mounted
@@ -679,6 +679,15 @@
         resetMatchingState();
     }
 
+    /** Escape or a press beside the window: typed text waits for the next edit of this paragraph. */
+    function leaveEdit() {
+        if (editDraft.text !== editDraft.base) {
+            draftSession?.release();
+            draftSession = undefined;
+        }
+        closeEdit();
+    }
+
     /** What the delete's question shows. Only a passage found exactly is known without reading it to its end. */
     const deletePreview = $derived.by(() => {
         const range = matchingState.selectedRange;
@@ -740,7 +749,7 @@
             return;
         }
         if (e.key === "Escape") {
-            closeEdit();
+            leaveEdit();
         } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
             handleSave();
         }
@@ -990,7 +999,7 @@
 {#if isEditing && matchingState.selectedRange}
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <!-- svelte-ignore a11y_click_events_have_key_events -->
-    <div class="partial-edit-overlay" {@attach backdropDismiss(() => closeEdit())}>
+    <div class="partial-edit-overlay" {@attach backdropDismiss(() => leaveEdit())}>
         <div class="partial-edit-modal">
             <div class="partial-edit-header">
                 <span class="partial-edit-title">{language.partialEdit.editModalTitle}</span>
@@ -1041,7 +1050,7 @@
                     type="button"
                     class="partial-edit-cancel-btn"
                     onclick={closeEdit}
-                    title={language.partialEdit.cancelShortcut}
+                    title={language.partialEdit.cancelTitle}
                 >
                     <XIcon size={14} />
                     <span>{language.partialEdit.cancel}</span>

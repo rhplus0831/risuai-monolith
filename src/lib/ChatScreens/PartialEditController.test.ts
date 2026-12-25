@@ -24,6 +24,7 @@ vi.mock("src/ts/globalApi.svelte", async () => (await import("src/ts/tests/globa
 import { language } from "src/lang";
 import { patchMessage } from "src/ts/storage/chatStore.svelte";
 import { installFlatDatabase, installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
+import { press } from "src/ts/tests/pointerPress";
 import PartialEditController from "./PartialEditController.svelte";
 
 type Deferred<T> = { promise: Promise<T>; resolve: (value: T) => void; reject: (error: unknown) => void };
@@ -601,6 +602,47 @@ describe("retained paragraph edits", () => {
             zoomsize: 100,
             lineHeight: 1.25,
         });
+    });
+
+    const leaving = [
+        { way: "a press beside the window", leave: () => press(document.querySelector(".partial-edit-overlay")!) },
+        {
+            way: "Escape",
+            leave: () =>
+                document
+                    .querySelector(".partial-edit-textarea")!
+                    .dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })),
+        },
+    ];
+
+    it.each(leaving)("brings typed text back to the same paragraph after $way, until Cancel", async ({ leave }) => {
+        const row = render({ chatRef, source: "Opening\n\nEnding", html: "<p>Opening</p><p>Ending</p>" });
+        await row.start("edit", { settle: false });
+        row.type("My opening");
+        leave();
+        flushSync();
+        expect(row.query(".partial-edit-modal")).toBeNull();
+        expect(row.saved).toEqual([]);
+        await row.start("edit", { settle: false });
+        expect(row.textarea()?.value).toBe("My opening");
+        row.cancel();
+        await row.start("edit", { settle: false });
+        expect(row.textarea()?.value).toBe("Opening");
+    });
+
+    it.each(leaving)("keeps nothing of a paragraph left unchanged by $way", async ({ leave }) => {
+        const row = render({ chatRef, source: "Opening\n\nEnding", html: "<p>Opening</p><p>Ending</p>" });
+        await row.start("edit", { settle: false });
+        leave();
+        await row.remove();
+
+        const rewritten = render({
+            chatRef,
+            source: "An outside rewrite\n\nEnding",
+            html: "<p>An outside rewrite</p><p>Ending</p>",
+        });
+        await rewritten.start("edit", { settle: false });
+        expect(rewritten.textarea()?.value).toBe("An outside rewrite");
     });
 
     it("recovers a paragraph after the row is replaced and saves it alongside the outside edit", async () => {

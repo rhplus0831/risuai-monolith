@@ -5532,7 +5532,7 @@ export const languageKorean = {
         matchesFound: "개의 일치 항목 발견",
         lineNumber: (line: number) => `약 ${line}번째 줄`,
         saveShortcut: "저장 (Ctrl+Enter)",
-        cancelShortcut: "취소 (Esc)",
+        cancelTitle: "수정한 내용 버리기 (Esc: 남겨 두고 닫기)",
         save: "저장",
         cancel: "취소",
     },

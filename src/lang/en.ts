@@ -5686,7 +5686,7 @@ export const languageEnglish = {
         matchesFound: "matches found",
         lineNumber: (line: number) => `Line ~${line}`,
         saveShortcut: "Save (Ctrl+Enter)",
-        cancelShortcut: "Cancel (Esc)",
+        cancelTitle: "Discard your changes (Esc keeps them)",
         save: "Save",
         cancel: "Cancel",
     },

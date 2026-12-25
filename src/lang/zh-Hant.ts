@@ -1324,7 +1324,6 @@ export const languageChineseTraditional = {
         matchesFound: "個相符結果",
         lineNumber: (line: number) => `約第 ${line} 行`,
         saveShortcut: "儲存（Ctrl+Enter）",
-        cancelShortcut: "取消（Esc）",
         save: "儲存",
         cancel: "取消",
     },
