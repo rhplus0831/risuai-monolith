@@ -4017,9 +4017,11 @@ async function sendSecretOps(captured: ReadonlySet<number>) {
             const state = secretOpState(op);
             if (state !== "open") {
                 secretDeadlineAborts.delete(op.id);
+                // A key without a hint whose answer was lost is most likely the one shown: the keys entered after it
+                // replace that one, not the key before it.
+                if (state === "saved" || (state === "alike" && secretOpsInDoubt.has(op.id))) rebaseSecretOps(op);
                 if (state === "saved") {
                     settleSecretOp(op.id);
-                    rebaseSecretOps(op);
                 } else {
                     dropSecretOp(op, "Another tab or device changed a key");
                     showReloadedNotice();

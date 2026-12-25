@@ -414,6 +414,31 @@ describe("a queued credential write", () => {
         expect(alerts.normal).not.toHaveBeenCalled();
     });
 
+    it.each([
+        ["the whole key", "sk-cut", "sk-whole-SENTINEL-JJJJ"],
+        ["another short key", "none", "dummy"],
+        ["a cleared field", "none", ""],
+    ])("saves %s after a key too short for a hint was saved without an answer", async (_, first, second) => {
+        const { fake, sync, secrets } = await boot();
+        const path = flat("claudeAPIKey");
+        const answer = fake.fetch;
+        server.current = {
+            fetch: async (route, init) => {
+                const response = await answer(route, init);
+                if (!onSecretRoutes(route)) return response;
+                server.current = fake;
+                throw new TypeError("Failed to fetch");
+            },
+        };
+        secrets.setSecret(path, first);
+        await expect(sync.awaitSecretWrites()).rejects.toMatchObject({ status: 0 });
+        expect(fake.data("llmSecrets", "main").claudeAPIKey).toBe(first);
+        secrets.setSecret(path, second);
+        await sync.flushResources();
+        expect(fake.data("llmSecrets", "main").claudeAPIKey).toBe(second);
+        expect(secrets.secretStatus(path)).toMatchObject({ set: second !== "", pending: false });
+    });
+
     it("halts for a restore on a 412 and keeps the write; the barrier refuses while halted, with or without a queue", async () => {
         const { fake, sync, secrets } = await boot();
         fake.failNext = {

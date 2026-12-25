@@ -101,13 +101,18 @@ const sameLeaf = (a: MaskedLeaf, b: MaskedLeaf) => a.set === b.set && a.hint ===
  * A queued set against what the server shows for its path now. `open`: the same as when the set was queued.
  * `saved`: the queued key itself, because the answer was lost or the same key was entered elsewhere. Else
  * `replaced`: another tab or device changed the key since. Two keys without a hint look the same, so such a key
- * never counts as saved. A cleanup is always open: nobody owns its key any more.
+ * never counts as saved: it is `alike`. A cleanup is always open: nobody owns its key any more.
  */
-export function secretOpState({ resourceKind, request, shown }: QueuedSecretOp): "open" | "saved" | "replaced" {
+export function secretOpState({
+    resourceKind,
+    request,
+    shown,
+}: QueuedSecretOp): "open" | "saved" | "alike" | "replaced" {
     const now = maskedSecret(secretStates[resourceKind].masked, request.path, resourceKind);
     if (request.kind !== "put" || !shown || sameLeaf(now, shown)) return "open";
     const queued = maskedLeaf(request.value, resourceKind);
-    return sameLeaf(now, queued) && (queued.hint !== "" || !queued.set) ? "saved" : "replaced";
+    if (!sameLeaf(now, queued)) return "replaced";
+    return queued.hint !== "" || !queued.set ? "saved" : "alike";
 }
 
 /** `op` is saved, as `masked` shows: the sets of its path queued after it change that key, not the one before it. */

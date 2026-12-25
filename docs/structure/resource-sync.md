@@ -268,7 +268,8 @@ deferred hydrations replay on release.
 - Before each attempt `secretOpState` compares the path's mask with the one shown when the set was queued. Another mask
   means somebody else changed the key: the set is dropped and reported with the reload notice, unless the mask shows the
   queued key itself. Two keys of the same mask (no hint under 16 characters) cannot be told apart, so the queued one
-  wins.
+  wins. A dropped key without a hint may still be the one shown when its answer was lost, so the sets queued after it
+  are compared with the new mask.
 - A dropped set, a 400 and a 404 report the LLM path or `secrets/main` in `discarded`.
   [`auxFetch`](network-jobs.md#auxiliary-credentials) checks relevant flush results, then calls `awaitSecretWrites`
   before using a stored key. A failed auxiliary call leaves retryable writes queued.
