@@ -441,6 +441,12 @@ it.each([
         "Open <Thoughts> first.two",
         ["b"],
     ],
+    [
+        "only the text after reasoning that names a tag",
+        "<Thoughts>\nThe preset wants <Thoughts> first.\n</Thoughts>\none<Thoughts>\nI end with </Thoughts> here.</Thoughts>\n\ntwo",
+        "one\n\ntwo",
+        ["\nThe preset wants <Thoughts> first.\n", "\nI end with </Thoughts> here."],
+    ],
 ])("keeps %s of a stored reply in the history", async (_name, data, content, thoughts) => {
     const { run } = contextAssembly({
         messages: [

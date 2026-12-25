@@ -143,8 +143,9 @@ Runner, slow-test, and timing rules belong to [test-harness](../test-harness.md)
 - `src/ts/parser/tests/chatML.test.ts` checks role separators even when messages omit `<|im_end|>`. A final bare
   `assistant` stays user content.
 - Compare that suite with `server/src/tests/thoughts.test.ts` for `<Thoughts>` extraction. Within each part, both
-  splitters pair the tags as the renderer does and take one capture per block. The text between two blocks, a tag
-  without a partner and an empty block stay in the content.
+  splitters pair the tags as the renderer does, but put a provider's block together again when its reasoning names a
+  tag. They take one capture per block. The text between two blocks, a tag without a partner and an empty block stay in
+  the content.
 
 See [message rendering](display.md#tests) for the parser suite and editor tests. Many registry functions have no direct
 tests.

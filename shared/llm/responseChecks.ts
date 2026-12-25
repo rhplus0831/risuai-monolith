@@ -68,47 +68,74 @@ const INLAY_MARKER =
     /\{\{(?:inlay|inlayed|inlayeddata)::.+?\}\}|\uE9B8\uE9B8(?:inlay|inlayed|inlayeddata)::.+?\uE9B9\uE9B9/g;
 
 /**
- * `text` without its `<Thoughts>…</Thoughts>` blocks, and what each held, paired as the tab renderer pairs them
- * (`parseThoughtsAndTools` in `src/ts/parser/parser.svelte.ts`): an opening tag closes where the count of exact tags
- * after it returns to zero, so a nested block leaves with its outer block, two blocks in a row leave separately (the
- * text between them stays), and a tag without a partner stays as text. Pairing every closing tag with the nearest open
- * one still waiting gives the same pairs in one pass over the tags.
+ * `text` without its `<Thoughts>…</Thoughts>` blocks, and what each held. Every closing tag takes the nearest opening
+ * tag that still waits, as in the tab renderer (`parseThoughtsAndTools` in `src/ts/parser/parser.svelte.ts`): a nested
+ * block leaves with its outer block, two blocks in a row leave separately (the text between them stays), and a tag
+ * without a partner stays as text.
+ *
+ * Reasoning that only names a tag ("the preset wants <Thoughts> first") takes the partner of a real one that way. Every
+ * provider adapter ends the line after both tags of a block, so what stands between an opening tag at a line's end and
+ * the next closing tag at a line's end is reasoning, and such a block is put back together. It is left as paired where
+ * each of its two tags has a partner that explains it: one inside (a quoted block, two blocks that the model wrote
+ * itself), or one farther away that ends its line too and belongs to no such block (the outer block of a quoted one).
  */
 function takeThoughtsBlocks(text: string, keepEmpty: boolean): { text: string; thoughts: string[] } {
     if (!text.includes(THOUGHTS_CLOSE)) {
         return { text, thoughts: [] };
     }
-    // Per opening tag, in text order: where it starts, and where its block ends (-1 without a closing tag).
-    const blockStart: number[] = [];
-    const blockEnd: number[] = [];
+    const tags = [...text.matchAll(THOUGHTS_TAG)].map((tag) => {
+        const end = tag.index + tag[0].length;
+        return {
+            opens: tag[0] === THOUGHTS_OPEN,
+            start: tag.index,
+            end,
+            endsLine: end === text.length || text[end] === "\n",
+        };
+    });
+    // By index into `tags`: each tag's partner, and the blocks as an adapter writes them.
+    const partner = new Map<number, number>();
+    const written = new Map<number, number>();
     const waiting: number[] = [];
-    for (const tag of text.matchAll(THOUGHTS_TAG)) {
-        if (tag[0] === THOUGHTS_OPEN) {
-            waiting.push(blockStart.length);
-            blockStart.push(tag.index);
-            blockEnd.push(-1);
-            continue;
+    let lastAtLineEnd = -1;
+    tags.forEach((tag, at) => {
+        if (tag.opens) {
+            waiting.push(at);
+        } else {
+            const opening = waiting.pop();
+            if (opening !== undefined) partner.set(opening, at).set(at, opening);
         }
-        const opening = waiting.pop();
-        if (opening !== undefined) {
-            blockEnd[opening] = tag.index + tag[0].length;
+        if (!tag.endsLine) return;
+        if (!tag.opens && tags[lastAtLineEnd]?.opens) written.set(lastAtLineEnd, at).set(at, lastAtLineEnd);
+        lastAtLineEnd = at;
+    });
+    for (const [opening, closing] of written) {
+        if (opening > closing) continue;
+        const explained = (at: number | undefined) =>
+            at !== undefined && ((at >= opening && at <= closing) || (tags[at].endsLine && !written.has(at)));
+        if (explained(partner.get(opening)) && explained(partner.get(closing))) continue;
+        for (let at = opening; at <= closing; at++) {
+            const other = partner.get(at);
+            if (other !== undefined) partner.delete(other);
+            partner.delete(at);
         }
+        partner.set(opening, closing);
     }
     const thoughts: string[] = [];
     let kept = "";
     let cursor = 0;
-    for (let block = 0; block < blockStart.length; block++) {
+    for (const [at, tag] of tags.entries()) {
+        const closing = partner.get(at);
         // A block that starts before the cursor is inside one already removed.
-        if (blockEnd[block] < 0 || blockStart[block] < cursor) {
+        if (!tag.opens || closing === undefined || tag.start < cursor) {
             continue;
         }
-        const thought = text.slice(blockStart[block] + THOUGHTS_OPEN.length, blockEnd[block] - THOUGHTS_CLOSE.length);
+        const thought = text.slice(tag.end, tags[closing].start);
         if (keepEmpty && !thought) {
             continue;
         }
         thoughts.push(thought);
-        kept += text.slice(cursor, blockStart[block]);
-        cursor = blockEnd[block];
+        kept += text.slice(cursor, tag.start);
+        cursor = tags[closing].end;
     }
     return { text: kept + text.slice(cursor), thoughts };
 }
