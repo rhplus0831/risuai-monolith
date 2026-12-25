@@ -141,8 +141,8 @@ reports and prompt editing.
 ### Send
 
 `DefaultChatScreen.svelte` routes Send and Continue through `submitTranslated` (`sendTranslated`, `sendContinue`). With
-input translation on, explicit sends flush, join or retry matching reverse drafts. Changes to the chat, binding,
-version, hook, draft or attachments cancel a pending send. Suggestions call `send` directly.
+input translation on, explicit sends flush, join or retry matching reverse drafts. Every composer send waits for files
+on their way. Other changes end the wait ([composer controls](chat-screen.md#composer-controls)).
 
 1. `sendMain` reserves the chat during slash dispatch. A handled command clears only unchanged input, invalidating
    translation if the chat is still displayed. An unknown command falls through only for unchanged text and an idle
@@ -238,12 +238,12 @@ version, hook, draft or attachments cancel a pending send. Suggestions call `sen
 ### Attachment and autopilot sends
 
 - `postChatFile` and `postInlayAsset` preserve names. Match extensions case-insensitively. Unsupported uploads
-  (including MKV) return `null` from `postInlayAsset`. See the [picker](global-api.md#utilts).
+  (including MKV) return `null` from `postInlayAsset`. Name each unsupported or failed file in an alert and continue.
+  See the [picker](global-api.md#utilts).
 - Per selection, check TXT against 128 KiB before reading and 200 nonempty lines before embedding. Skip oversized files
   whole, warn once and continue.
 - TXT, PDF and XML attach up to seven passages per file, ranked by composer text or in file order without embeddings for
-  blank input. PDF and XML need an unrestricted picker. Parse PDF bytes directly. Alert on conversion failures and
-  continue.
+  blank input. PDF and XML need an unrestricted picker. Parse PDF bytes directly.
 - `postChatFile` pins through selection and PO processing. `sendPofile` loads the tail even from a detached window and
   rechecks ownership after each send. Blank lines and EOF end entries. Preserve newlines and pass trimmed `#. Note =`
   and `#. Speaker =` values into the prompt. Download only after all entries succeed.
@@ -394,7 +394,7 @@ lore.
 ## Tests
 
 - Focused:
-  `pnpm --silent test:agent src/ts/process src/ts/messageSearch.test.ts src/lib/ChatScreens/{DefaultChatScreen.{btw,drafts,generation,controls},messageJump}.test.ts src/lib/SideBars/DevTool.test.ts`
+  `pnpm --silent test:agent src/ts/process src/ts/messageSearch.test.ts src/lib/ChatScreens/{DefaultChatScreen.{attachments,btw,drafts,generation,controls},messageJump}.test.ts src/lib/SideBars/DevTool.test.ts`
   for the tab.
   `pnpm --silent test:agent shared/contextReport.test.ts shared/tests/{inputHooks,rerollCandidates}.test.ts` for report
   and hook shapes and reroll boundaries.
@@ -411,8 +411,8 @@ lore.
 - Browser checks: `util/playwright/checkServerSend.mjs`, `checkServerJobMatrix.mjs`, `checkSidebarChatStatus.mjs`, and
   `checkStreamingModes.mjs`. `checkJobProtocol.mjs` drives the job client with a real plugin provider
   ([Playwright harness](playwright-harness.md)).
-- `DefaultChatScreen.drafts.test.ts` checks picked audio through upload and preview. The paste test ends at
-  `postChatFile`. A pasted image reaching the mounted list lacks coverage.
+- `DefaultChatScreen.drafts.test.ts` checks picked audio through upload and preview. Other attachment tests stub
+  uploads.
 - Not tested: IME behavior on real devices (Android Korean, desktop Japanese). `checkServerSend.mjs` checks Stop after a
   reload. Stop on a resumed job beside another chat's send lacks a combined check.
 - `src/lib/SideBars/DevTool.test.ts` covers preview and autopilot controls. `checkServerSend.mjs` exercises

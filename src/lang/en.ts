@@ -1705,6 +1705,8 @@ export const languageEnglish = {
     screenshotFailed: "Could not take the screenshot.",
     attachmentPreviewUnavailable: "Preview unavailable",
     removeAttachment: "Remove attachment",
+    attachingFiles: (count: number, sends: boolean) =>
+        `Attaching ${count} ${count === 1 ? "file" : "files"}${sends ? " before sending" : ""}`,
     screenshotSaved: "Screenshot Saved",
     screenshotCancelling: "Cancelling screenshot...",
     screenshotSelectHint: "Click the messages to capture. Shift+click or Range selects every message in between.",
@@ -2107,7 +2109,9 @@ export const languageEnglish = {
     sideMenuRerollButton: "Side Menu Reroll Button",
     enable: "Enable",
     postFile: "Post File",
+    attachmentFailed: (file: string, error: string) => `Could not attach "${file}": ${error}`,
     attachmentTooLarge: "This file exceeds the upload size limit of the server or its proxy.",
+    attachmentUnsupported: "This file type is not supported.",
     textAttachmentLimit: (kib: number, lines: number) =>
         `Some TXT files were skipped. Select up to ${kib} KiB and ${lines} nonempty lines of text in total.`,
     requestInfoInsideChat: "Show Request Info Inside Chat",

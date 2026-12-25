@@ -152,10 +152,16 @@ message jumps, navigation, greeting controls and screenshot export.
   selects the mobile shortcut for a mobile platform or a coarse primary pointer, regardless of viewport width. See
   [composer shortcuts and translation](chat-pipeline.md#composer-and-drafts).
 - Send from the main or translation box uses `sendTranslated`. Like `sendContinue`, it goes through `submitTranslated`
-  and waits for pending reverse translation. Before `sendMain`, the callback rechecks the display, owner, binding,
-  character version, hook, Draft text, files and Continue eligibility. A suggestion's immediate send asks first when the
-  main or translation box holds text or files are attached (`confirmSuggestionSend`), then uses `send` directly. The
-  Draft shortcut and button call `sendDraftMessage`.
+  and waits for pending reverse translation. A suggestion's immediate send asks first when the main or translation box
+  holds text or files are attached or on their way (`confirmSuggestionSend`), then uses `send`. The Draft shortcut and
+  button use `sendDraft`.
+- All of these also wait for files on their way into the composer (`attachFiles`, counted per chat from the pick or
+  paste). `createInputTranslation` holds one send, and the last press counts. It goes out once the awaited translation
+  and files are in, and Continue then rechecks `canContinue`. Any other change that `getSubmission` compares (display,
+  owner, binding, character version, hook, the three texts, files), a file added after the press or one that fails ends
+  it without sending.
+- After 300 ms a status line counts the files and says whether a send waits (`sendHeld`). Its X (`dropFiles`) stops the
+  uploads and ends the send, so a hanging upload never blocks the composer.
 
 ### Message jumps
 

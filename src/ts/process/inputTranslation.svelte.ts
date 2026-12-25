@@ -6,7 +6,8 @@ import { isImeComposing } from "../ime";
  * may publish only while it still owns both drafts and the captured chat key; IME composition
  * protects the destination. Both fields share one debounce and cancellation signal per run.
  * Experimental forward translation only clears its destination. Keyboard dispatch leaves composing
- * keys untouched, and callers supply the send and reroll actions.
+ * keys untouched, and callers supply the send and reroll actions. A send waits here for the
+ * translation and for files on their way into the composer.
  */
 
 /** One of the two composer text fields coordinated by input translation. */
@@ -33,38 +34,60 @@ type InputTranslationDependencies = {
     getChatKey: () => string | null;
     /** The source language of a reverse translation eligible for storage on a message. */
     getStoredLanguage?: () => string;
+    /** The whole composer and where it sends, to compare. A change that was not awaited ends a waiting send. */
+    getSubmission?: () => string;
 };
 
 type TranslationRun = {
     controller: AbortController;
     reverse?: ReverseDraft;
     flush?: () => void;
-    send?: () => unknown;
     /** The provider request (`deps.translate`) is in flight. */
     translating?: boolean;
+};
+
+/**
+ * `translated`: it waits for the reverse translation too, not only for files. `submission` is the composer
+ * (`getSubmission`) at the press, with what has arrived for the send since.
+ */
+type WaitingSend = { send: () => unknown; translated: boolean; submission?: string };
+
+/** What the loader of picked or pasted files (`postChatFile`) gets from the composer that waits for them. */
+export type AttachmentWait = {
+    /** Fires once the files are no longer wanted. */
+    signal: AbortSignal;
+    /** This many files are on their way. */
+    expect(files: number): void;
+    /** One of them failed. */
+    fail(): void;
 };
 
 /**
  * Publishes a translation only while its source, destination draft, and chat still belong to the run.
  * `running` and `sendWaiting` (reactive) describe only the current run: its provider request is in flight
  * (not during the debounce), and a send waits for its result. Cancelling or superseding the run clears both,
- * and a superseded run that settles later cannot clear a newer run's state.
+ * and a superseded run that settles later cannot clear a newer run's state. `sendHeld` (reactive) covers any
+ * waiting send, also one that waits only for files.
  */
 export function createInputTranslation(deps: InputTranslationDependencies) {
     let active: TranslationRun | undefined;
+    let waiting = $state.raw<WaitingSend>();
+    /** One entry per pick or paste on its way into the composer of `key`. */
+    let arriving = $state.raw<{ key: string; files: number; controller: AbortController }[]>([]);
     const reverseDrafts = deps.reverseDrafts ?? new Map<string | null, ReverseDraft>();
     const composing: Record<InputTranslationField, boolean> = { main: false, translation: false };
-    const shown = $state({ running: false, sendWaiting: false });
+    const shown = $state({ running: false, reverse: false });
 
     /** Mirrors the current run into the reactive state after any change to `active` or its fields. */
     function publish() {
         shown.running = active?.translating === true;
-        shown.sendWaiting = active?.send !== undefined;
+        shown.reverse = active?.reverse !== undefined;
     }
 
     function cancel() {
         const previous = active;
         active = undefined;
+        waiting = undefined;
         publish();
         previous?.flush?.();
         previous?.controller.abort();
@@ -102,23 +125,82 @@ export function createInputTranslation(deps: InputTranslationDependencies) {
         const after = before + marker;
         draft.input = after;
         if (draft.input !== after) return; // The originating composer closed.
+        if (key === deps.getChatKey()) waiting = undefined;
         if (pair && pair.source === draft.translate && pair.destination === before) {
             pair.destination = after;
             pair.fileTags += marker;
-            if (active?.reverse === pair) {
-                active.send = undefined;
-                publish();
-            }
         } else {
             // The user may attach the file before typing in the translation box.
             reverseDrafts.set(key, { source: draft.translate, destination: after, fileTags: marker, language: "" });
         }
     }
 
-    /** Skip the remaining delay or join the pending reverse request. A failed draft retries on the next press. */
-    function sendTranslated(send: () => unknown) {
-        const retry = reverseDrafts.get(deps.getChatKey());
+    const filesArriving = (key: string | null) =>
+        arriving.reduce((files, pick) => files + (pick.key === key ? pick.files : 0), 0);
+
+    /** The waiting send, while the composer still holds what was submitted. */
+    const heldSend = () => (waiting && waiting.submission === deps.getSubmission?.() ? waiting : undefined);
+
+    /** Makes a change the waiting send counts on, so that only other changes end it. */
+    function supply(change: () => void) {
+        const send = heldSend();
+        change();
+        if (send) waiting = { ...send, submission: deps.getSubmission?.() };
+    }
+
+    /** Sends what waits once its translation and the files are in. */
+    function release() {
+        if (!waiting || (waiting.translated && active?.reverse) || filesArriving(deps.getChatKey())) return;
+        const send = heldSend();
+        waiting = undefined;
+        send?.send();
+    }
+
+    /**
+     * Loads files and puts them into the composer of `key`. A send pressed while they are on their way takes them
+     * along. One pressed before did not count on them and ends, and so does one that waits for a file that fails.
+     */
+    async function attach<T>(key: string, load: (wait: AttachmentWait) => Promise<T>, put: (loaded: T) => void) {
+        const controller = new AbortController();
+        const { signal } = controller;
+        const endSend = () => {
+            if (!signal.aborted && key === deps.getChatKey()) waiting = undefined;
+        };
+        try {
+            const loaded = await load({
+                signal,
+                expect(files) {
+                    endSend();
+                    arriving = [...arriving, { key, files, controller }];
+                },
+                fail: endSend,
+            });
+            if (!signal.aborted) supply(() => put(loaded));
+        } catch (error) {
+            endSend();
+            throw error;
+        } finally {
+            arriving = arriving.filter((pick) => pick.controller !== controller);
+            release();
+        }
+    }
+
+    /** Gives up the files on their way into the composer of `key`: the way out of an upload that hangs. */
+    function dropFiles(key: string | null) {
+        waiting = undefined;
+        for (const pick of arriving) if (pick.key === key) pick.controller.abort();
+        arriving = arriving.filter((pick) => pick.key !== key);
+    }
+
+    /**
+     * Skip the remaining delay or join the pending reverse request. A failed draft retries on the next press.
+     * Files on their way are awaited too; without `translated` only they are. The last press counts.
+     */
+    function sendTranslated(send: () => unknown, translated = true) {
+        const key = deps.getChatKey();
+        const retry = reverseDrafts.get(key);
         if (
+            translated &&
             !active &&
             retry &&
             retry.language === undefined &&
@@ -127,10 +209,11 @@ export function createInputTranslation(deps: InputTranslationDependencies) {
         ) {
             void run(true);
         }
-        if (!active?.reverse) return send();
-        active.send ??= send;
-        publish();
-        active.flush?.();
+        const awaited = translated && active?.reverse ? active : undefined;
+        waiting = undefined;
+        if (!awaited && !filesArriving(key)) return send();
+        waiting = { send, translated, submission: deps.getSubmission?.() };
+        awaited?.flush?.();
     }
 
     function matchingOriginal(key: string, input: string, original: string): string | undefined {
@@ -186,6 +269,7 @@ export function createInputTranslation(deps: InputTranslationDependencies) {
         const ownsDraft = () => active === work && unchanged() && !composing[destinationField];
         if (pair) reverseDrafts.set(chatKey, pair);
 
+        let sends = false;
         try {
             await new Promise<void>((resolve) => {
                 const timer = setTimeout(resolve, experimental ? 1500 : 300);
@@ -207,15 +291,20 @@ export function createInputTranslation(deps: InputTranslationDependencies) {
                     pair.destination = result;
                     pair.language = language ?? "";
                 } else reverseDrafts.delete(chatKey);
-                deps.setText(destinationField, result);
-                if (!composing[sourceField]) work.send?.();
+                supply(() => deps.setText(destinationField, result));
+                sends = !composing[sourceField];
             }
         } catch (error) {
             if (ownsDraft()) deps.onError?.(error);
         } finally {
             work.translating = false;
-            if (active === work) active = undefined;
+            if (active === work) {
+                active = undefined;
+                // A send does not go out without the translation it waited for.
+                if (pair && !sends && waiting?.translated) waiting = undefined;
+            }
             publish();
+            release();
         }
     }
 
@@ -224,8 +313,14 @@ export function createInputTranslation(deps: InputTranslationDependencies) {
             return shown.running;
         },
         get sendWaiting() {
-            return shown.sendWaiting;
+            return shown.reverse && heldSend()?.translated === true;
         },
+        get sendHeld() {
+            return heldSend() !== undefined;
+        },
+        filesArriving,
+        attach,
+        dropFiles,
         run,
         cancel,
         invalidate,

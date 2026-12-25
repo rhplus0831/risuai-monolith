@@ -1,0 +1,273 @@
+// @vitest-environment happy-dom
+
+import { expect, it, vi } from "vitest";
+import { language } from "src/lang";
+import { deferred } from "src/ts/storage/tests/fakeResourceServer";
+import {
+    attachments,
+    flushSync,
+    holdHook,
+    holdUploads,
+    mountHookComposer,
+    pastePicture,
+    selectChat,
+    sentTexts,
+    settle,
+    setupComposerTests,
+    until,
+} from "./tests/defaultChatScreenHarness";
+
+// Sends while files are still on their way into the composer.
+
+const { io, transcript, authFetch, tts } = await vi.hoisted(async () =>
+    (await import("./tests/defaultChatScreenHarness")).createComposerMocks(vi),
+);
+
+vi.mock("src/ts/process/tts", () => tts);
+vi.mock("src/ts/alert", async () =>
+    (await import("src/ts/tests/alertMock")).createAlertMock({
+        alertConfirm: io.confirm,
+        alertError: io.alertError,
+    }),
+);
+vi.mock("src/ts/storage/serverAuth", async () =>
+    (await import("src/ts/storage/tests/serverAuthMock")).createServerAuthMock({ authFetch }),
+);
+vi.mock("src/ts/util", async (original) => ({
+    ...(await original<typeof import("src/ts/util")>()),
+    selectMultipleFileHandles: io.selectFiles,
+}));
+vi.mock("src/ts/plugins/plugins.svelte", async () =>
+    (await import("src/ts/plugins/tests/pluginsMock")).createPluginLoaderMock(),
+);
+
+setupComposerTests(io, transcript);
+
+type Composer = Awaited<ReturnType<typeof mountHookComposer>>;
+
+/** Picks a TXT file from the menu. It is read only once the returned function is called. */
+async function pickHeldTextFile(ui: Composer) {
+    const file = new File(["Rain falls at dusk."], "notes.txt");
+    const bytes = await file.arrayBuffer();
+    const read = deferred<ArrayBuffer>();
+    vi.spyOn(file, "arrayBuffer").mockReturnValue(read.promise);
+    io.selectFiles.mockResolvedValueOnce([file]);
+    ui.menu();
+    ui.click(ui.menuItem(language.postFile));
+    return () => read.resolve(bytes);
+}
+
+const pressSend = (ui: Composer) => ui.click(ui.target.querySelector(".button-icon-send"));
+const attachmentStatus = (ui: Composer) =>
+    ui.target.querySelector("[data-composer-attachment-status]")?.textContent?.trim() ?? "";
+
+it.each(["button", "Enter", "Continue", "Send Draft", "Enter in the Draft"] as const)(
+    "sends once, with the picture that was still uploading at the press (%s)",
+    async (way) => {
+        const draft = way === "Send Draft" || way === "Enter in the Draft";
+        const ui = await mountHookComposer(draft ? {} : { configureChat: () => {} });
+        const uploads = await holdUploads();
+        pastePicture(ui);
+        await until(() => uploads.length === 1);
+        ui.type("Look at this.");
+        if (draft) ui.enter(ui.draft()!, "Look at this, please.");
+        if (way === "Continue") ui.menu();
+        const press = async () => {
+            if (way === "button") pressSend(ui);
+            else if (way === "Enter") ui.sendKey();
+            else if (way === "Continue") ui.click(ui.menuItem(language.continueResponse));
+            else if (way === "Send Draft") ui.click(ui.sendDraft());
+            else ui.sendKey(ui.draft()!);
+            await settle();
+        };
+        await press();
+        expect(sentTexts()).toEqual([]);
+        await press();
+        expect(sentTexts()).toEqual([]);
+        expect(ui.input().value).toBe("Look at this.");
+
+        uploads[0].resolve("photo");
+        await until(() => sentTexts().length > 0);
+        await settle();
+        expect(sentTexts()).toEqual([`${draft ? "Look at this, please." : "Look at this."}{{inlayed::photo}}`]);
+        expect(ui.boxes()).toEqual(["", "", ""]);
+        expect(attachments(ui)).toBe(0);
+    },
+);
+
+it.each(["Send", "Draft hook"] as const)("waits for a text file that is still being read (%s)", async (way) => {
+    const ui = await mountHookComposer(way === "Draft hook" ? {} : { configureChat: () => {} });
+    io.createJob.mockImplementation(() => new Promise(() => {}));
+    const hook = holdHook();
+    const read = await pickHeldTextFile(ui);
+    ui.type("What does it say?");
+    pressSend(ui);
+    await settle();
+    expect(sentTexts()).toEqual([]);
+    expect(io.runInputHook).not.toHaveBeenCalled();
+
+    read();
+    const withFile = expect.stringMatching(/^What does it say\?\{\{file::notes\.txt::[^}]+\}\}$/);
+    if (way === "Send") {
+        await until(() => sentTexts().length > 0);
+        expect(sentTexts()).toEqual([withFile]);
+        return;
+    }
+    await until(() => io.runInputHook.mock.calls.length > 0);
+    expect(io.runInputHook.mock.calls.map(([, run]) => run.content)).toEqual([withFile]);
+    hook.resolve("What does the file say?");
+    await until(() => ui.draft()!.value === "What does the file say?");
+});
+
+it.each(["an edit", "another chat", "another persona", "another picture", "a removed attachment"] as const)(
+    "keeps the message when the person made a change while the picture was uploading (%s)",
+    async (change) => {
+        const ui = await mountHookComposer({ configureChat: () => {} });
+        const uploads = await holdUploads();
+        pastePicture(ui, "first.png");
+        await until(() => uploads.length === 1);
+        if (change === "a removed attachment") {
+            uploads[0].resolve("first");
+            await until(() => attachments(ui) === 1);
+            pastePicture(ui, "second.png");
+            await until(() => uploads.length === 2);
+        }
+        ui.type("Look at this.");
+        pressSend(ui);
+        await settle();
+        expect(sentTexts()).toEqual([]);
+        if (change === "an edit") ui.type("Look at this, please.");
+        else if (change === "another chat") {
+            selectChat("c", "b");
+            flushSync();
+            await until(() => ui.input().value === "B from a previous page");
+        } else if (change === "another persona") {
+            const { chatBindingPatch } = await import("src/ts/storage/chatBinding.svelte");
+            ui.settings.personas = [
+                ...ui.settings.personas,
+                { id: "other", name: "Other", personaPrompt: "", icon: "" },
+            ];
+            chatBindingPatch({ chaId: "c", chatId: "a" }, { personaId: "other" });
+            flushSync();
+        } else if (change === "another picture") {
+            pastePicture(ui, "second.png");
+            await until(() => uploads.length === 2);
+        } else ui.click(ui.target.querySelector(`button[aria-label="${language.removeAttachment}"]`));
+
+        for (const [i, upload] of uploads.entries()) upload.resolve(["first", "second"][i]);
+        await settle();
+        if (change === "another chat") {
+            expect(attachments(ui)).toBe(0);
+            selectChat("c", "a");
+            flushSync();
+        }
+        await settle();
+        expect(sentTexts()).toEqual([]);
+
+        pressSend(ui);
+        await until(() => sentTexts().length > 0);
+        const files = change === "a removed attachment" ? ["second"] : uploads.map((_, i) => ["first", "second"][i]);
+        expect(sentTexts()).toEqual([
+            `${change === "an edit" ? "Look at this, please." : "Look at this."}${files.map((id) => `{{inlayed::${id}}}`).join("")}`,
+        ]);
+    },
+);
+
+it("says how many files are on their way and whether a send waits, only in their chat and not for a quick upload", async () => {
+    const ui = await mountHookComposer({ configureChat: () => {} });
+    const uploads = await holdUploads();
+    pastePicture(ui, "quick.png");
+    await until(() => uploads.length === 1);
+    uploads[0].resolve("quick");
+    await until(() => attachments(ui) === 1);
+    await settle(300);
+    expect(attachmentStatus(ui)).toBe("");
+
+    pastePicture(ui, "first.png");
+    await settle(299);
+    expect(attachmentStatus(ui)).toBe("");
+    await settle(1);
+    expect(attachmentStatus(ui)).toBe(language.attachingFiles(1, false));
+    expect(ui.target.querySelector("[data-composer-attachment-status]")!.getAttribute("role")).toBe("status");
+    pastePicture(ui, "second.png");
+    expect(attachmentStatus(ui)).toBe(language.attachingFiles(2, false));
+    pressSend(ui);
+    expect(attachmentStatus(ui)).toBe(language.attachingFiles(2, true));
+    ui.type("An edit ends the send.");
+    expect(attachmentStatus(ui)).toBe(language.attachingFiles(2, false));
+
+    selectChat("c", "b");
+    flushSync();
+    await until(() => ui.input().value === "B from a previous page");
+    await settle(300);
+    expect(attachmentStatus(ui)).toBe("");
+    pressSend(ui);
+    await until(() => sentTexts().length > 0);
+    expect(sentTexts()).toEqual(["B from a previous page"]);
+
+    selectChat("c", "a");
+    flushSync();
+    await settle(300);
+    expect(attachmentStatus(ui)).toBe(language.attachingFiles(2, false));
+    uploads[1].resolve("first");
+    await until(() => attachments(ui) === 2);
+    expect(attachmentStatus(ui)).toBe(language.attachingFiles(1, false));
+    uploads[2].resolve("second");
+    await until(() => attachments(ui) === 3);
+    expect(attachmentStatus(ui)).toBe("");
+});
+
+it.each(["fails", "has an unsupported type"] as const)(
+    "keeps the message when its picture %s, names the picture and does not send after a later one",
+    async (outcome) => {
+        const ui = await mountHookComposer({ configureChat: () => {} });
+        const uploads = await holdUploads();
+        pastePicture(ui, "map.png");
+        await until(() => uploads.length === 1);
+        ui.type("Look at this.");
+        pressSend(ui);
+        await settle();
+        expect(sentTexts()).toEqual([]);
+        // `postInlayAsset` answers null for a type that nobody handles.
+        uploads[0].resolve(outcome === "fails" ? Promise.reject(new Error("Connection lost")) : (null as never));
+        await settle();
+        const reason = outcome === "fails" ? "Connection lost" : language.attachmentUnsupported;
+        expect(io.alertError.mock.calls).toEqual([[language.attachmentFailed("map.png", reason)]]);
+        expect(sentTexts()).toEqual([]);
+        expect(ui.input().value).toBe("Look at this.");
+
+        pastePicture(ui, "map.png");
+        await until(() => uploads.length === 2);
+        uploads[1].resolve("map");
+        await until(() => attachments(ui) === 1);
+        await settle();
+        expect(sentTexts()).toEqual([]);
+        pressSend(ui);
+        await until(() => sentTexts().length > 0);
+        expect(sentTexts()).toEqual(["Look at this.{{inlayed::map}}"]);
+    },
+);
+
+it("sends without a picture whose upload hangs once the person removes it", async () => {
+    const ui = await mountHookComposer({ configureChat: () => {} });
+    const uploads = await holdUploads();
+    pastePicture(ui);
+    await until(() => uploads.length === 1);
+    ui.type("Look at this.");
+    pressSend(ui);
+    await settle(300);
+    expect(sentTexts()).toEqual([]);
+    const status = ui.target.querySelector("[data-composer-attachment-status]");
+    ui.click(status!.parentElement!.querySelector(`button[aria-label="${language.removeAttachment}"]`));
+    await settle();
+    expect(attachmentStatus(ui)).toBe("");
+    expect(sentTexts()).toEqual([]);
+    pressSend(ui);
+    await until(() => sentTexts().length > 0);
+    expect(sentTexts()).toEqual(["Look at this."]);
+
+    uploads[0].resolve("photo");
+    await settle();
+    expect(attachments(ui)).toBe(0);
+    expect(io.alertError).not.toHaveBeenCalled();
+});

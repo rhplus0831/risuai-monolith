@@ -2224,6 +2224,7 @@ export const languageKorean = {
     screenshotFailed: "스크린샷을 찍지 못했습니다.",
     attachmentPreviewUnavailable: "미리보기를 표시할 수 없습니다.",
     removeAttachment: "첨부 파일 제거",
+    attachingFiles: (count: number, sends: boolean) => `파일 ${count}개 ${sends ? "첨부 후 전송" : "첨부 중"}`,
     screenshotSaved: "스크린샷 저장됨",
     screenshotCancelling: "스크린샷 취소 중...",
     screenshotSelectHint:
@@ -2623,7 +2624,9 @@ export const languageKorean = {
     sideMenuRerollButton: "사이드 메뉴 리롤 버튼",
     enable: "활성화",
     postFile: "파일 첨부",
+    attachmentFailed: (file: string, error: string) => `"${file}"을(를) 첨부하지 못했습니다: ${error}`,
     attachmentTooLarge: "파일 크기가 서버 또는 프록시의 업로드 제한을 초과했습니다.",
+    attachmentUnsupported: "지원하지 않는 파일 형식입니다.",
     textAttachmentLimit: (kib: number, lines: number) =>
         `일부 TXT 파일을 첨부하지 못했습니다. 한 번에 총 ${kib} KiB, 빈 줄을 제외하고 ${lines}줄 이내로 선택해 주세요.`,
     requestInfoInsideChat: "채팅 내 요청 정보 표시",

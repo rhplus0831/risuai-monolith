@@ -1045,6 +1045,29 @@ it("asks before a sent suggestion takes an attached file along", async () => {
     expect(ui.sent()).toEqual(["Turn back{{inlayed::map-file}}"]);
 });
 
+it("asks before a sent suggestion takes a file along that is still uploading, and sends them together", async () => {
+    const ui = await suggestionComposer();
+    const inlays = await import("src/ts/process/files/inlays");
+    const upload = deferred<string>();
+    vi.spyOn(inlays, "postInlayAsset").mockReturnValue(upload.promise);
+    vi.spyOn(inlays, "getInlayMedia").mockResolvedValue(null);
+    io.selectFiles.mockResolvedValueOnce([new File([new Uint8Array([1])], "map.png")]);
+    ui.menu();
+    ui.click(ui.menuItem(language.postFile));
+    await until(() => vi.mocked(inlays.postInlayAsset).mock.calls.length === 1);
+    io.confirm.mockResolvedValueOnce(true);
+    ui.click(ui.suggestion("Turn back"));
+    await vi.advanceTimersByTimeAsync(20);
+    flushSync();
+    expect(ui.sent()).toEqual([]);
+    expect(io.confirm).toHaveBeenCalledExactlyOnceWith(language.sendSuggestionConfirm(false, true));
+    expect(ui.input().value).toBe("Turn back");
+
+    upload.resolve("map-file");
+    await until(() => ui.sent().length === 1);
+    expect(ui.sent()).toEqual(["Turn back{{inlayed::map-file}}"]);
+});
+
 it("sends a suggestion from an empty message box at once", async () => {
     const ui = await suggestionComposer();
     ui.click(ui.suggestion("Turn back"));

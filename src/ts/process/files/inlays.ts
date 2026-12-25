@@ -663,9 +663,9 @@ async function writeMedia(
 
 /**
  * A picked or pasted file as a new inlay, by extension: an image is redrawn (`writeInlayImage`), audio
- * and video are stored as given; null for any other extension.
+ * and video are stored as given; null for any other extension. `signal` stops the upload.
  */
-export async function postInlayAsset(img: { name: string; data: Uint8Array }) {
+export async function postInlayAsset(img: { name: string; data: Uint8Array }, signal?: AbortSignal) {
     const extension = img.name.split(".").at(-1)?.toLowerCase();
 
     if (inlayImageExts.includes(extension)) {
@@ -677,6 +677,7 @@ export async function postInlayAsset(img: { name: string; data: Uint8Array }) {
             return await writeInlayImage(imgObj, {
                 name: img.name,
                 ext: extension,
+                signal,
             });
         } finally {
             URL.revokeObjectURL(url);
@@ -685,13 +686,17 @@ export async function postInlayAsset(img: { name: string; data: Uint8Array }) {
 
     if (inlayAudioExts.includes(extension)) {
         const imgid = v4();
-        await serialize(imgid, () => writeMedia(imgid, img.data, { name: img.name, ext: extension, type: "audio" }));
+        await serialize(imgid, () =>
+            writeMedia(imgid, img.data, { name: img.name, ext: extension, type: "audio" }, { signal }),
+        );
         return `${imgid}`;
     }
 
     if (inlayVideoExts.includes(extension)) {
         const imgid = v4();
-        await serialize(imgid, () => writeMedia(imgid, img.data, { name: img.name, ext: extension, type: "video" }));
+        await serialize(imgid, () =>
+            writeMedia(imgid, img.data, { name: img.name, ext: extension, type: "video" }, { signal }),
+        );
         return `${imgid}`;
     }
 

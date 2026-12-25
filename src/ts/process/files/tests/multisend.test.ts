@@ -105,7 +105,7 @@ describe("postChatFile", () => {
         vi.spyOn(broken, "arrayBuffer").mockRejectedValueOnce(error);
         const results = await pick([new File(["first"], "one.txt"), broken, new File(["last"], "two.txt")]);
         expect(results).toMatchObject([{ name: "one.txt" }, { name: "two.txt" }]);
-        expect(alertError).toHaveBeenCalledExactlyOnceWith(error);
+        expect(alertError).toHaveBeenCalledExactlyOnceWith(language.attachmentFailed("broken.mp3", "File read failed"));
     });
 
     it.each([
@@ -114,7 +114,10 @@ describe("postChatFile", () => {
     ])("refuses excess TXT %s before vector cache lookups or embedding", async (_unit, content) => {
         const { postChatFile } = await import("../multisend");
         const data = new TextEncoder().encode(content);
-        await expect(postChatFile({ name: "notes.txt", data })).resolves.toEqual([]);
+        const wait = { signal: new AbortController().signal, expect: vi.fn(), fail: vi.fn() };
+        await expect(postChatFile({ name: "notes.txt", data }, null, wait)).resolves.toEqual([]);
+        // The composer's waiting send must not go out without the file.
+        expect(wait.fail).toHaveBeenCalledOnce();
         expect(cacheRead).not.toHaveBeenCalled();
         expect(requests).toEqual([]);
         expect(alertError).toHaveBeenCalledExactlyOnceWith(language.textAttachmentLimit(128, 200));
@@ -266,7 +269,7 @@ describe("postChatFile with inlays", () => {
         expect(alertError).not.toHaveBeenCalled();
     });
 
-    it("skips unsupported files from an unrestricted picker and keeps the next attachment", async () => {
+    it("names each unsupported file from an unrestricted picker and keeps the next attachment", async () => {
         settings.ui.allowAllExtentionFiles = true;
         vi.mocked(util.selectMultipleFileHandles).mockRestore();
         const results = await pick([
@@ -278,7 +281,10 @@ describe("postChatFile with inlays", () => {
             results.map((result) => result.type === "asset" && server.data<InlayResource>("inlays", result.data)?.name),
         ).toEqual(["ok.webm"]);
         expect(assets.size).toBe(1);
-        expect(alertError).not.toHaveBeenCalled();
+        expect(vi.mocked(alertError).mock.calls).toEqual([
+            [language.attachmentFailed("clip.MKV", language.attachmentUnsupported)],
+            [language.attachmentFailed("other.bin", language.attachmentUnsupported)],
+        ]);
     });
 
     it("stores picked media with mixed-case extensions and preserves the selected filenames", async () => {
@@ -300,7 +306,9 @@ describe("postChatFile with inlays", () => {
         vi.mocked(assetClient.writeAsset).mockRejectedValueOnce(error);
 
         await expect(postChatFile({ name: "pasted.png", data: new Uint8Array([1, 2, 3]) })).resolves.toEqual([]);
-        expect(alertError).toHaveBeenCalledExactlyOnceWith(error);
+        expect(alertError).toHaveBeenCalledExactlyOnceWith(
+            language.attachmentFailed("pasted.png", "Image upload failed"),
+        );
         expect(server.records.size).toBe(0);
     });
 
@@ -312,7 +320,9 @@ describe("postChatFile with inlays", () => {
         vi.mocked(assetClient.writeAsset).mockRejectedValueOnce(new assetClient.AssetWriteError(413));
 
         await expect(postChatFile("attachment query")).resolves.toEqual([]);
-        expect(alertError).toHaveBeenCalledExactlyOnceWith(language.attachmentTooLarge);
+        expect(alertError).toHaveBeenCalledExactlyOnceWith(
+            language.attachmentFailed("large.mp4", language.attachmentTooLarge),
+        );
         expect(server.records.size).toBe(0);
     });
 
@@ -333,7 +343,9 @@ describe("postChatFile with inlays", () => {
         expect(
             results.map((result) => result.type === "asset" && server.data<InlayResource>("inlays", result.data)?.name),
         ).toEqual(["before.mp3", "after.mp3"]);
-        expect(alertError).toHaveBeenCalledExactlyOnceWith(error);
+        expect(alertError).toHaveBeenCalledExactlyOnceWith(
+            language.attachmentFailed(`broken.${extension}`, "Conversion failed"),
+        );
         if (extension === "pdf") expect(destroy).toHaveBeenCalledOnce();
     });
 
@@ -365,7 +377,52 @@ describe("postChatFile with inlays", () => {
         expect(stored.map((inlay) => inlay.name)).toEqual(["before.mp3", "after.webm"]);
         expect(stored.map((inlay) => assets.get(inlay.asset!))).toEqual([files[0].data, files[2].data]);
         expect(server.records.size).toBe(2);
-        expect(alertError).toHaveBeenCalledExactlyOnceWith(error);
+        expect(alertError).toHaveBeenCalledExactlyOnceWith(
+            language.attachmentFailed("broken.mp4", "Video upload failed"),
+        );
+    });
+
+    it("counts a pick's files for the composer, without a PO file, and tells of each that fails", async () => {
+        const { postChatFile } = await import("../multisend");
+        const wait = { signal: new AbortController().signal, expect: vi.fn(), fail: vi.fn() };
+        await postChatFile("", null, wait);
+        expect(wait.expect).not.toHaveBeenCalled();
+
+        vi.mocked(util.selectMultipleFileHandles).mockResolvedValueOnce([
+            new File(["broken"], "broken.mp3"),
+            new File([""], "lines.PO"),
+            new File(["photo"], "photo.heic"),
+            new File(["clip"], "clip.mp4"),
+        ]);
+        vi.mocked(assetClient.writeAsset).mockRejectedValueOnce(new Error("Upload failed"));
+        const results = await postChatFile("", null, wait);
+        expect(results).toEqual([{ type: "void" }, { type: "asset", data: expect.any(String) }]);
+        expect(wait.expect).toHaveBeenCalledExactlyOnceWith(3);
+        expect(wait.fail).toHaveBeenCalledTimes(2);
+    });
+
+    it("stops the upload and skips the rest without an error once the composer no longer wants the files", async () => {
+        const { postChatFile } = await import("../multisend");
+        const composer = new AbortController();
+        const started = gate<void>();
+        const next = new File(["next"], "next.mp3");
+        const read = vi.spyOn(next, "arrayBuffer");
+        vi.mocked(util.selectMultipleFileHandles).mockResolvedValueOnce([new File(["slow"], "slow.mp4"), next]);
+        vi.mocked(assetClient.writeAsset).mockImplementationOnce((_key, _bytes, options) => {
+            started.resolve();
+            return new Promise((_, reject) =>
+                options!.signal!.addEventListener("abort", () => reject(options!.signal!.reason)),
+            );
+        });
+        const fail = vi.fn();
+        const pending = postChatFile("", null, { signal: composer.signal, expect: vi.fn(), fail });
+        await started.promise;
+        composer.abort();
+        await expect(pending).resolves.toEqual([]);
+        expect(read).not.toHaveBeenCalled();
+        expect(fail).not.toHaveBeenCalled();
+        expect(alertError).not.toHaveBeenCalled();
+        expect(server.records.size).toBe(0);
     });
 });
 

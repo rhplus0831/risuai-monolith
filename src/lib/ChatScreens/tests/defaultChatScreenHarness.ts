@@ -4,7 +4,7 @@ import { expect, vi } from "vitest";
 import { language } from "src/lang";
 import { loreBudgetTerminal } from "src/ts/process/tests/loreBudgetStopFixture";
 import { afterDraftBrowser, driveDraftIO, installDraftBrowser, setDraftClock } from "./draftBrowser";
-import { FakeResourceServer } from "src/ts/storage/tests/fakeResourceServer";
+import { deferred, FakeResourceServer } from "src/ts/storage/tests/fakeResourceServer";
 import type { ChatGroup } from "../../../../shared/chats";
 import type { Chat } from "../../../../shared/database";
 import type { ChatsControl } from "./ChatsStub.svelte";
@@ -310,6 +310,40 @@ export async function attachHookAudio(ui: Awaited<ReturnType<typeof mountCompose
     io.inlayWritten = null;
     ui.hide();
     return (await drive(ui.journal.readComposer(a)))!.files;
+}
+
+/** Sends stay open, and picture, audio and video uploads end when the test says so: `uploads[0]` is the first one's. */
+export async function holdUploads() {
+    const uploads: ReturnType<typeof deferred<string>>[] = [];
+    vi.spyOn(await import("src/ts/process/files/inlays"), "postInlayAsset").mockImplementation(() => {
+        const upload = deferred<string>();
+        uploads.push(upload);
+        return upload.promise;
+    });
+    io.createJob.mockImplementation(() => new Promise(() => {}));
+    return uploads;
+}
+
+export function pastePicture(ui: Pick<Awaited<ReturnType<typeof mountComposer>>, "input">, name = "photo.png") {
+    const file = new File([new Uint8Array([1, 2, 3])], name);
+    const paste = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(paste, "clipboardData", {
+        value: { items: [{ kind: "file", type: "image/png", getAsFile: () => file }] },
+    });
+    ui.input().dispatchEvent(paste);
+    flushSync();
+    return file;
+}
+
+/** How many attachments stand in the composer. */
+export const attachments = (ui: { target: HTMLElement }) =>
+    ui.target.querySelectorAll(".relative > button[aria-label]").length;
+
+export const sentTexts = () => io.createJob.mock.calls.map(([job]) => job.context.input);
+
+export async function settle(ms = 20) {
+    await vi.advanceTimersByTimeAsync(ms);
+    flushSync();
 }
 
 export async function useHttpCreation() {

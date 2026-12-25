@@ -15,6 +15,7 @@ function deferred<T>() {
 function draft(experimental: boolean) {
     const state = {
         text: { main: "Main draft", translation: "번역 초안" },
+        files: [] as string[],
         enabled: true,
         chatKey: "character\u0000chat-a",
     };
@@ -32,6 +33,7 @@ function draft(experimental: boolean) {
         getText: (field) => state.text[field],
         setText,
         getChatKey: () => state.chatKey,
+        getSubmission: () => JSON.stringify([state.text, state.files]),
     });
     const finishDebounce = () => vi.advanceTimersByTimeAsync(experimental ? 1500 : 300);
     return { state, runner, translate, setText, translations, finishDebounce };
@@ -239,6 +241,61 @@ describe("input translation", () => {
         await pending;
         expect([h.runner.running, h.runner.sendWaiting]).toEqual([false, false]);
         expect(send).not.toHaveBeenCalled();
+    });
+
+    /** A file on its way into the open chat's composer. `land` ends its upload. */
+    function upload(h: Draft) {
+        const file = deferred<string>();
+        const attached = h.runner.attach(
+            h.state.chatKey,
+            (wait) => {
+                wait.expect(1);
+                return file.promise;
+            },
+            (id) => (h.state.files = [...h.state.files, id]),
+        );
+        return { ...file, attached };
+    }
+
+    it("sends what the last press asked for, once every awaited file is in", async () => {
+        const h = draft(false);
+        const [first, second] = [upload(h), upload(h)];
+        const [message, reviewedDraft] = [vi.fn(), vi.fn()];
+        h.runner.sendTranslated(message);
+        h.runner.sendTranslated(reviewedDraft, false);
+        second.resolve("second");
+        await second.attached;
+        expect(reviewedDraft).not.toHaveBeenCalled();
+        first.resolve("first");
+        await first.attached;
+        expect(reviewedDraft).toHaveBeenCalledOnce();
+        expect(message).not.toHaveBeenCalled();
+        expect(h.state.files).toEqual(["second", "first"]);
+    });
+
+    it("drops a send that waits for its translation when a later press has nothing to wait for", async () => {
+        const h = draft(false);
+        const pending = h.runner.run(true);
+        await h.finishDebounce();
+        const [message, reviewedDraft] = [vi.fn(), vi.fn()];
+        h.runner.sendTranslated(message);
+        h.runner.sendTranslated(reviewedDraft, false);
+        expect(reviewedDraft).toHaveBeenCalledOnce();
+        h.translations[0].resolve("Translated");
+        await pending;
+        expect(message).not.toHaveBeenCalled();
+    });
+
+    it("ends the send when loading a file throws, and holds back no later one", async () => {
+        const h = draft(false);
+        const file = upload(h);
+        const send = vi.fn();
+        h.runner.sendTranslated(send);
+        file.reject(new Error("Reading the pick failed"));
+        await expect(file.attached).rejects.toThrow("Reading the pick failed");
+        expect(send).not.toHaveBeenCalled();
+        h.runner.sendTranslated(send);
+        expect(send).toHaveBeenCalledOnce();
     });
 
     it("experimental forward input only clears the translation field and preserves an IME draft", async () => {

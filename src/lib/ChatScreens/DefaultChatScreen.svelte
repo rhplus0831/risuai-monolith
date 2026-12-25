@@ -440,6 +440,22 @@
         },
         getChatKey: () => chatKey,
         getStoredLanguage: () => (usesStoredTranslation() ? settings.memoryTranslateMedia.translator : ""),
+        // A waiting send must not pick up a new destination, hook, text or attachment.
+        getSubmission: () => {
+            const ref = currentChatRef();
+            return JSON.stringify([
+                displayGeneration,
+                chatShown,
+                chatKey,
+                ref && [chatOwnerToken(ref.chaId), chatBinding(ref)],
+                currentChat?.characterVersionId,
+                currentChat?.draftHookId,
+                composer.input,
+                composer.translate,
+                composer.draft,
+                composer.files,
+            ]);
+        },
     });
     onDestroy(() => inputTranslation.cancel());
     /**
@@ -447,6 +463,10 @@
      * both only once the translation has lasted `TRANSLATION_BUSY_DELAY_MS`, so a quick one shows nothing.
      */
     const composerTranslating = delayedBusySince(() => inputTranslation.running);
+    /** Files on their way into the shown composer. The line about them has the same delay. */
+    const arrivingFiles = $derived(inputTranslation.filesArriving(chatKey));
+    const attaching = $derived(arrivingFiles > 0);
+    const attachingSince = delayedBusySince(() => attaching);
     onDestroy(
         onChatRemoved(({ chaId, chatId }) => {
             if (chatId === null ? chatKey?.startsWith(chaId + "\u0000") : chatKey === chatKeyOf({ chaId, chatId }))
@@ -1039,8 +1059,12 @@
             (composer.input || composer.files.length ? messages.at(-1) : continueTurn(messages))?.role === "char",
     );
 
+    /** A suggestion's send. Its text replaced the one that is translated, so it waits only for files. */
     async function send() {
-        return sendMain(false);
+        return inputTranslation.sendTranslated(() => sendMain(false), false);
+    }
+    function sendDraft() {
+        return inputTranslation.sendTranslated(sendDraftMessage, false);
     }
     /**
      * A sent suggestion takes the message box over and the attached files along, so a message in progress asks
@@ -1049,7 +1073,7 @@
     function confirmSuggestionSend(): Promise<boolean> | undefined {
         // Text in the translation box reaches the main box only with its translation, and a send clears both.
         const text = composer.input.trim() !== "" || (translatesInput && composer.translate.trim() !== "");
-        const files = composer.files.length > 0;
+        const files = composer.files.length > 0 || attaching;
         if (!text && !files) return;
         const key = chatKey;
         const display = displayGeneration;
@@ -1065,34 +1089,20 @@
     }
     function submitTranslated(continueResponse: boolean) {
         const ref = currentChatRef();
-        if (!ref || !translatesInput || isScreenBusy(ref) || bindingIncomplete) return sendMain(continueResponse);
-        const owner = chatOwnerToken(ref.chaId);
-        const display = displayGeneration;
-        // A deferred send must not pick up a new destination, hook or attachment while translating.
-        const context = () =>
-            JSON.stringify([
-                chatBinding(ref),
-                currentChat?.characterVersionId,
-                currentChat?.draftHookId,
-                composer.files,
-            ]);
-        const submitted = context();
-        const draft = composer.draft;
+        if (!ref || isScreenBusy(ref) || bindingIncomplete) return sendMain(continueResponse);
         inputTranslation.sendTranslated(() => {
-            if (
-                display === displayGeneration &&
-                chatShown &&
-                chatKey === chatKeyOf(ref) &&
-                chatOwnerToken(ref.chaId) === owner &&
-                composer.draft === draft &&
-                (!continueResponse || canContinue) &&
-                context() === submitted
-            ) {
-                return sendMain(continueResponse);
-            }
-        });
+            if (!continueResponse || canContinue) return sendMain(continueResponse);
+        }, translatesInput);
     }
 
+    /** Attaches picked or pasted files to `ref`'s composer, even if another chat is shown by then. */
+    function attachFiles(ref: ChatRef, query: string | File) {
+        return inputTranslation.attach(
+            chatKeyOf(ref),
+            (wait) => postChatFile(query, ref, wait),
+            (results) => addAttachments(ref, results),
+        );
+    }
     function addAttachments(ref: ChatRef, results: Awaited<ReturnType<typeof postChatFile>>) {
         if (!results) return;
         const key = chatKeyOf(ref);
@@ -2971,7 +2981,7 @@
                                         handleComposerKeydown(event, {
                                             sendKeyMode: resolveSendKeyMode(settings.ui, isMobileDevice()),
                                             send: () => {
-                                                if (!draftSendDisabled) void sendDraftMessage();
+                                                if (!draftSendDisabled) void sendDraft();
                                             },
                                             reroll,
                                         })}
@@ -2984,13 +2994,35 @@
                                     type="button"
                                     class="flex shrink-0 items-center rounded-md border border-darkborderc bg-darkbutton px-3 py-2 text-sm text-textcolor enabled:hover:bg-selected transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                                     disabled={draftSendDisabled}
-                                    onclick={sendDraftMessage}
+                                    onclick={sendDraft}
                                 >
                                     <Send size={16} />
                                     <span class="ml-2 whitespace-nowrap">{language.inputHooks.sendDraft}</span>
                                 </button>
                             </div>
                         </section>
+                    </div>
+                {/if}
+                {#if attaching}
+                    <!-- Inside the main box's block, so it stays in view when that is fixed. The text follows the
+                         region, so that a screen reader announces it. -->
+                    <div class="flex items-center gap-1 pl-4 text-sm text-textcolor2">
+                        <span role="status" data-composer-attachment-status>
+                            {#if attachingSince.current !== null}
+                                {language.attachingFiles(arrivingFiles, inputTranslation.sendHeld)}
+                            {/if}
+                        </span>
+                        {#if attachingSince.current !== null}
+                            <button
+                                type="button"
+                                class="p-1 hover:text-textcolor transition-colors"
+                                aria-label={language.removeAttachment}
+                                title={language.removeAttachment}
+                                onclick={() => inputTranslation.dropFiles(chatKey)}
+                            >
+                                <XIcon size={18} />
+                            </button>
+                        {/if}
                     </div>
                 {/if}
                 <div class="relative flex items-stretch w-full">
@@ -3036,22 +3068,7 @@
                                         canceled = true;
                                     }
                                     const file = item.getAsFile();
-                                    if (file) {
-                                        const reader = new FileReader();
-                                        reader.onload = async (e) => {
-                                            const buf = e.target?.result as ArrayBuffer;
-                                            const uint8 = new Uint8Array(buf);
-                                            const results = await postChatFile(
-                                                {
-                                                    name: file.name,
-                                                    data: uint8,
-                                                },
-                                                ref,
-                                            );
-                                            addAttachments(ref, results);
-                                        };
-                                        reader.readAsArrayBuffer(file);
-                                    }
+                                    if (file) void attachFiles(ref, file);
                                 }
                             }
                         }}
@@ -3330,11 +3347,9 @@
 
                             <div
                                 class="flex items-center cursor-pointer hover:text-green-500 transition-colors"
-                                onclick={async () => {
+                                onclick={() => {
                                     const ref = currentChatRef();
-                                    if (!ref) return;
-                                    const results = await postChatFile(composer.at(chatKeyOf(ref)).input, ref);
-                                    addAttachments(ref, results);
+                                    if (ref) void attachFiles(ref, composer.at(chatKeyOf(ref)).input);
                                 }}
                             >
                                 <ImagePlusIcon />

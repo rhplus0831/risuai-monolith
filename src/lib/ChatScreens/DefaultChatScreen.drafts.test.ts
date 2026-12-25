@@ -7,16 +7,21 @@ import { deferred } from "src/ts/storage/tests/fakeResourceServer";
 import {
     a,
     attachHookAudio,
+    attachments,
     b,
     createPosts,
     drive,
     flushSync,
     holdHook,
+    holdUploads,
     loreJobs,
     mount,
     mountComposer,
     mountHookComposer,
+    pastePicture,
     selectChat,
+    sentTexts,
+    settle,
     setupComposerTests,
     tick,
     unmount,
@@ -494,39 +499,59 @@ it.each(["loadFailed", "gone"] as const)(
 it.each(["picker", "paste"] as const)(
     "forwards the composer's captured chat to a file send from %s",
     async (source) => {
-        const { input, click, menuItem, menu } = await mountComposer();
+        const ui = await mountComposer();
         const multisend = await import("src/ts/process/files/multisend");
         const postFile = vi.spyOn(multisend, "postChatFile").mockResolvedValue([]);
         const ref = { chaId: "c", chatId: "a" };
         if (source === "picker") {
-            menu();
-            click(menuItem(language.postFile));
-            expect(postFile).toHaveBeenCalledExactlyOnceWith("", ref);
+            ui.menu();
+            ui.click(ui.menuItem(language.postFile));
+            expect(postFile).toHaveBeenCalledExactlyOnceWith("", ref, expect.anything());
         } else {
-            let reader!: FileReader;
-            vi.spyOn(FileReader.prototype, "readAsArrayBuffer").mockImplementation(function (this: FileReader) {
-                reader = this;
-            });
-            const bytes = new Uint8Array([1, 2, 3]);
-            const paste = new Event("paste", { bubbles: true, cancelable: true });
-            Object.defineProperty(paste, "clipboardData", {
-                value: {
-                    items: [{ kind: "file", type: "image/png", getAsFile: () => new File([bytes], "pasted.png") }],
-                },
-            });
-            input().dispatchEvent(paste);
-            expect(reader).toBeDefined();
-            expect(postFile).not.toHaveBeenCalled();
-            selectChat("c", "b");
-            flushSync();
-            Object.defineProperty(reader, "result", { value: bytes.buffer });
-            reader.dispatchEvent(new ProgressEvent("load"));
-            expect(postFile).toHaveBeenCalledExactlyOnceWith({ name: "pasted.png", data: bytes }, ref);
+            const file = pastePicture(ui, "pasted.png");
+            expect(postFile).toHaveBeenCalledExactlyOnceWith(file, ref, expect.anything());
         }
         await tick();
         expect(io.createJob).not.toHaveBeenCalled();
     },
 );
+
+it.each(["picture first", "translation first", "forward translation"] as const)(
+    "sends once a translation and a picture are both in (%s)",
+    async (order) => {
+        const { ui, press, finish } = await reverseComposer();
+        const uploads = await holdUploads();
+        if (order === "forward translation") ui.type("Look at this.");
+        pastePicture(ui);
+        await until(() => uploads.length === 1);
+        await vi.advanceTimersByTimeAsync(300);
+        await press("button");
+        const upload = async () => uploads[0].resolve("photo");
+        const [first, second] = order === "picture first" ? [upload, finish] : [finish, upload];
+        await first();
+        await settle();
+        expect(sentTexts()).toEqual([]);
+        await second();
+        await settle();
+        const text = order === "forward translation" ? "Look at this." : "New draft";
+        expect(sentTexts()).toEqual([`${text}{{inlayed::photo}}`]);
+    },
+);
+
+it("keeps both boxes when the translation fails while a picture is uploading", async () => {
+    const { ui, box, press, replies } = await reverseComposer();
+    const uploads = await holdUploads();
+    pastePicture(ui);
+    await until(() => uploads.length === 1);
+    await press("button");
+    replies[0].resolve(Response.json({}, { status: 400 }));
+    await until(() => io.alertError.mock.calls.length > 0);
+    uploads[0].resolve("photo");
+    await until(() => attachments(ui) === 1);
+    await settle();
+    expect(sentTexts()).toEqual([]);
+    expect([ui.input().value, box.value]).toEqual(["Older translation", "새 초안"]);
+});
 
 it.each(["missing", "missing bytes", "failed"])(
     "keeps an attachment removable when its preview is %s",

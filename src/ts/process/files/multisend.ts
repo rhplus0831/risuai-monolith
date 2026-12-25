@@ -21,6 +21,7 @@ import { alertError } from "src/ts/alert";
 import { language } from "src/lang";
 import { AssetWriteError } from "../../storage/assetClient";
 import { localSendRefusal } from "../../plugins/devicePlugins";
+import type { AttachmentWait } from "../inputTranslation.svelte";
 
 /**
  * Converts picked or supplied files into inlay ids, retrieved text, or PO translation sends.
@@ -226,10 +227,11 @@ type postFileResultText = {
 /**
  * Turns files into composer attachments, by extension: images, audio, and video become inlays
  * (`postInlayAsset`; its id as `asset`), `txt`, `pdf`, and `xml` become `text` for the caller to append
- * as a `{{file::name::data}}` tag, and a `po` file runs its translation sends and download (`void`);
- * any other extension adds nothing. Failed reads, text conversions and inlay writes show an error and skip
- * that file. TXT files share byte and line limits per selection. Files that do not fit are skipped whole
- * with a notice. A string `query` opens the picker and ranks retrieved text when nonblank.
+ * as a `{{file::name::data}}` tag, and a `po` file runs its translation sends and download (`void`).
+ * Any other extension, a failed read, text conversion or inlay write shows an error that names the file and skips
+ * it. TXT files share byte and line limits per selection. Files that do not fit are skipped whole
+ * with a notice. A string `query` opens the picker and ranks retrieved text when nonblank. `wait` hears how many
+ * files are meant for the composer as soon as they are known, and of each that will not reach it.
  * The picker offers only media extensions stored by `postInlayAsset`, plus `po`
  * and `txt`. The picker's own list offers no `pdf` or `xml`, and the screen's other
  * caller passes only pasted images, so those arrive only when the picker accepts every extension
@@ -238,11 +240,13 @@ type postFileResultText = {
 export async function postChatFile(
     query:
         | string
+        | File
         | {
               name: string;
               data: Uint8Array;
           },
     ref: ChatRef | null = currentChatRef(),
+    wait?: AttachmentWait,
 ): Promise<postFileResult[]> {
     const owner = ref ? chatOwnerToken(ref.chaId) : undefined;
     const release = ref ? pinChat(ref) : undefined;
@@ -278,6 +282,9 @@ export async function postChatFile(
         if (!files) {
             return null;
         }
+        const extensionOf = (file: { name: string }) => file.name.split(".").at(-1)?.toLowerCase();
+        const awaited = files.filter((file) => extensionOf(file) !== "po").length;
+        if (awaited) wait?.expect(awaited);
 
         const xquery = typeof query === "string" ? query : "";
         const results: postFileResult[] = [];
@@ -285,12 +292,21 @@ export async function postChatFile(
         let linesLeft = TXT_LINES;
         let warned = false;
         function warnTextLimit() {
+            wait?.fail();
             if (!warned) alertError(language.textAttachmentLimit(TXT_KIB, TXT_LINES));
             warned = true;
         }
+        function reportFailure(file: string, error: unknown) {
+            if (wait?.signal.aborted) return;
+            wait?.fail();
+            const tooLarge = error instanceof AssetWriteError && error.status === 413;
+            const message = error instanceof Error ? error.message : String(error);
+            alertError(language.attachmentFailed(file, tooLarge ? language.attachmentTooLarge : message));
+        }
 
         for (const picked of files) {
-            const extension = picked.name.split(".").at(-1)?.toLowerCase();
+            const extension = extensionOf(picked);
+            if (wait?.signal.aborted && extension !== "po") continue;
             if (extension === "txt" && ("data" in picked ? picked.data.byteLength : picked.size) > bytesLeft) {
                 warnTextLimit();
                 continue;
@@ -299,7 +315,7 @@ export async function postChatFile(
             try {
                 data = "data" in picked ? picked.data : new Uint8Array(await picked.arrayBuffer());
             } catch (error) {
-                alertError(error instanceof Error ? error : String(error));
+                reportFailure(picked.name, error);
                 continue;
             }
             const file = { name: picked.name, data };
@@ -331,7 +347,7 @@ export async function postChatFile(
                         }
                         results.push({ type: "text", data: await fileExcerpt(texts, xquery), name: file.name });
                     } catch (error) {
-                        alertError(error instanceof Error ? error : String(error));
+                        reportFailure(file.name, error);
                     }
                     break;
                 }
@@ -339,16 +355,13 @@ export async function postChatFile(
                 default: {
                     let postData: string | null;
                     try {
-                        postData = await postInlayAsset(file);
+                        postData = await postInlayAsset(file, wait?.signal);
                     } catch (error) {
-                        alertError(
-                            error instanceof AssetWriteError && error.status === 413
-                                ? language.attachmentTooLarge
-                                : error,
-                        );
+                        reportFailure(file.name, error);
                         continue;
                     }
                     if (!postData) {
+                        reportFailure(file.name, language.attachmentUnsupported);
                         continue;
                     }
                     results.push({
