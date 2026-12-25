@@ -4,8 +4,8 @@ import { chatBindingFixture, modelFixtureOps, promptFixture } from "./modelProfi
 // `llmSecrets` (`shared/llmSecrets.ts`) gets its own sentinel, set through the server's
 // `PUT /api/llm-secrets/*` from this script; then the tab runs the consumers that remain in the
 // tab, and everything the browser context sent or received is searched for every sentinel: request
-// URLs, full headers (and their decoded forms), and bodies; response headers and bodies (a streamed
-// answer through the page's own copy, as the browser protocol keeps no stream body); every
+// URLs, full headers (and their decoded forms), and bodies; response headers and bodies (every byte
+// the page got of an app response, a streamed or cut-off one included: `recordAppResponses`); every
 // WebSocket's URL and frames. The one exemption is the body of the tab's own key replacement
 // (`PUT /api/llm-secrets/openAIKey`), never its URL, headers, or response.
 //
@@ -35,7 +35,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { chromium } from "playwright-core";
-import { chromePath, openApp, openCharacterChat, startStack } from "./stack.mjs";
+import { chromePath, openApp, openCharacterChat, recordAppResponses, startStack } from "./stack.mjs";
 
 const results = [];
 const check = (name, ok, detail) => {
@@ -227,18 +227,11 @@ const browser = await chromium.launch({ executablePath: chromePath, headless: tr
 
 // Everything the browser sent or received, as text, captured for the whole context (every page and
 // socket). Asynchronous captures (full headers, response bodies) are tracked and drained before the
-// verdict; a failed body capture of an app response is reported, not ignored.
+// verdict; an app response whose bytes were not all recorded is reported, not ignored.
 const traffic = [];
 const blocked = [];
 const pending = [];
 const captureFailures = [];
-/** The app's own answers whose bodies must be captured: its API and the auxiliary `/proxy2` calls. */
-const isAppResponse = (url, appOrigin) => {
-    const parsed = new URL(url);
-    return parsed.origin === appOrigin && /^\/(api\/|proxy2$)/.test(parsed.pathname);
-};
-/** App responses (`isAppResponse`) the context saw, per URL (the page copies must match each one). */
-const appResponses = new Map();
 let watching = false;
 const record = (where, text) => {
     if (watching && text) traffic.push({ where, text });
@@ -249,7 +242,7 @@ const recordWithDecoded = (where, text) => {
         record(`${where} (decoded)`, decodeURIComponent(text));
     } catch {}
 };
-const watchContext = (context, appOrigin) => {
+const watchContext = (context) => {
     context.on("request", (request) => {
         if (!watching) return;
         const url = request.url();
@@ -269,9 +262,6 @@ const watchContext = (context, appOrigin) => {
     context.on("response", (response) => {
         if (!watching) return;
         const url = response.url();
-        if (isAppResponse(url, appOrigin)) {
-            appResponses.set(url, (appResponses.get(url) ?? 0) + 1);
-        }
         pending.push(
             response.allHeaders().then(
                 (headers) => {
@@ -280,13 +270,10 @@ const watchContext = (context, appOrigin) => {
                 },
                 (error) => captureFailures.push(`response headers ${url}: ${error}`),
             ),
+            // The verdict on app responses rests on `recordAppResponses`; this copy adds the other ones.
             response.body().then(
                 (body) => record(`response body ${url}`, body.toString("latin1")),
-                (error) => {
-                    if (isAppResponse(url, appOrigin)) {
-                        captureFailures.push(`response body ${url}: ${String(error).slice(0, 120)}`);
-                    }
-                },
+                () => {},
             ),
         );
     });
@@ -308,30 +295,8 @@ const drain = async () => {
 try {
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
     const appOrigin = new URL(stack.baseURL).origin;
-    watchContext(context, appOrigin);
-    // The page's own copy of every app response body (a streamed answer included, which the
-    // browser protocol does not keep): a clone read beside the app's reader.
+    watchContext(context);
     await context.addInitScript(() => {
-        const original = window.fetch;
-        window.__appBodies = [];
-        window.__appBodyReads = [];
-        window.fetch = async (...args) => {
-            const response = await original(...args);
-            try {
-                if (/^\/(api\/|proxy2$)/.test(new URL(response.url).pathname)) {
-                    window.__appBodyReads.push(
-                        response
-                            .clone()
-                            .text()
-                            .then(
-                                (text) => window.__appBodies.push([response.url, text]),
-                                (error) => window.__appBodies.push([response.url, null, String(error)]),
-                            ),
-                    );
-                }
-            } catch {}
-            return response;
-        };
         // The TTS row's observable: a decode that succeeded.
         const decode = AudioContext.prototype.decodeAudioData;
         AudioContext.prototype.decodeAudioData = async function (...args) {
@@ -504,6 +469,7 @@ try {
     // capture starts (its answer would arrive after the navigation, with its body already discarded).
     await page.goto("about:blank");
     watching = true;
+    const recorder = await recordAppResponses(page, stack.baseURL);
     await openApp(page, stack.baseURL);
     await page.waitForTimeout(1500);
     const masked = await page.evaluate(async () => {
@@ -810,35 +776,8 @@ try {
 
     await page.waitForTimeout(2000);
     await drain();
-    const teed = await page.evaluate(async () => {
-        const settled = await Promise.race([
-            Promise.allSettled(window.__appBodyReads).then(() => true),
-            new Promise((resolve) => setTimeout(() => resolve(false), 15000)),
-        ]);
-        return { settled, bodies: window.__appBodies, reads: window.__appBodyReads.length };
-    });
-    check("every page copy of an app response finished", teed.settled && teed.bodies.length === teed.reads, {
-        settled: teed.settled,
-        bodies: teed.bodies.length,
-        reads: teed.reads,
-    });
-    const teedCount = new Map();
-    for (const [url, text, error] of teed.bodies) {
-        if (text === null) {
-            captureFailures.push(`page copy ${url}: ${error}`);
-        } else {
-            teedCount.set(url, (teedCount.get(url) ?? 0) + 1);
-            record(`response body (page copy) ${url}`, text);
-        }
-    }
-    // A body the browser protocol did not keep (a stream) is covered only when the page copied every
-    // response of that URL (each response its own copy, counted, not one copy for all).
-    for (let i = captureFailures.length - 1; i >= 0; i--) {
-        const match = /^response body (\S+):/.exec(captureFailures[i]);
-        if (match && (teedCount.get(match[1]) ?? 0) >= (appResponses.get(match[1]) ?? Infinity)) {
-            captureFailures.splice(i, 1);
-        }
-    }
+    const { responses, gaps } = await recorder.finish();
+    for (const { url, body } of responses) record(`response body ${url}`, body.toString("latin1"));
     // The criterion: no sentinel in anything the browser sent or received.
     const leaks = [];
     for (const entry of traffic) {
@@ -857,7 +796,8 @@ try {
                 e.text.includes(SECRETS.openAIKeyReplaced),
         ),
     );
-    check("every app response was captured", captureFailures.length === 0, captureFailures.slice(0, 10));
+    check("every header was captured", captureFailures.length === 0, captureFailures.slice(0, 10));
+    check("every app response was captured", responses.length > 0 && gaps.length === 0, gaps.slice(0, 10));
     check("no credential in the browser's traffic", leaks.length === 0, leaks.slice(0, 20));
     check("traffic was captured", traffic.length > 50, traffic.length);
     // Blocked as expected (not credential consumers): the home screen's hub listing through the
@@ -876,6 +816,9 @@ try {
         blocked,
     );
     check("no page errors", pageErrors.length === 0, pageErrors);
+    const cutOff = responses.filter(({ state }) => state === "cut off");
+    console.log(`\napp responses: ${responses.length}, of which the app cut off ${cutOff.length}`);
+    for (const { url, body } of cutOff) console.log(`  ${new URL(url).pathname}: ${body.length} bytes until then`);
     console.log("\ncoverage:");
     for (const row of coverage) {
         console.log(`  ${row.name} | ${row.secret} | ${row.upstream.join(", ") || "(none)"}`);

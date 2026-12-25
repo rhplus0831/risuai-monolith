@@ -299,6 +299,111 @@ export async function startStack({ serverPort = 6101, vitePort = 5201, log, serv
 }
 
 /**
+ * Records the body bytes of every app response (`/api/…`, `/proxy2`) that `page` receives from now on, for a
+ * check that searches the browser's traffic. `response.body()` and a copy read in the page leave gaps: the
+ * browser keeps no body of a response the app cuts off, and an abort fails the page's copy even after the
+ * app has read its own (every bounded read ends with one). The protocol's data stream holds what arrived.
+ *
+ * `finish()` waits up to 15 s for open responses and gives
+ * - `responses`: `{ url, state, body }` each, `state` being "whole", "cut off" (`body` holds every byte the page
+ *   got before the end), "unread" (bytes arrived that `body` lacks) or "open";
+ * - `gaps`: the URLs of which the check cannot say what they carried: a response the context saw and the page's
+ *   session did not, one that is unread or open, or a path of which no response came whole.
+ *
+ * @param {import("playwright-core").Page} page
+ * @param {string} baseURL
+ */
+export async function recordAppResponses(page, baseURL) {
+    const { origin } = new URL(baseURL);
+    const isApp = (href) => {
+        const url = new URL(href);
+        return url.origin === origin && /^\/(api\/|proxy2$)/.test(url.pathname);
+    };
+    const seen = new Map();
+    page.context().on("response", (response) => {
+        const url = response.url();
+        // A service worker's own request counts for nothing: its bytes reach the page as the page's response.
+        if (isApp(url)) seen.set(url, (seen.get(url) ?? 0) + (response.request().serviceWorker() ? 0 : 1));
+    });
+    const session = await page.context().newCDPSession(page);
+    const requests = new Map();
+    const on = (event, handle) =>
+        session.on(event, (params) => {
+            const request = requests.get(params.requestId);
+            if (request) handle(request, params);
+        });
+    session.on("Network.requestWillBeSent", ({ requestId, request: { url, method } }) => {
+        if (!isApp(url)) return;
+        // Refused for a response that has ended by then; the browser still keeps the body of that one.
+        const buffered = session.send("Network.streamResourceContent", { requestId }).then(
+            ({ bufferedData }) => bufferedData,
+            () => "",
+        );
+        requests.set(requestId, { url, method, answered: false, expected: 0, announced: 0, buffered, chunks: [] });
+    });
+    on("Network.responseReceived", (request, { response }) => {
+        request.answered = true;
+        // A body that a service worker or the cache gives is not announced; its header still tells of it.
+        const length = Object.entries(response.headers).find(([name]) => name.toLowerCase() === "content-length");
+        if (request.method !== "HEAD" && response.status === 200) request.expected = Number(length?.[1] ?? 0);
+    });
+    on("Network.dataReceived", (request, { dataLength, data }) => {
+        request.announced += dataLength;
+        if (data) request.chunks.push(data);
+    });
+    const end =
+        (cutOff) =>
+        (request, { requestId }) => {
+            request.ended = (async () => {
+                const chunks = [await request.buffered, ...request.chunks];
+                const streamed = Buffer.concat(chunks.map((chunk) => Buffer.from(chunk, "base64")));
+                const kept = await session.send("Network.getResponseBody", { requestId }).then(
+                    ({ body, base64Encoded }) => Buffer.from(body, base64Encoded ? "base64" : "utf8"),
+                    () => Buffer.alloc(0),
+                );
+                request.body = kept.length > streamed.length ? kept : streamed;
+                const received = request.announced || (cutOff ? 0 : request.expected);
+                request.state = request.body.length < received ? "unread" : cutOff ? "cut off" : "whole";
+            })();
+        };
+    on("Network.loadingFinished", end(false));
+    on("Network.loadingFailed", end(true));
+    await session.send("Network.enable");
+    return {
+        async finish() {
+            const answered = () => [...requests.values()].filter((request) => request.answered);
+            for (const deadline = Date.now() + 15_000; Date.now() < deadline;) {
+                if (answered().every((request) => request.ended)) break;
+                await page.waitForTimeout(100);
+            }
+            await Promise.all(answered().map((request) => request.ended));
+            await session.detach();
+            const responses = answered().map(({ url, state = "open", body = Buffer.alloc(0) }) => ({
+                url,
+                state,
+                body,
+            }));
+            const whole = new Set(
+                responses.filter(({ state }) => state === "whole").map(({ url }) => new URL(url).pathname),
+            );
+            const gaps = [...seen]
+                .map(([url, count]) => ({
+                    url,
+                    count,
+                    states: responses.filter((response) => response.url === url).map(({ state }) => state),
+                }))
+                .filter(
+                    ({ url, count, states }) =>
+                        states.length < count ||
+                        states.some((state) => state === "unread" || state === "open") ||
+                        !whole.has(new URL(url).pathname),
+                );
+            return { responses, gaps };
+        },
+    };
+}
+
+/**
  * Clears safe boot's counter of unsettled boots (`risu.safeBoot.attempts`, `src/ts/safeBoot.ts`)
  * before every page load in `target`. A boot settles 10 s after loading, and the tabs of one context
  * share the counter, so a check that opens or reloads the app three times within that window would

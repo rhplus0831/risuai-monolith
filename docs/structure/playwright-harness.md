@@ -40,6 +40,10 @@
 - `util/playwright/stack.mjs` provides `startStack` for Vite and the self-host server, with `restartServer` and
   `deniedEgress` handles, plus `openApp`, `openCharacterChat`, `clearSafeBootAttempts` and `pluginFixtureOp`. `openApp`
   reads the dev page's stores. See `startStack` and `egressGuard` before overriding `serverEnv.NODE_OPTIONS`.
+- `recordAppResponses(page, baseURL)` in `stack.mjs` records the body bytes of every `/api/…` and `/proxy2` response a
+  page receives, for checks that search the traffic for credentials. The app aborts a request after each bounded read,
+  which fails a copy read in the page, and the browser keeps no body of a response the app cuts off. `gaps` names each
+  URL whose content the check cannot vouch for. Assert that it is empty.
 - `startMeasurementServer(defaultPort)` in `stack.mjs` serves a production build on loopback. It waits for the child to
   report both its URL and temporary store before probing HTTP. Set `PORT` to override the port. Relative `RISU_DIST`
   paths resolve from the caller's working directory. Both launchers clean up on startup failure. Await `stop()` in
