@@ -1273,6 +1273,11 @@ export function createTriggerRuntime(host: TriggerHost, limits = DEFAULT_TRIGGER
                         char.globalLore = char.globalLore ?? [];
                         const target = operand(effect.targetType, effect.target);
                         const value = operand(effect.valueType, effect.value);
+                        // Blank text from a variable or macro names no entry, not the first one without a key.
+                        if (target === "" && effect.target) {
+                            console.warn("[Trigger] A lorebook key is blank; the effect was skipped");
+                            break;
+                        }
 
                         const at = char.globalLore.findIndex((v) => v.key === target);
                         if (at !== -1) {

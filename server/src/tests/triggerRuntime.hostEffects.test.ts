@@ -334,6 +334,21 @@ describe("an index without a number", () => {
         expect(texts(result?.chat)).toEqual(["char:edited", "user:hi there"]);
         expect(h.stored.globalLore.map((lore) => lore.key)).toEqual(["second"]);
     });
+
+    it.each([
+        ["nothing at a blank variable as its key", { target: "idx", targetType: "var" }, "content-"],
+        ["nothing at a blank macro as its key", { target: "{{getvar::idx}}", targetType: "value" }, "content-"],
+        ["the entry without a key when the field was left blank", { target: "", targetType: "value" }, "rewritten"],
+    ])("v2ModifyLorebook changes %s", async (_, target, content) => {
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        const h = harness({
+            char: { globalLore: [entry("first"), entry("")] },
+            triggers: [trig([extract, ef("v2ModifyLorebook", { ...target, ...v("rewritten") })])],
+        });
+        await h.run();
+        expect(h.stored.globalLore.map((lore) => lore.content)).toEqual(["content-first", content]);
+        expect(warn).toHaveBeenCalledTimes(target.target ? 1 : 0);
+    });
 });
 
 describe("chat, character, persona, and UI effects", () => {
