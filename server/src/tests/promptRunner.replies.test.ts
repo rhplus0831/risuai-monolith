@@ -885,6 +885,33 @@ describe("usage and cost of a reply made by several requests", () => {
         },
     );
 
+    it.each([
+        ["send", true],
+        ["send", false],
+        ["continue", true],
+        ["continue", false],
+    ])(
+        "stores the figures of a %s with its raw text, before a script can hang (streaming: %s)",
+        async (kind, streams) => {
+            await patchProviders({ useStreaming: streams });
+            const chaId = await seed();
+            answers = [{ text: " More.", tokens: 400, usd: 0.04 }];
+            // What the server holds at this point is what a restart in the middle of the script leaves.
+            let stored: Record<string, any> | undefined;
+            await job(kind, chaId, kind === "send" ? { input: "Hi", userMessageId: "u2" } : {}, {
+                hooks: { ...NO_GENERATION_HOOKS, scripts: ["editoutput"] },
+                answerCallback: async (event) => {
+                    stored = (await readChat(chaId)).data.message.at(-1);
+                    return { outcome: "answered", value: event.payload.text };
+                },
+            });
+            const continued = kind === "continue";
+            expect(stored!.data).toBe(continued ? "First part. More." : "More.");
+            expect(stored!.generationInfo).toMatchObject(continued ? figures(500, 0.05, 2) : figures(400, 0.04));
+            expect(await paid(chaId)).toEqual(figures(500, 0.05, 2));
+        },
+    );
+
     it("counts a failed request of a typed Continue once when its error is saved as a message", async () => {
         await patchProviders({ useStreaming: false, inlayErrorResponse: true });
         const chaId = await seed();

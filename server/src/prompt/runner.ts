@@ -2403,8 +2403,8 @@ async function runSpeaker(arg: {
                 services.notice({ kind: "tts", payload: { chaId: currentChar.chaId, text } });
             }
         };
-        /** Preserve the accepted model before any hook can end a retried stream's tail. */
-        const checkpointRetriedModel = () => {
+        /** Store the kept answer's model, request and figures before any hook or a crash can end a stream's tail. */
+        const checkpointAnswerInfo = () => {
             const reply = storedReply();
             if (reply && generationInfo && generation && !generation.final) {
                 writeOwn(
@@ -2455,7 +2455,8 @@ async function runSpeaker(arg: {
             const advancesStream = stream.seq > (coverSeq ?? 0);
             coverSeq = stream.seq;
             writeReplyText(stream.text, advancesStream);
-            if (rejections > 0) checkpointRetriedModel();
+            // A crash before the last write gives a reroll its previous version back; any other reply keeps this row.
+            if (rejections > 0 || !reroll) checkpointAnswerInfo();
             result = stream.result;
             replyId = messageId;
             captureAlternatives(stream.choices.slice(1), streamTarget.prefix, true);

@@ -160,8 +160,10 @@ memory step recovers or completes, a later error keeps its own status.
   streams keep the [feed estimate](#generation-channels) but send no chunks or checkpoints. `openDeferredRow` waits for
   the read to end and omits `accepted`. See [response checks](llm-requests.md#response-checks) for retries and
   full-stream failure.
-- Both paths save raw text before `editoutput`. `writeReplyText` skips unchanged text unless claiming a chunk.
-  `finalizeWithTimings` stores the report and timings even on a streamed Continue without prior `generationInfo`.
+- Both paths save raw text before `editoutput`, with its model, request and figures (`checkpointAnswerInfo`). A streamed
+  in-place reroll whose first answer is kept saves only the text, since a restart brings its previous version back.
+  `writeReplyText` skips unchanged text unless claiming a chunk. `finalizeWithTimings` stores the report and timings
+  even on a streamed Continue without prior `generationInfo`.
 - Every closing write (`finalize`) stores `usage` and `cost` as one sum: what a continued reply held before the round
   and each request of the round, also one whose answer was dropped or failed (`requests` in the `services.request`
   options). A single request's own figures are in its [prompt snapshot](diagnostics.md#history-and-checked-failures).
