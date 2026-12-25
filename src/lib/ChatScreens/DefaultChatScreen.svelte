@@ -1072,18 +1072,27 @@
     }
     /**
      * A sent suggestion takes the message box over and the attached files along, so a message in progress asks
-     * first. Undefined with nothing to ask about; a yes counts only while the chat it was asked in is shown.
+     * first. Undefined with nothing to ask about; a yes counts only while the chat it was asked in is shown, and
+     * only for what the question named.
      */
     function confirmSuggestionSend(): Promise<boolean> | undefined {
         // Text in the translation box reaches the main box only with its translation, and a send clears both.
         const text = composer.input.trim() !== "" || (translatesInput && composer.translate.trim() !== "");
-        const files = composer.files.length > 0 || attaching;
+        const files = composer.files.length + arrivingFiles;
         if (!text && !files) return;
+        const ref = currentChatRef();
         const key = chatKey;
         const display = displayGeneration;
-        return alertConfirm(language.sendSuggestionConfirm(text, files)).then(
-            (yes) => yes && chatShown && chatKey === key && displayGeneration === display,
-        );
+        const { input } = composer;
+        return alertConfirm(language.sendSuggestionConfirm(text, files > 0)).then((yes) => {
+            if (!yes || !chatShown || chatKey !== key || displayGeneration !== display) return false;
+            // A file is missing once it failed, which its own dialog says, once it came in as text of the box, or once
+            // an earlier press took it along. The reply to that one is running then, and the send says so.
+            const fileMissing = composer.files.length + arrivingFiles < files;
+            if (fileMissing || (!text && composer.input !== input))
+                return confirmSuggestionSend() ?? (ref !== null && isScreenBusy(ref));
+            return true;
+        });
     }
     function sendTranslated() {
         return submitTranslated(false);

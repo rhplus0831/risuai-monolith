@@ -13,9 +13,13 @@ import {
     createPosts,
     drive,
     flushSync,
+    holdUploads,
     loreJobs,
     mountComposer,
+    pastePicture,
+    pickHeldTextFile,
     selectChat,
+    settle,
     setupComposerTests,
     tick,
     until,
@@ -1083,6 +1087,101 @@ it("asks before a sent suggestion takes a file along that is still uploading, an
     expect(ui.sent()).toEqual(["Turn back{{inlayed::map-file}}"]);
 });
 
+it.each([{ picked: ["map.png"] }, { picked: ["map.png", "photo.png"] }])(
+    "sends no suggestion unasked without a file that failed while its question was open, of $picked.length",
+    async ({ picked }) => {
+        const ui = await suggestionComposer();
+        const uploads = await holdUploads();
+        io.selectFiles.mockResolvedValueOnce(picked.map((name) => new File([new Uint8Array([1])], name)));
+        ui.menu();
+        ui.click(ui.menuItem(language.postFile));
+        await until(() => uploads.length === 1);
+        const answer = deferred<boolean>();
+        io.confirm.mockReturnValueOnce(answer.promise);
+        ui.click(ui.suggestion("Turn back"));
+        uploads[0].resolve(Promise.reject(new Error("Connection lost")));
+        await settle();
+        expect(io.alertError).toHaveBeenCalledExactlyOnceWith(language.attachmentFailed("map.png", "Connection lost"));
+        answer.resolve(true);
+        await settle();
+        uploads[1]?.resolve("photo");
+        await settle();
+        // The other file is a question of its own, which the mock answers with no.
+        expect(io.confirm.mock.calls).toEqual(picked.map(() => [language.sendSuggestionConfirm(false, true)]));
+        expect(ui.sent()).toEqual([]);
+        expect(ui.input().value).toBe("");
+        expect(ui.suggestion("Turn back")).not.toBeNull();
+    },
+);
+
+it("sends a suggestion with the rest of a pick once the failure of another file was shown", async () => {
+    const ui = await suggestionComposer();
+    const uploads = await holdUploads();
+    io.selectFiles.mockResolvedValueOnce(["map.png", "photo.png"].map((name) => new File([new Uint8Array([1])], name)));
+    ui.menu();
+    ui.click(ui.menuItem(language.postFile));
+    await until(() => uploads.length === 1);
+    uploads[0].resolve(Promise.reject(new Error("Connection lost")));
+    await until(() => uploads.length === 2);
+    const answer = deferred<boolean>();
+    io.confirm.mockReturnValueOnce(answer.promise);
+    ui.click(ui.suggestion("Turn back"));
+    uploads[1].resolve("photo");
+    await settle();
+    answer.resolve(true);
+    await until(() => ui.sent().length === 1);
+    expect(ui.sent()).toEqual(["Turn back{{inlayed::photo}}"]);
+    expect(io.confirm).toHaveBeenCalledExactlyOnceWith(language.sendSuggestionConfirm(false, true));
+});
+
+it("says that a reply is running when an earlier message took the file along while the question was open", async () => {
+    const ui = await suggestionComposer();
+    const uploads = await holdUploads();
+    pastePicture(ui);
+    await until(() => uploads.length === 1);
+    ui.type("I look at the river.");
+    ui.click(ui.target.querySelector(".button-icon-send"));
+    const answer = deferred<boolean>();
+    io.confirm.mockReturnValueOnce(answer.promise);
+    ui.click(ui.suggestion("Turn back"));
+    uploads[0].resolve("map");
+    await until(() => ui.sent().length === 1);
+    expect(io.alertError).not.toHaveBeenCalled();
+    answer.resolve(true);
+    await settle();
+    expect(io.alertError).toHaveBeenCalledExactlyOnceWith(language.chatGenerating);
+    expect(io.confirm).toHaveBeenCalledOnce();
+    expect(ui.sent()).toEqual(["I look at the river.{{inlayed::map}}"]);
+    expect(ui.input().value).toBe("Turn back");
+});
+
+it.each(["a text file", "the chat's stored text"] as const)(
+    "asks again before a sent suggestion drops %s that came in while its question was open",
+    async (what) => {
+        const ui = await suggestionComposer();
+        await holdUploads();
+        const read = what === "a text file" ? await pickHeldTextFile(ui) : undefined;
+        if (!read) pastePicture(ui);
+        const answer = deferred<boolean>();
+        io.confirm.mockReturnValueOnce(answer.promise);
+        ui.click(ui.suggestion("Turn back"));
+        if (read) read();
+        else ui.type("I look at the river.");
+        await settle();
+        const text = ui.input().value;
+        expect(text).toMatch(read ? /^\{\{file::notes\.txt::[^}]+\}\}$/ : /^I look at the river\.$/);
+        answer.resolve(true);
+        await settle();
+        // The mock answers the second question with no.
+        expect(io.confirm.mock.calls).toEqual([
+            [language.sendSuggestionConfirm(false, true)],
+            [language.sendSuggestionConfirm(true, !read)],
+        ]);
+        expect(ui.sent()).toEqual([]);
+        expect(ui.input().value).toBe(text);
+    },
+);
+
 it("sends a suggestion from an empty message box at once", async () => {
     const ui = await suggestionComposer();
     ui.click(ui.suggestion("Turn back"));
@@ -1163,6 +1262,20 @@ it.each(["is still awaited", "failed"])(
         expect(ui.boxes()).toEqual(["", ""]);
     },
 );
+
+it("asks once before a sent suggestion drops text whose translation comes in while the question is open", async () => {
+    const ui = await translatingSuggestionComposer();
+    await ui.write("강을 바라본다.");
+    const answer = deferred<boolean>();
+    io.confirm.mockReturnValueOnce(answer.promise);
+    ui.click(ui.suggestion("Cross the bridge"));
+    await ui.answer(Response.json([[["I look at the river."]]]));
+    expect(ui.boxes()).toEqual(["I look at the river.", "강을 바라본다."]);
+    answer.resolve(true);
+    await until(() => ui.sent().length === 1);
+    expect(ui.sent()).toEqual(["Cross the bridge"]);
+    expect(io.confirm).toHaveBeenCalledExactlyOnceWith(language.sendSuggestionConfirm(true, false));
+});
 
 it("adds a copied suggestion below a translation that is still awaited", async () => {
     const ui = await translatingSuggestionComposer();

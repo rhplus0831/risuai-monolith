@@ -337,6 +337,20 @@ export function pastePicture(ui: Pick<Awaited<ReturnType<typeof mountComposer>>,
     return file;
 }
 
+/** Picks a TXT file from the menu. It is read only once the returned function is called. */
+export async function pickHeldTextFile(
+    ui: Pick<Awaited<ReturnType<typeof mountComposer>>, "menu" | "click" | "menuItem">,
+) {
+    const file = new File(["Rain falls at dusk."], "notes.txt");
+    const bytes = await file.arrayBuffer();
+    const read = deferred<ArrayBuffer>();
+    vi.spyOn(file, "arrayBuffer").mockReturnValue(read.promise);
+    io.selectFiles.mockResolvedValueOnce([file]);
+    ui.menu();
+    ui.click(ui.menuItem(language.postFile));
+    return () => read.resolve(bytes);
+}
+
 /** How many attachments stand in the composer. */
 export const attachments = (ui: { target: HTMLElement }) =>
     ui.target.querySelectorAll(".relative > button[aria-label]").length;

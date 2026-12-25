@@ -292,13 +292,13 @@ export async function postChatFile(
         let linesLeft = TXT_LINES;
         let warned = false;
         function warnTextLimit() {
-            wait?.fail();
+            wait?.fail(1);
             if (!warned) alertError(language.textAttachmentLimit(TXT_KIB, TXT_LINES));
             warned = true;
         }
-        function reportFailure(file: string, error: unknown) {
+        function reportFailure(file: string, error: unknown, awaited = 1) {
             if (wait?.signal.aborted) return;
-            wait?.fail();
+            wait?.fail(awaited);
             const tooLarge = error instanceof AssetWriteError && error.status === 413;
             const message = error instanceof Error ? error.message : String(error);
             alertError(language.attachmentFailed(file, tooLarge ? language.attachmentTooLarge : message));
@@ -315,7 +315,8 @@ export async function postChatFile(
             try {
                 data = "data" in picked ? picked.data : new Uint8Array(await picked.arrayBuffer());
             } catch (error) {
-                reportFailure(picked.name, error);
+                // The composer does not wait for a PO file.
+                reportFailure(picked.name, error, extension === "po" ? 0 : 1);
                 continue;
             }
             const file = { name: picked.name, data };

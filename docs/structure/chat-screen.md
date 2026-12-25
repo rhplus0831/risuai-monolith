@@ -153,8 +153,9 @@ message jumps, navigation, greeting controls and screenshot export.
   [composer shortcuts and translation](chat-pipeline.md#composer-and-drafts).
 - Send from the main or translation box uses `sendTranslated`. Like `sendContinue`, it goes through `submitTranslated`
   and waits for pending reverse translation. A suggestion's immediate send asks first when the main or translation box
-  holds text or files are attached or on their way (`confirmSuggestionSend`), then uses `send`. The Draft shortcut and
-  button use `sendDraft`.
+  holds text or files are attached or on their way (`confirmSuggestionSend`), then uses `send`. A yes counts for what
+  the question named: it asks again once a file has failed or come in as text, or for text it did not name. The Draft
+  shortcut and button use `sendDraft`.
 - All of these also wait for files on their way into the composer (`attachFiles`, counted per chat from the pick or
   paste). `createInputTranslation` holds one send, and the last press counts. It goes out once the awaited translation
   and files are in, and Continue then rechecks `canContinue`. A line of slash commands (`isCommandLine`) takes no file

@@ -68,8 +68,8 @@ export type AttachmentWait = {
     signal: AbortSignal;
     /** This many files are on their way. */
     expect(files: number): void;
-    /** One of them failed. */
-    fail(): void;
+    /** This many of them failed. */
+    fail(files: number): void;
 };
 
 /**
@@ -202,7 +202,12 @@ export function createInputTranslation(deps: InputTranslationDependencies) {
                     endSend();
                     arriving = [...arriving, { key, files, controller }];
                 },
-                fail: endSend,
+                fail(files) {
+                    endSend();
+                    arriving = arriving.map((pick) =>
+                        pick.controller === controller ? { ...pick, files: pick.files - files } : pick,
+                    );
+                },
             });
             if (!signal.aborted) supply(() => put(loaded));
         } catch (error) {

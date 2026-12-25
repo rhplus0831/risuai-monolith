@@ -2,7 +2,6 @@
 
 import { expect, it, vi } from "vitest";
 import { language } from "src/lang";
-import { deferred } from "src/ts/storage/tests/fakeResourceServer";
 import {
     attachments,
     flushSync,
@@ -10,6 +9,7 @@ import {
     holdUploads,
     mountHookComposer,
     pastePicture,
+    pickHeldTextFile,
     selectChat,
     sentTexts,
     settle,
@@ -47,18 +47,6 @@ setupComposerTests(io, transcript);
 type Composer = Awaited<ReturnType<typeof mountHookComposer>>;
 /** The chat that is open after mounting. */
 const open = { chaId: "c", chatId: "a" };
-
-/** Picks a TXT file from the menu. It is read only once the returned function is called. */
-async function pickHeldTextFile(ui: Composer) {
-    const file = new File(["Rain falls at dusk."], "notes.txt");
-    const bytes = await file.arrayBuffer();
-    const read = deferred<ArrayBuffer>();
-    vi.spyOn(file, "arrayBuffer").mockReturnValue(read.promise);
-    io.selectFiles.mockResolvedValueOnce([file]);
-    ui.menu();
-    ui.click(ui.menuItem(language.postFile));
-    return () => read.resolve(bytes);
-}
 
 const pressSend = (ui: Composer) => ui.click(ui.target.querySelector(".button-icon-send"));
 const attachmentStatus = (ui: Composer) =>
@@ -380,6 +368,25 @@ it.each(["fails", "has an unsupported type"] as const)(
         expect(sentTexts()).toEqual(["Look at this.{{inlayed::map}}"]);
     },
 );
+
+it("waits for the picture of a pick whose PO file cannot be read", async () => {
+    const ui = await mountHookComposer({ configureChat: () => {} });
+    const uploads = await holdUploads();
+    const po = new File([""], "lines.po");
+    vi.spyOn(po, "arrayBuffer").mockRejectedValue(new Error("Read failed"));
+    io.selectFiles.mockResolvedValueOnce([po, new File([new Uint8Array([1])], "map.png")]);
+    ui.menu();
+    ui.click(ui.menuItem(language.postFile));
+    await until(() => uploads.length === 1);
+    expect(io.alertError.mock.calls).toEqual([[language.attachmentFailed("lines.po", "Read failed")]]);
+    ui.type("Look at this.");
+    pressSend(ui);
+    await settle();
+    expect(sentTexts()).toEqual([]);
+    uploads[0].resolve("map");
+    await until(() => sentTexts().length > 0);
+    expect(sentTexts()).toEqual(["Look at this.{{inlayed::map}}"]);
+});
 
 it("sends without a picture whose upload hangs once the person removes it", async () => {
     const ui = await mountHookComposer({ configureChat: () => {} });
