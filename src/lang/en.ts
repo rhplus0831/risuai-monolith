@@ -2472,6 +2472,8 @@ export const languageEnglish = {
             reloadPluginsOff: "Plugins are off for this page load on the host (safe boot).",
             reloadNotReloaded:
                 "The host could not save its reload recovery marker or reload its page. The page was not reloaded.",
+            reloadUnsavedWork:
+                "The host page was not reloaded because it has unsaved changes. Save or discard them on the host, then try again.",
             reloadUnavailable: "The host is no longer available.",
             reloadRejected: "The reload request was rejected.",
             reloadRefused: "The host refused the reload: {reason}",

@@ -174,6 +174,70 @@ describe("page lifecycle", () => {
     });
 });
 
+describe("a page reload another device asks this host for", () => {
+    /** Relays one reload command to this page. Resolves with the reports it sent. */
+    async function requestReload(commandId: string) {
+        const client: Client = await import("../resourceClient");
+        const { hostMode, receiveHostCommand } = await import("../../network/remoteHost");
+        const epoch = client.getResourceEpoch();
+        const reports: Record<string, unknown>[] = [];
+        const fetch = vi.spyOn(server.current, "fetch");
+        fetch.mockImplementation(async (...args: unknown[]) => {
+            const init = args[1] as RequestInit;
+            if (init.method === "GET") {
+                return Response.json({ command: { type: "reload", mode: "page" }, attempt: 1, attempted: false });
+            }
+            const { state, result } = JSON.parse(String(init.body));
+            reports.push({ state, ...(result ? { result } : {}) });
+            return Response.json({ state, attempt: 1, stopRequested: false });
+        });
+        hostMode.set(true);
+        try {
+            await receiveHostCommand({ type: "remoteCommand", epoch, commandId });
+        } finally {
+            hostMode.set(false);
+            fetch.mockRestore();
+        }
+        return reports;
+    }
+
+    it("is not carried out while a plugin storage record is refused, and says why", async () => {
+        const { fake, sync } = await boot();
+        const { setPluginStorageItem } = await import("../pluginStorageStore.svelte");
+        fake.failNext = { status: 400, body: { error: "ops[0]: pluginStorage main: refused" }, times: 1 };
+        setPluginStorageItem("notes", "only here");
+        await expect(sync.flushResources()).rejects.toMatchObject({ status: 400 });
+
+        expect(await requestReload("while-refused")).toEqual([
+            { state: "running" },
+            { state: "done", result: { outcome: "notReloaded", reason: "unsavedWork" } },
+        ]);
+        expect(location.reload).not.toHaveBeenCalled();
+
+        await sync.discardRefused(sync.refusedItems()[0].key);
+        expect(await requestReload("once-settled")).toEqual([{ state: "running" }]);
+        expect(location.reload).toHaveBeenCalledOnce();
+    });
+
+    it("is not carried out while an editor holds unsaved text", async () => {
+        await boot();
+        const { createEditorDraftScope } = await import("../../gui/editorDrafts.svelte");
+        const editor = createEditorDraftScope().register(() => ({ label: "Form", base: "a", value: "ab" }));
+        editor.sync();
+        await tick();
+        expect(await requestReload("while-typing")).toContainEqual({
+            state: "done",
+            result: { outcome: "notReloaded", reason: "unsavedWork" },
+        });
+        expect(location.reload).not.toHaveBeenCalled();
+
+        editor.discard();
+        await tick();
+        await requestReload("once-discarded");
+        expect(location.reload).toHaveBeenCalledOnce();
+    });
+});
+
 // An unload request's group leaves the in-flight set when the server confirms its character gone
 // (this tab's acknowledged deletion or another writer's) or when an authoritative list discards its
 // chat's work; `settleUnloadWork` then ignores the group's late answer instead of holding the

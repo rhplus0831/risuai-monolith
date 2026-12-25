@@ -702,11 +702,14 @@ async function runHostReload(
         }
         queueReport(reporter, { state: "running" });
         await settleWithin(finishReports(reporter), PAGE_REPORT_WAIT_MS);
-        await settleWithin(
-            import("../storage/resourceSync.svelte").then(({ flushResources }) => flushResources()),
-            PAGE_FLUSH_WAIT_MS,
-        );
+        const { flushResources, unloadWarning } = await import("../storage/resourceSync.svelte");
+        await settleWithin(flushResources(), PAGE_FLUSH_WAIT_MS);
         if (epochHalted || run.epoch !== getResourceEpoch()) return;
+        // A refused or slow save and text in an open editor exist only in this page.
+        if (unloadWarning.active) {
+            queueReport(reporter, { state: "done", result: { outcome: "notReloaded", reason: "unsavedWork" } });
+            return;
+        }
         location.reload();
     } catch {
         queueReport(reporter, {
@@ -795,7 +798,9 @@ export async function requestHostReload(
                                       : outcome === "pluginsOff"
                                         ? labels.reloadPluginsOff
                                         : outcome === "notReloaded"
-                                          ? labels.reloadNotReloaded
+                                          ? answer.result?.reason === "unsavedWork"
+                                              ? labels.reloadUnsavedWork
+                                              : labels.reloadNotReloaded
                                           : labels.reloadUncertain;
                             break;
                         }

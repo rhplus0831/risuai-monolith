@@ -1771,6 +1771,8 @@ export const languageKorean = {
             reloadPluginsOff: "호스트의 이번 페이지 로드에서는 안전 부팅으로 플러그인이 꺼져 있습니다.",
             reloadNotReloaded:
                 "호스트가 새로고침 복구 정보를 저장하거나 페이지를 새로고침하지 못했습니다. 페이지는 새로고침되지 않았습니다.",
+            reloadUnsavedWork:
+                "호스트에 저장되지 않은 변경 사항이 있어 페이지를 새로고침하지 않았습니다. 호스트에서 저장하거나 버린 뒤 다시 시도해 주세요.",
             reloadUnavailable: "호스트에 더 이상 연결할 수 없습니다.",
             reloadRejected: "새로고침 요청이 거절되었습니다.",
             reloadRefused: "호스트가 새로고침을 거절했습니다: {reason}",

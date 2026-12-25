@@ -48,8 +48,11 @@ export function remoteCommandNeedsActionSupport(command: RemoteCommand): boolean
 
 /** `applied` means the loader completed, not that every guest finished startup. */
 export type PluginReloadOutcome = "applied" | "failed" | "pluginsOff";
-/** `notReloaded` is a page reload that could not safely persist its recovery marker or navigate. */
-export type RemoteReloadResult = { outcome: PluginReloadOutcome | "notReloaded" };
+/**
+ * `notReloaded` is a page reload that could not safely persist its recovery marker or navigate, or with `unsavedWork`
+ * one that would have lost what only the page still holds.
+ */
+export type RemoteReloadResult = { outcome: PluginReloadOutcome | "notReloaded"; reason?: "unsavedWork" };
 
 /**
  * Only action fields identify a retry; the first accepted body's other fields stand. The fields are the

@@ -1145,6 +1145,30 @@ describe("remote host reloads", () => {
         expect(stubs.flush).not.toHaveBeenCalled();
     });
 
+    it.each([
+        {
+            why: "its unsaved work",
+            result: { outcome: "notReloaded", reason: "unsavedWork" },
+            label: "reloadUnsavedWork",
+        },
+        { why: "no reason of its own", result: { outcome: "notReloaded" }, label: "reloadNotReloaded" },
+    ] as const)("tells the requester that the host kept its page for $why", async ({ result, label }) => {
+        stubs.fetch.mockImplementation(async (_url, init) =>
+            Response.json(
+                init?.method === "POST"
+                    ? { state: "queued", attempted: false, stopRequested: false, attempt: 0 }
+                    : { state: "done", attempted: true, stopRequested: false, attempt: 1, result },
+            ),
+        );
+        stubs.confirm.mockResolvedValueOnce(true);
+        const [{ alertToast }, { language }] = await Promise.all([import("../alert"), import("../../lang")]);
+        const labels = language.serverJob.remoteHost;
+        await host.requestHostReload({ clientId: "desk", name: "Desk" }, "page");
+        expect(alertToast).toHaveBeenCalledExactlyOnceWith(
+            labels.reloadOutcome.replace("{name}", "Desk").replace("{outcome}", labels[label]),
+        );
+    });
+
     it.each(["page", undefined] as const)("confirms a page reload before posting with mode %s", async (mode) => {
         // No running job is required for confirmation, including when page mode comes from the chooser.
         stubs.fetch.mockImplementation(async (_url, init) =>

@@ -169,7 +169,8 @@ start the send and handle its callbacks.
   holds so a plugin's `sendChat` can finish.
 - `requestHostReload` polls HTTP status for up to two minutes. Timeout leaves the command alone. A plugins-only request
   waits for [deferred reload](plugin-sandbox.md#deferred-reload). Page reload must save the attempt before navigating or
-  report `notReloaded`. See [job recovery](#job-recovery) for the outcome.
+  report `notReloaded`. It also stays, with the reason `unsavedWork`, while `unloadWarning` is active after the flush.
+  See [job recovery](#job-recovery) for the outcome.
 
 ### Remote send
 
