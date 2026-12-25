@@ -1108,6 +1108,7 @@ async function requestClaudeHTTP(
         const lines = new SseLines();
         let text = "";
         let thinking = false;
+        let model: unknown;
         let usage: Record<string, unknown> = {};
         let stopReason: unknown;
         let completed = false;
@@ -1120,6 +1121,7 @@ async function requestClaudeHTTP(
                 try {
                     const parsedData = JSON.parse(line.slice(5).trim());
                     if (parsedData?.type === "message_start") {
+                        model = parsedData.message?.model;
                         usage = { ...usage, ...parsedData.message?.usage };
                     }
                     if (parsedData?.type === "message_delta") {
@@ -1168,7 +1170,7 @@ async function requestClaudeHTTP(
         const stream = new TransformStream<Uint8Array, StreamResponseChunk>({
             transform(chunk, controller) {
                 if (applyLines(lines.push(chunk))) {
-                    controller.enqueue({ "0": text, ...snapshotEnd(stopReason) });
+                    controller.enqueue({ "0": text, ...snapshotEnd(stopReason, { model, usage }, body.max_tokens) });
                 }
             },
             flush(controller) {
@@ -1179,7 +1181,7 @@ async function requestClaudeHTTP(
                     changed = true;
                 }
                 if (changed) {
-                    controller.enqueue({ "0": text, ...snapshotEnd(stopReason) });
+                    controller.enqueue({ "0": text, ...snapshotEnd(stopReason, { model, usage }, body.max_tokens) });
                 }
                 // Flush follows clean EOF, so registration happens before the consumer ends the request.
                 if (completed && !failed) {
@@ -1364,7 +1366,7 @@ async function requestClaudeHTTP(
         return {
             type: "success",
             result: arg.additionalOutput + (hasText(contents) ? result : leftOut || result),
-            ...answerEnd(res.data.stop_reason),
+            ...answerEnd(res.data.stop_reason, res.data, body.max_tokens),
         };
     }
 }

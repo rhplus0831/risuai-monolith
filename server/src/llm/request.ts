@@ -1438,7 +1438,7 @@ async function requestOoba(arg: RequestDataArgumentExtended): Promise<requestDat
     return {
         type: "success",
         result: text.replace(/##\n/g, ""),
-        ...answerEnd(response.data.choices[0].finish_reason),
+        ...answerEnd(response.data.choices[0].finish_reason, response.data, bodyTemplate.max_tokens),
     };
 }
 
@@ -1746,7 +1746,7 @@ async function requestOllama(
         return {
             type: "success",
             result: formatThinkingOutput(response.message?.thinking ?? "", response.message?.content ?? ""),
-            ...answerEnd(response.done_reason),
+            ...answerEnd(response.done_reason, response, requestBody.options.num_predict),
             model: arg.aiModel,
         };
     }
@@ -1763,7 +1763,7 @@ async function requestOllama(
                 content += chunk.message?.content ?? "";
                 controller.enqueue({
                     "0": formatThinkingOutput(thinking, content),
-                    ...snapshotEnd(chunk.done_reason),
+                    ...snapshotEnd(chunk.done_reason, chunk, requestBody.options.num_predict),
                 });
             }
             controller.close();

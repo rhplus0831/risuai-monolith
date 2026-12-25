@@ -116,14 +116,28 @@ const cutOffReasons: ReadonlySet<unknown> = new Set([
     "ERROR_LIMIT", // Cohere, the model's own limit
 ]);
 
-/** The `endReason` field for a provider's end reason, empty for a complete answer. */
-export function answerEnd(reason: unknown): { endReason?: "length" } {
-    return cutOffReasons.has(reason) ? { endReason: "length" } : {};
+/**
+ * KoboldCpp names the limit for every end but the model's end token, so after a stop string too, and its first versions
+ * for every answer. Each version names itself in `model`, and there only a count that reached the limit shows a cut.
+ * Of any other server the count proves nothing: it may use another tokenizer than the model's.
+ */
+function isCutOff(reason: unknown, answer: any, limit: unknown): boolean {
+    if (!cutOffReasons.has(reason)) return false;
+    if (!String(answer?.model).startsWith("koboldcpp")) return true;
+    return (answer.usage?.completion_tokens ?? answer.usage?.output_tokens ?? answer.eval_count) >= Number(limit);
+}
+
+/**
+ * The `endReason` field for a provider's end reason, empty for a complete answer. A format that KoboldCpp speaks also
+ * gives the `answer` with its `model` and count, and the `limit` that was sent.
+ */
+export function answerEnd(reason: unknown, answer?: any, limit?: unknown): { endReason?: "length" } {
+    return isCutOff(reason, answer, limit) ? { endReason: "length" } : {};
 }
 
 /** `answerEnd` for a stream, as metadata of the snapshots from the end reason on. */
-export function snapshotEnd(reason: unknown): StreamResponseChunk {
-    return cutOffReasons.has(reason) ? { __endReason: "length" } : {};
+export function snapshotEnd(reason: unknown, answer?: any, limit?: unknown): StreamResponseChunk {
+    return isCutOff(reason, answer, limit) ? { __endReason: "length" } : {};
 }
 
 /**

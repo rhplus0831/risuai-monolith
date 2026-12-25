@@ -212,6 +212,39 @@ afterEach(async () => {
     expect(unhandled).toEqual([]);
 });
 
+// Every chunk of KoboldCpp names it. It gives the limit as the reason after a stop string too, and counts the answer
+// in the last chunk, or not at all.
+it.each([
+    {
+        name: "OpenAI",
+        modelId: "gpt4o",
+        chunks: (model: string, count?: number) => [
+            { model, ...openai("Half a sen") },
+            { model, ...openaiEnd("length") },
+            ...(count === undefined ? [] : [{ model, choices: [], usage: { completion_tokens: count } }]),
+        ],
+    },
+    {
+        name: "Anthropic",
+        modelId: "claude-3-5-sonnet-latest",
+        chunks: (model: string, output_tokens?: number) => [
+            { type: "message_start", message: { model, usage: { input_tokens: 812, output_tokens: 0 } } },
+            anthropic("Half a sen"),
+            { ...anthropicEnd("max_tokens"), usage: { output_tokens } },
+        ],
+    },
+])("$name SSE believes the limit of KoboldCpp only when its count reached it", async ({ modelId, chunks }) => {
+    const last = async (model: string, count?: number) => {
+        const { stream } = await start(modelId, () => response(chunks(model, count).map(frame)));
+        return (await drain(stream)).at(-1);
+    };
+    for (const count of [undefined, 9]) {
+        expect(await last("koboldcpp/mythomax", count), String(count)).not.toHaveProperty("__endReason");
+    }
+    expect(await last("koboldcpp/mythomax", 500)).toHaveProperty("__endReason", "length");
+    expect(await last("mythomax", 9)).toHaveProperty("__endReason", "length");
+});
+
 describe.each(providers)("$name SSE", ({ modelId, event, end, limit }) => {
     it("marks an answer cut off at the token limit and no other end", async () => {
         const last = async (...reasons: unknown[]) => {

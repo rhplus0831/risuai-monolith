@@ -803,7 +803,7 @@ export async function requestOpenAI(
 
         // `fetchStream` logged and records this call itself.
 
-        const transtream = getTranStream(arg);
+        const transtream = getTranStream(arg, body);
 
         // An aborted or failed body errors the transform\'s readable side, which the reader sees;
         // unhandled, the rejected pipe would end the server process.
@@ -1034,7 +1034,7 @@ export async function requestHTTPOpenAI(
                 return resRec;
             }
 
-            const end = answerEnd(dat.choices?.[0]?.finish_reason);
+            const end = answerEnd(dat.choices?.[0]?.finish_reason, dat, body.max_tokens ?? body.max_completion_tokens);
             if (arg.multiGen && dat.choices) {
                 if (arg.extractJson && (db.jsonSchemaEnabled || arg.schema)) {
                     const c: ["char", string][] = [];
@@ -1191,7 +1191,7 @@ export async function requestOpenAILegacyInstruct(arg: RequestDataArgumentExtend
     return {
         type: "success",
         result: text.replace(/##\n/g, ""),
-        ...answerEnd(response.data.choices[0].finish_reason),
+        ...answerEnd(response.data.choices[0].finish_reason, response.data, body.max_tokens),
     };
 }
 
@@ -1204,7 +1204,7 @@ export async function requestOpenAILegacyInstruct(arg: RequestDataArgumentExtend
  * `usage` and the consumer sums reports, so only the last one is reported, once: at EOF (also after `[DONE]`) or
  * before a provider error event fails the stream.
  */
-function getTranStream(arg: RequestDataArgumentExtended): TransformStream<Uint8Array, StreamResponseChunk> {
+function getTranStream(arg: RequestDataArgumentExtended, body: any): TransformStream<Uint8Array, StreamResponseChunk> {
     const lines = new SseLines();
     const readed: Record<string, string> = { "0": "" };
     const toolCalls: Record<
@@ -1220,6 +1220,7 @@ function getTranStream(arg: RequestDataArgumentExtended): TransformStream<Uint8A
     let done = false;
     let emitted = false;
     let finishReason: unknown;
+    const answer: { model?: unknown; usage?: unknown } = {};
     let latestUsage: ReturnType<typeof parseOpenAIUsage> = null;
     const db = arg.ctx.db;
     // Retain only the latest selection per choice in this round. Usage, finish and [DONE] repeat the answer.
@@ -1256,7 +1257,9 @@ function getTranStream(arg: RequestDataArgumentExtended): TransformStream<Uint8A
                     );
                     break;
                 }
+                answer.model = event.model ?? answer.model;
                 if (event.usage && typeof event.usage === "object") {
+                    answer.usage = event.usage;
                     readed["__usage"] = JSON.stringify(event.usage);
                     latestUsage = parseOpenAIUsage(event.usage) ?? latestUsage;
                 }
@@ -1301,7 +1304,8 @@ function getTranStream(arg: RequestDataArgumentExtended): TransformStream<Uint8A
     };
 
     const emit = async (control: TransformStreamDefaultController<StreamResponseChunk>) => {
-        const snapshot: StreamResponseChunk = { ...readed, ...snapshotEnd(finishReason) };
+        const limit = body.max_tokens ?? body.max_completion_tokens;
+        const snapshot: StreamResponseChunk = { ...readed, ...snapshotEnd(finishReason, answer, limit) };
         let reasoning = reasoningContent;
         if (arg.modelInfo.flags.includes(LLMFlags.deepSeekThinkingOutput) && !reasoningFromStructured) {
             const content = readed["0"] ?? "";
@@ -1535,7 +1539,7 @@ function wrapToolStream(
                             return controller.close();
                         }
 
-                        const transtream = getTranStream(arg);
+                        const transtream = getTranStream(arg, body);
                         // An aborted or failed body errors the transform\'s readable side, which the reader sees;
                         // unhandled, the rejected pipe would end the server process.
                         resRec.body!.pipeTo(transtream.writable).catch(() => {});

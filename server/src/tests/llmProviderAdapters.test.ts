@@ -1118,6 +1118,45 @@ describe("an answer cut off at a token limit", () => {
         }
     });
 
+    // KoboldCpp names the limit for every end but the model's end token, so after a stop string too, and its first
+    // versions for every answer. Each version names itself in `model`, and only later ones count.
+    it.each([
+        { format: "Chat Completions", preset: {}, answer: choice("length") },
+        {
+            format: "legacy completions",
+            preset: { customAPIFormat: LLMFormat.OpenAILegacyInstruct },
+            answer: textChoice("length"),
+        },
+        { format: "Ooba", preset: { customAPIFormat: LLMFormat.Ooba }, answer: textChoice("length") },
+        { format: "Anthropic", preset: { aiModel: "claude-sonnet-4-5-20250929" }, answer: claude("max_tokens") },
+        {
+            format: "Ollama",
+            preset: { aiModel: "ollama-hosted", ...ollama },
+            answer: { message: { content: TEXT }, done: true, done_reason: "length" },
+        },
+    ])("$format believes the limit of KoboldCpp only when its count reached it", async ({ format, preset, answer }) => {
+        const reply = async (count?: number, model = "koboldcpp/mythomax") => {
+            const counts: Record<string, object> = {
+                Anthropic: { usage: { input_tokens: 812, output_tokens: count } },
+                Ollama: { prompt_eval_count: 812, eval_count: count },
+            };
+            const usage = counts[format] ?? { usage: { prompt_tokens: 812, completion_tokens: count } };
+            const { result } = await run({
+                settings: { preset: { maxResponse: 500, ...preset } },
+                arg: prompt(),
+                upstream: () => json({ model, ...answer, ...(count === undefined ? {} : usage) }),
+            });
+            expect(result).toMatchObject({ type: "success", result: TEXT });
+            return result;
+        };
+        for (const count of [undefined, 0, 9, 499]) {
+            expect(await reply(count), String(count)).not.toHaveProperty("endReason");
+        }
+        expect(await reply(500)).toHaveProperty("endReason", "length");
+        // Another server may count with another tokenizer than the model's.
+        expect(await reply(9, "mythomax")).toHaveProperty("endReason", "length");
+    });
+
     it.each([
         {
             format: "Chat Completions",
@@ -1168,14 +1207,14 @@ describe("an answer cut off at a token limit", () => {
     });
 
     it("Ollama names the limit on the last snapshot of a stream", async () => {
-        const chunks = async (done_reason: string) => {
+        const chunks = async (done_reason: string, counted = {}) => {
             const lines = [
                 { message: { content: "Half a " }, done: false },
-                { message: { content: "sen" }, done: true, done_reason },
+                { message: { content: "sen" }, done: true, done_reason, ...counted },
             ];
             const recorded = await run({
                 settings: {
-                    preset: { aiModel: "ollama-hosted", ...ollama },
+                    preset: { aiModel: "ollama-hosted", maxResponse: 500, ...ollama },
                     providers: { useStreaming: true },
                 },
                 arg: { ...prompt(), useStreaming: true },
@@ -1185,6 +1224,9 @@ describe("an answer cut off at a token limit", () => {
         };
         expect(await chunks("length")).toEqual([{ "0": "Half a " }, { "0": TEXT, __endReason: "length" }]);
         expect(await chunks("stop")).toEqual([{ "0": "Half a " }, { "0": TEXT }]);
+        const kobold = (eval_count: number) => chunks("length", { model: "koboldcpp/mythomax", eval_count });
+        expect(await kobold(9)).toEqual([{ "0": "Half a " }, { "0": TEXT }]);
+        expect(await kobold(500)).toEqual([{ "0": "Half a " }, { "0": TEXT, __endReason: "length" }]);
     });
 
     it("Anthropic names the limit on a batch answer", async () => {
