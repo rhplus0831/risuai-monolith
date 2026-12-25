@@ -7,7 +7,7 @@ import type { OocExchange } from "../../shared/ooc.ts";
 import { translationSourceHash } from "../../shared/translation/hash.ts";
 import type { Chat } from "../../shared/database.ts";
 import type { DeepReadonly } from "../../shared/readonly.ts";
-import type { DraftJournal, JournalChatOp, JournalWrite } from "./storage/draftJournal";
+import type { DraftEntry, DraftJournal, JournalChatOp, JournalWrite } from "./storage/draftJournal";
 import { settleFlush } from "./storage/tests/flushRetry";
 import { plain } from "./storage/tests/mutationStoresHarness";
 import { writeEntries } from "./storage/tests/journalWrites";
@@ -303,10 +303,15 @@ async function stageChatDraft(current: Awaited<ReturnType<typeof boot>>, ops: Ch
     return draft;
 }
 
+/** Applies a draft as if the question named, and the user confirmed, all it replaces. */
+async function applyConfirmed(entry: DraftEntry) {
+    const { applyRecoveryDraft, recoveryDraftReplacements } = await import("./storage/journalRecovery");
+    return applyRecoveryDraft(entry, (await recoveryDraftReplacements(entry)).units);
+}
+
 it("applies ordered appends, edits and removals using the current version of each message", async () => {
     seedChats();
     const current = await boot();
-    const { applyRecoveryDraft } = await import("./storage/journalRecovery");
     const added = { chatId: "new", role: "char" as const, data: "Added" };
     const patched = { ...added, data: "Patched" };
     const replaced = { ...added, data: "Replaced" };
@@ -328,7 +333,7 @@ it("applies ordered appends, edits and removals using the current version of eac
         { op: "setText", id: "n", text: "Edited after reinsertion" },
     ]);
 
-    expect(await applyRecoveryDraft(entry)).toEqual({
+    expect(await applyConfirmed(entry)).toEqual({
         skipped: ["append: new, n", "append: new", "append: n"],
         kept: true,
     });
@@ -427,7 +432,7 @@ describe("Apply after an intervening memory job", () => {
         expect(await current.journal.listDrafts()).toEqual([draft]);
         await flush();
         expect(current.chat.findChat(ref())!.supaMemoryData).toBe(jobSummary);
-        await expect(applyRecoveryDraft(draft)).resolves.toEqual({ skipped: [] });
+        await expect(applyConfirmed(draft)).resolves.toEqual({ skipped: [] });
         expect(server.chat("c", "chat")!.data.supaMemoryData).toBe(recoveredSummary);
         expect(await current.journal.listDrafts()).toEqual([]);
     });
@@ -471,8 +476,7 @@ describe("Apply after an intervening memory job", () => {
             expect(JSON.parse(download.mock.calls[0][1] as string).drafts[0].layers).toEqual(draft.layers);
 
             const before = chatGroups().length;
-            const retry = await import("./storage/journalRecovery");
-            await expect(retry.applyRecoveryDraft(retained)).resolves.toEqual({ skipped: [] });
+            await expect(applyConfirmed(retained)).resolves.toEqual({ skipped: [] });
             expect(server.chat("c", "chat")!.data).toMatchObject({
                 supaMemoryData: recoveredSummary,
                 note: "Other tab's newer note",
@@ -523,7 +527,7 @@ describe("Apply after an intervening memory job", () => {
         await flush();
         expect(current.chat.hydrateChat(server.chat("c", "chat")!)).toBe(true);
         const before = chatGroups().length;
-        await expect(applyRecoveryDraft(draft)).resolves.toEqual({ skipped: ["setTranslation: m"], kept: true });
+        await expect(applyConfirmed(draft)).resolves.toEqual({ skipped: ["setTranslation: m"], kept: true });
         const saved = server.chat("c", "chat")!.data;
         expect(saved.supaMemoryData).toBe(recoveredSummary);
         expect(saved.message[0]).toMatchObject({ data: "Edited source" });
@@ -569,7 +573,7 @@ describe("Apply after an intervening memory job", () => {
             await vi.advanceTimersByTimeAsync(1200);
             await read.promise;
             expect(current.chat.findChat(ref())![field]).toEqual(value(recoveredSummary));
-            const retry = applyRecoveryDraft(draft);
+            const retry = applyConfirmed(draft);
             // Observe settlement even if a regression returns before the held read.
             const finished = retry.then(
                 () => true,
@@ -743,7 +747,7 @@ describe("recovery of conditional OOC answers", () => {
         expect(await current.journal.listDrafts()).toEqual([draft]);
 
         await flush();
-        await expect(applyRecoveryDraft(draft)).resolves.toEqual({ skipped: [] });
+        await expect(applyConfirmed(draft)).resolves.toEqual({ skipped: [] });
         expect(server.chat("c", "chat")!.data).toMatchObject({
             supaMemoryData: "Recovered summary",
             oocLog: { q: answer },
@@ -988,8 +992,11 @@ describe("boot recovery of the author's note and the chat name", () => {
                 return;
             }
             expect(drafts).toHaveLength(1);
-            const { applyRecoveryDraft } = await import("./storage/journalRecovery");
-            expect(await applyRecoveryDraft(drafts[0])).toEqual({ skipped: [] });
+            const { recoveryDraftReplacements } = await import("./storage/journalRecovery");
+            const { language } = await import("src/lang");
+            const { names } = await recoveryDraftReplacements(drafts[0]);
+            expect(names.sort()).toEqual([language.authorNote, language.openChat.name]);
+            expect(await applyConfirmed(drafts[0])).toEqual({ skipped: [] });
             expect(stored()).toEqual(typed);
             expect(await second.journal.listDrafts()).toEqual([]);
         },
@@ -1551,8 +1558,7 @@ describe("boot recovery of chat work", () => {
                 expect(page.chat.findChat(ref())!.note).toBe("stored");
                 const drafts = await page.journal.listDrafts();
                 expect(drafts).toHaveLength(1);
-                const { applyRecoveryDraft } = await import("./storage/journalRecovery");
-                expect(await applyRecoveryDraft(drafts[0])).toEqual({ skipped: [] });
+                expect(await applyConfirmed(drafts[0])).toEqual({ skipped: [] });
                 expect(server.chat("c", "chat")!.data).toMatchObject(changes.note.saved);
             });
 
@@ -1951,7 +1957,10 @@ describe("boot recovery of chat work", () => {
                 const draft = second.recoveryDrafts.entries[0];
                 expect(recovery.recoveryDraftDetails(draft).canApply).toBe(true);
                 if (outcome === "remote") {
-                    await recovery.applyRecoveryDraft(draft);
+                    const { language } = await import("src/lang");
+                    const { names } = await recovery.recoveryDraftReplacements(draft);
+                    expect(names).toEqual([`${language.chatChangesRefused.messageText}: remote`]);
+                    await applyConfirmed(draft);
                     await flush();
                     expect(server.texts("c", "chat")).toEqual(["local", "second"]);
                     expect(await second.journal.listDrafts()).toEqual([]);

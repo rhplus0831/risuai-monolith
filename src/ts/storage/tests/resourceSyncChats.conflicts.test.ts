@@ -899,8 +899,10 @@ describe("chat text of a tab that is behind another device", () => {
 
                 const [draft, ...more] = await drafts();
                 expect(more).toEqual([]);
-                const { applyRecoveryDraft } = await import("../journalRecovery");
-                expect(await applyRecoveryDraft(draft)).toEqual({ skipped: [] });
+                const { applyRecoveryDraft, recoveryDraftReplacements } = await import("../journalRecovery");
+                const { units, names } = await recoveryDraftReplacements(draft);
+                expect(names).toEqual(["Memos: Theirs"]);
+                expect(await applyRecoveryDraft(draft, units)).toEqual({ skipped: [] });
                 const applied = { ...memo("Mine"), updatedAt: 2 };
                 expect(stored(fake).memos).toEqual({ plot: applied, cast: memo("Cast, theirs") });
                 expect(await drafts()).toEqual([]);
@@ -1397,8 +1399,11 @@ describe("lorebook changes of a tab that is behind another device", () => {
 
                 const [draft, ...more] = await drafts();
                 expect(more).toEqual([]);
-                const { applyRecoveryDraft } = await import("../journalRecovery");
-                expect(await applyRecoveryDraft(draft)).toEqual({ skipped: [] });
+                const { applyRecoveryDraft, recoveryDraftReplacements } = await import("../journalRecovery");
+                const { units, names } = await recoveryDraftReplacements(draft);
+                // Without an id nothing tells that it was there before, and there is no other version to lose.
+                expect(names).toEqual(theirs.id ? ["Chat lorebook: Dragon"] : []);
+                expect(await applyRecoveryDraft(draft, units)).toEqual({ skipped: [] });
                 const mine = { ...dragon, id: theirs.id ?? expect.any(String), content: "Mine" };
                 const applied = [mine, { ...tower, content: "Tower, theirs" }];
                 // A deleted entry comes back behind the ones the list still has.

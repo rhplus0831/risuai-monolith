@@ -8152,12 +8152,26 @@ export function recoverChatConflicts(
 const refusedChanges: string[] = [];
 /** How much refused text a notice carries when nothing else keeps it. */
 const MAX_REFUSED_TEXT = 2000;
-/** How many characters of a reply name it in a notice. */
+/** How many characters of a message name it in a notice. */
 const MAX_REPLY_LABEL = 40;
+/** The first words of a message or memo, which name it in a notice. */
+export const firstWords = (text: string) =>
+    truncateGraphemes(visibleResponseText(text).replace(/\s+/g, " ").trim(), MAX_REPLY_LABEL);
 
 /** The notices that name the changes refused since the last call. */
 export function takeRefusedChanges(): string[] {
     return refusedChanges.splice(0);
+}
+
+/** An entry's label in the lorebook. Undefined for a value that is no entry. */
+export function loreLabel(chaId: string, field: LoreListField, value: unknown): string | undefined {
+    const own = field === "loreOverrides" && isPlainRecord(value) ? value.entry : value;
+    if (!isPlainRecord(own)) return undefined;
+    // A link has no name of its own: the lorebook shows the entry it names.
+    const linked = own.mode === "child" && findCharacter(chaId)?.globalLore?.find((entry) => entry?.id === own.id);
+    const { mode, comment, key } = (linked || own) as Partial<loreBook>;
+    const { unnamedEntry, unnamedFolder } = language.chatLoreOverrides;
+    return comment || (mode === "folder" ? unnamedFolder : key || unnamedEntry);
 }
 
 /** The entries a lore change adds, edits or removes: each one's name in the patch and its label in the lorebook. */
@@ -8167,13 +8181,8 @@ function changedLoreLabels(chaId: string, op: Extract<ChatOp, { op: "patchLore" 
     const names = loreEntryNames(op.field, held);
     const removed = (op.remove ?? []).map((name): [string, unknown] => [name, held[names.indexOf(name)]]);
     return [...removed, ...Object.entries(op.set ?? {})].flatMap(([name, value]): [string, string][] => {
-        const own = op.field === "loreOverrides" && isPlainRecord(value) ? value.entry : value;
-        if (!isPlainRecord(own)) return [];
-        // A link has no name of its own: the lorebook shows the entry it names.
-        const linked = own.mode === "child" && findCharacter(chaId)?.globalLore?.find((entry) => entry?.id === own.id);
-        const { mode, comment, key } = (linked || own) as Partial<loreBook>;
-        const { unnamedEntry, unnamedFolder } = language.chatLoreOverrides;
-        return [[name, comment || (mode === "folder" ? unnamedFolder : key || unnamedEntry)]];
+        const label = loreLabel(chaId, op.field, value);
+        return label === undefined ? [] : [[name, label]];
     });
 }
 
@@ -8181,7 +8190,7 @@ function changedLoreLabels(chaId: string, op: Extract<ChatOp, { op: "patchLore" 
  * What the notice calls refused work, by chat field (`data`: a message's text), op or swap (`returnedReply`, see
  * `replySwaps`). Work without a title is another change.
  */
-const refusedTitles: Record<string, () => string> = {
+export const refusedTitles: Record<string, () => string> = {
     localLore: () => language.chatChangesRefused.localLore,
     loreOverrides: () => language.chatLoreOverrides.title,
     data: () => language.chatChangesRefused.messageText,
@@ -8314,16 +8323,14 @@ function noteRefusedOps(ref: ChatRef, ops: readonly ChatOp[]): boolean {
     const shown = returning
         .flatMap((op) => (op.op === "append" ? op.messages : []))
         .findLast((message) => message.discarded);
-    const reply = visibleResponseText(shown?.data ?? "")
-        .replace(/\s+/g, " ")
-        .trim();
+    const reply = firstWords(shown?.data ?? "");
     // The version picker sets the greeting along with the version.
     if (fields.has("characterVersionId")) fields.delete("fmIndex");
     const lines = Object.keys(refusedTitles)
         .filter((field) => fields.delete(field))
         .map((field) => {
             const title = refusedTitles[field]();
-            if (field === "returnedReply" && reply) return `${title}: ${truncateGraphemes(reply, MAX_REPLY_LABEL)}`;
+            if (field === "returnedReply" && reply) return `${title}: ${reply}`;
             const patches = lore.filter((op) => op.field === field);
             // An entry typed into over several patches counts once, under its last label.
             const labels = [...new Set(new Map(patches.flatMap((op) => changedLoreLabels(ref.chaId, op))).values())];

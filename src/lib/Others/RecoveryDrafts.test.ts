@@ -9,6 +9,7 @@ import type { ChatOp } from "../../../shared/chats.ts";
 import { RESOURCE_EPOCH_HEADER } from "../../../shared/resources.ts";
 import { textHash } from "../../../shared/textHash.ts";
 import { translationSourceHash } from "../../../shared/translation/hash.ts";
+import { expectationOf } from "src/ts/storage/chatExpectation";
 import type { DraftEntry, DraftInput, DraftJournal, RecordLayerValues } from "src/ts/storage/draftJournal";
 import { expectedRemoval, expectedTextPatch } from "src/ts/storage/tests/expectedTextEdit";
 import { createFakeLockManager } from "src/ts/storage/tests/fakeLockManager";
@@ -104,7 +105,7 @@ const applyConfirmed = async (entry: DraftEntry) =>
 /** An Apply whose save stays unanswered: it rejects at its save deadline, with the resend in flight. */
 async function expectApplyTimeout(entry: DraftEntry) {
     const { ResourceFlushTimeoutError } = await import("src/ts/storage/resourceFlushWait");
-    await expect(settleFlush(recovery.applyRecoveryDraft(entry))).rejects.toBeInstanceOf(ResourceFlushTimeoutError);
+    await expect(settleFlush(applyConfirmed(entry))).rejects.toBeInstanceOf(ResourceFlushTimeoutError);
     expect(h.fake.releaseBatch).not.toBeNull();
 }
 
@@ -1170,8 +1171,11 @@ describe("recovery drafts", () => {
         io.confirm.mockReturnValueOnce(answer.promise);
         button(language.apply, row()).click();
         await settle();
+        // Nothing tells what this edit of B replaced, so B is named.
         expect(io.confirm).toHaveBeenLastCalledWith(
-            language.recoveryDrafts.applyConfirm(row().querySelector("h3")!.textContent!),
+            language.recoveryDrafts.applyReplaceConfirm(row().querySelector("h3")!.textContent!, [
+                `${language.chatChangesRefused.messageText}: B`,
+            ]),
         );
         expect(h.fake.batchCount()).toBe(0);
         const notified = deferred<void>();
@@ -1234,7 +1238,7 @@ describe("recovery drafts", () => {
             input.layers.pending!.createSnapshot = plain(h.fake.chat("c", "k")!.data);
             const entry = await put(input);
 
-            expect(await recovery.applyRecoveryDraft(entry)).toEqual({ skipped: [`${op.op}: missing`], kept: true });
+            expect(await applyConfirmed(entry)).toEqual({ skipped: [`${op.op}: missing`], kept: true });
             expect(h.fake.texts("c", "k")).toEqual(["A", "Saved B", "C"]);
             await remainder(entry, [op]);
         },
@@ -1250,7 +1254,7 @@ describe("recovery drafts", () => {
     ] satisfies ChatOp[])("keeps a $op refused by the writer while saving independent edits", async (op) => {
         const entry = await put(chatInput([op, { op: "setText", id: "b", text: "Saved B" }]));
 
-        expect(await recovery.applyRecoveryDraft(entry)).toEqual({ skipped: [`${op.op}: a`], kept: true });
+        expect(await applyConfirmed(entry)).toEqual({ skipped: [`${op.op}: a`], kept: true });
         expect(h.fake.chat("c", "k")!.data.message[0]).toEqual(m("a", "A", "char"));
         expect(h.fake.texts("c", "k")).toEqual(["A", "Saved B", "C"]);
         await remainder(entry, [op]);
@@ -1339,7 +1343,9 @@ describe("recovery drafts", () => {
                 refused: { ops, befores: [value], create: false, delete: false, reason: "refused" },
             };
             const input = { epoch: epoch(), scope: "chat", target: "c\0k", layers: { [layer]: layers[layer] } };
-            return recovery.applyRecoveryDraft(await put(input as DraftInput));
+            const entry = await put(input as DraftInput);
+            // Without its earlier value a draft names what differs. With it, these changes replace nothing newer.
+            return before ? recovery.applyRecoveryDraft(entry) : applyConfirmed(entry);
         }
 
         it("keeps an entry another device added while this one's edit was refused for it", async () => {
@@ -1429,16 +1435,21 @@ describe("recovery drafts", () => {
             /** Applies a draft that changed `before` to `draft` on the list another device left as `there`. */
             async function merge(before: unknown[], draft: unknown[], there: unknown[]) {
                 await setOnServer({ localLore: there });
-                if (form === "unsent") await apply({ set: { localLore: draft } }, { localLore: before });
-                else {
-                    const input = chatInput([]);
-                    const { baseRevision, groupId } = input.layers.pending!;
-                    const ops = [h.chat.lorePatch("localLore", before, draft)!];
+                const input = chatInput([]);
+                const { baseRevision, groupId } = input.layers.pending!;
+                const held = { value: { localLore: before } };
+                if (form === "unsent") {
+                    input.layers.pending!.ops = [{ op: { op: "meta", set: { localLore: draft } }, before: held }];
+                } else {
+                    const patch = h.chat.lorePatch("localLore", before, draft)!;
+                    const ops = [{ ...patch, ...expectationOf(patch, held) }];
                     input.layers = { resend: { ops, baseRevision, groupId, seq: 1, inDoubt: true } };
-                    await recovery.applyRecoveryDraft(await put(input));
                 }
+                const entry = await put(input);
+                const { units, names } = await recovery.recoveryDraftReplacements(entry);
+                expect(await recovery.applyRecoveryDraft(entry, units)).toEqual({ skipped: [] });
                 expect(await journal.listDrafts()).toEqual([]);
-                return stored("localLore");
+                return { lore: stored("localLore"), named: names };
             }
 
             it.each([
@@ -1451,22 +1462,28 @@ describe("recovery drafts", () => {
                 },
                 { what: "a folder", before: places(), draft: places("Renamed"), there: places("Renamed there") },
             ])("keeps only the draft's version when both sides changed $what", async ({ before, draft, there }) => {
-                expect(await merge([before, tower], [draft, tower], [there, tower])).toEqual([draft, tower]);
+                expect(await merge([before, tower], [draft, tower], [there, tower])).toEqual({
+                    lore: [draft, tower],
+                    named: [`${language.chatChangesRefused.localLore}: ${there.comment}`],
+                });
             });
 
             it("keeps an entry the draft deleted when it was changed since", async () => {
                 const there = [castle("edited there"), tower];
-                expect(await merge([castle("old"), tower], [tower], there)).toEqual(there);
+                expect(await merge([castle("old"), tower], [tower], there)).toEqual({ lore: there, named: [] });
             });
 
             it("puts an entry at the top level when its folder is gone", async () => {
                 const entries = [places(), castle("old", inside)];
                 const edited = [places(), castle("edited", inside), tower];
-                const merged = await merge([...entries, tower], edited, [tower]);
+                const { lore: merged } = await merge([...entries, tower], edited, [tower]);
                 expect(merged).toHaveLength(2);
                 expect(merged).toEqual(expect.arrayContaining([castle("edited"), tower]));
                 const added = { ...lore("added there"), ...inside };
-                expect(await merge(entries, [], [...entries, added])).toEqual([lore("added there")]);
+                expect(await merge(entries, [], [...entries, added])).toEqual({
+                    lore: [lore("added there")],
+                    named: [],
+                });
             });
         });
 
@@ -1523,7 +1540,7 @@ describe("recovery drafts", () => {
             const ack = vi.spyOn(h.chat, "ackChatWork");
             const putDraft = vi.spyOn(journal, "putDraft");
             if (filing === "failed") putDraft.mockResolvedValue(null);
-            const applying = recovery.applyRecoveryDraft(entry);
+            const applying = applyConfirmed(entry);
             if (filing === "written") {
                 expect(await applying).toEqual({ skipped: ["setText: b"], kept: true });
                 await remainder(entry, [guarded], "k", baseRevision);
@@ -1591,7 +1608,7 @@ describe("recovery drafts", () => {
             });
             return remove(id);
         });
-        expect(await recovery.applyRecoveryDraft(entry)).toEqual({ skipped: ["replace"], kept: true });
+        expect(await applyConfirmed(entry)).toEqual({ skipped: ["replace"], kept: true });
         expect(deletion).toHaveBeenCalledOnce();
         expect(chatGroups()).toMatchObject([{ ops: [edit] }]);
         expect(h.fake.texts("c", "k")).toEqual(["A", edit.text, "C"]);
@@ -1644,7 +1661,7 @@ describe("recovery drafts", () => {
             ]),
         );
 
-        expect(await recovery.applyRecoveryDraft(entry)).toEqual({
+        expect(await applyConfirmed(entry)).toEqual({
             skipped: ["meta: id, note"],
             kept: true,
             memoryKept: "filed",
@@ -1745,7 +1762,7 @@ describe("recovery drafts", () => {
             else filing.mockRejectedValueOnce(new Error("IndexedDB unavailable"));
             h.fake.holdNextBatchResponse = true;
             const reason = language.recoveryDrafts.appliedNotFiled("setText: missing");
-            const applying = recovery.applyRecoveryDraft(entry);
+            const applying = applyConfirmed(entry);
             const result = expect(applying).rejects.toThrow(reason);
             try {
                 await settle();
@@ -1780,7 +1797,7 @@ describe("recovery drafts", () => {
         const entry = await put(chatInput([{ op: "setText", id: "b", text: "Saved B" }, missing]));
         vi.spyOn(journal, "removeDraft").mockResolvedValueOnce(false);
 
-        await expect(recovery.applyRecoveryDraft(entry)).rejects.toThrow(language.recoveryDrafts.appliedNotRemoved);
+        await expect(applyConfirmed(entry)).rejects.toThrow(language.recoveryDrafts.appliedNotRemoved);
         expect(h.fake.texts("c", "k")).toEqual(["A", "Saved B", "C"]);
         const rows = await journal.listDrafts();
         expect(rows).toHaveLength(2);
@@ -1828,7 +1845,7 @@ describe("recovery drafts", () => {
             const entry = await put(chatInput([op]));
             const fetch = vi.spyOn(h.fake, "fetch");
             const before = h.fake.batchBodies().length;
-            expect(await recovery.applyRecoveryDraft(entry)).toEqual({ skipped: [] });
+            expect(await applyConfirmed(entry)).toEqual({ skipped: [] });
             expect(
                 h.fake
                     .batchBodies()
@@ -1926,7 +1943,7 @@ describe("recovery drafts", () => {
             ];
             const entry = await put(input);
 
-            expect(await recovery.applyRecoveryDraft(entry)).toEqual({
+            expect(await applyConfirmed(entry)).toEqual({
                 skipped: ["patchMessage: c", "patchMessage: c"],
                 kept: true,
                 otherReroll: true,
@@ -1956,7 +1973,7 @@ describe("recovery drafts", () => {
                     : { op: "setText", id: "c", text: "Mine", ...fields };
             const entry = await put(chatInput([op]));
             const keeps = kind.startsWith("keeps");
-            expect(await recovery.applyRecoveryDraft(entry)).toEqual(
+            expect(await applyConfirmed(entry)).toEqual(
                 keeps ? { skipped: [`${op.op}: c`], kept: true, otherReroll: true, applied: false } : { skipped: [] },
             );
             expect(reply()).toMatchObject({ data: keeps ? "C" : "Mine", selected: 1, candidates: twins });
@@ -1987,14 +2004,28 @@ describe("recovery drafts", () => {
     });
 
     it("applies chat order while dropping deleted ids and appending current chats absent from the vector", async () => {
-        const entry = await put({
-            epoch: epoch(),
-            scope: "order",
-            target: "c",
-            layers: { latest: { baseRevision: "old-order-revision", ids: ["deleted-chat", "j"] } },
-        });
         const revision = h.fake.order("c")!.revision;
-        await recovery.applyRecoveryDraft(entry);
+        const ids = ["deleted-chat", "j"];
+        const older = "old-order-revision";
+        const draft = (layers: Extract<DraftInput, { scope: "order" }>["layers"]) =>
+            put({ epoch: epoch(), scope: "order", target: "c", layers });
+        // Made on the order held now, the same as that one, or after an own earlier one that landed without an answer.
+        for (const layers of [
+            { latest: { baseRevision: revision, ids } },
+            { latest: { baseRevision: older, ids: ["k", "deleted-chat", "j"] } },
+            { latest: { baseRevision: older, ids }, sent: { baseRevision: older, ids: ["k", "j"] } },
+        ]) {
+            const unchanged = await draft(layers);
+            expect((await recovery.recoveryDraftReplacements(unchanged)).names).toEqual([]);
+            await journal.removeDraft(unchanged.id);
+        }
+        // Another device reordered the chats since the edit: the question names the order it loses.
+        const entry = await draft({ latest: { baseRevision: older, ids } });
+        const { units, names } = await recovery.recoveryDraftReplacements(entry);
+        expect(names).toEqual([language.recoveryDrafts.replacedOrder]);
+        expect(await recovery.applyRecoveryDraft(entry)).toEqual({ skipped: [], superseded: true });
+        expect(h.fake.batchCount()).toBe(0);
+        await recovery.applyRecoveryDraft(entry, units);
         const orders = h.fake.batchBodies().flatMap((body) => body.chatOrders ?? []);
         expect(orders).toEqual([{ characterId: "c", baseRevision: revision, ids: ["j", "k"] }]);
         expect(h.fake.order("c")!.ids).toEqual(["j", "k"]);

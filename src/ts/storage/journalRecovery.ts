@@ -29,6 +29,7 @@ import {
     SECTION_KIND,
 } from "../../../shared/sections.ts";
 import { textHash } from "../../../shared/textHash.ts";
+import { translationSourceHash } from "../../../shared/translation/hash.ts";
 import { isPlainObject } from "../../../shared/valueKinds.ts";
 import {
     hypaV3DataHoldsSummaries,
@@ -60,6 +61,7 @@ import {
     createChat,
     ensureChatLoaded,
     findChat,
+    firstWords,
     heldChatRevision,
     heldOrderRevision,
     installRecoveredChat,
@@ -69,6 +71,7 @@ import {
     isChatGenerating,
     isChatKnownAbsent,
     loadChat,
+    loreLabel,
     lorePatch,
     memberIds,
     mergeChatMeta,
@@ -76,6 +79,7 @@ import {
     patchChatList,
     patchMessage,
     pinChat,
+    refusedTitles,
     removeMessagesUnasked,
     reorderChats,
     replaceMessage,
@@ -1177,11 +1181,32 @@ function entryName(entry: unknown): string {
 }
 
 /**
- * What applying a record draft replaces although the record changed there after the draft's edit: `units`,
- * which `applyRecoveryDraft` compares with right before it writes, and their `names` for the question before
- * it. A draft that cannot tell its edit from the rest names everything that differs.
+ * What applying a draft replaces although it changed there after the draft's edit: `units`, which
+ * `applyRecoveryDraft` compares with right before it writes, and their `names` for the question before
+ * it. A draft that cannot tell its edit from the rest names everything that differs. Reads a chat that is not held
+ * as the server has it, and rejects when it cannot.
  */
 export async function recoveryDraftReplacements(entry: DraftEntry): Promise<{ units: string[]; names: string[] }> {
+    if (entry.scope === "order" && replacesNewerOrder(entry))
+        return { units: [ORDER_UNIT], names: [language.recoveryDrafts.replacedOrder] };
+    if (entry.scope === "chat") {
+        const { ref, ops: drafted } = draftChat(entry);
+        const retry = (await pageDraftJournal().readChatDraftRetry(entry.id))?.retry;
+        const ops = retry?.ops ?? drafted;
+        // A chat that Apply makes anew, or already did, has nothing to replace.
+        if (ops.length > 0 && (retry || (chatEntry(ref) && !chatEntry({ chaId: ref.chaId, chatId: entry.id })))) {
+            const owner = chatOwnerToken(ref.chaId);
+            const release = pinChat(ref);
+            try {
+                await loadChatForApply(ref, () => waitForResourceFlush(flushResources()));
+                assertCurrentChatForApply(ref, owner, entry.epoch);
+                const replaced = chatReplacements(ref, ops);
+                return { units: [...replaced.keys()], names: [...new Set(replaced.values())] };
+            } finally {
+                release();
+            }
+        }
+    }
     if (entry.scope !== "record") return { units: [], names: [] };
     const draft = draftRecord(entry);
     const { data, overruled, current } = mergeDraft(draft);
@@ -1254,6 +1279,21 @@ function draftOrder(entry: Extract<DraftEntry, { scope: "order" }>) {
         throw new Error(language.recoveryDrafts.invalid);
     }
     return ids;
+}
+
+/** The character's chats as an order draft puts them: without those that are gone, and with the ones it lacks behind. */
+function orderAfter(entry: Extract<DraftEntry, { scope: "order" }>): string[] {
+    const current = memberIds(entry.target);
+    const listed = new Set(draftOrder(entry).filter((id) => current.includes(id)));
+    return [...listed, ...current.filter((id) => !listed.has(id))];
+}
+
+/** Whether an order draft changes an order that was saved since its edit and is not its own earlier one. */
+function replacesNewerOrder(entry: Extract<DraftEntry, { scope: "order" }>): boolean {
+    const { latest, sent } = entry.layers;
+    const base = (latest ?? sent)?.value.baseRevision;
+    if (base && base === heldOrderRevision(entry.target)) return false;
+    return ![sent?.value.ids, orderAfter(entry)].some((ids) => equal(ids, memberIds(entry.target)));
 }
 
 /** The character of a chat's or order's draft. One made offline can still be a draft itself, which has to go first. */
@@ -1390,6 +1430,7 @@ function editsOtherReroll(op: ChatOp, row: DeepReadonly<Message>, follows: boole
  * Whole lists are merged into the current ones by entry (`mergeChatLists`).
  * Metadata uses the recovery source, without plugin notices. The last meta naming hypaV3Data wins, including
  * an unset; only a final refused unsealed value is returned for the caller to preserve as a draft.
+ * `draftOutcome` follows these rules for the question before Apply.
  */
 function applyChatOps(
     ref: ChatRef,
@@ -1596,9 +1637,9 @@ function lorePairs<T>(items: (readonly [T, unknown])[]): (entry: unknown) => T |
     return (entry) => waiting.get(title(entry))?.shift();
 }
 
-/** The lorebook lists an entry only inside its folder, so one whose folder is gone goes to the top level. */
-function withoutLostFolders(lore: unknown[]): unknown[] {
-    const folders = new Set(lore.map((entry) => isPlainObject(entry) && entry.mode === "folder" && entry.key));
+/** The lorebook lists an entry only inside its folder, so one whose folder is not in `list` goes to the top level. */
+function withoutLostFolders(lore: unknown[], list = lore): unknown[] {
+    const folders = new Set(list.map((entry) => isPlainObject(entry) && entry.mode === "folder" && entry.key));
     return lore.map((entry) => {
         if (!isPlainObject(entry) || !entry.folder || folders.has(entry.folder)) return entry;
         const { folder: _lost, ...listed } = entry;
@@ -1726,6 +1767,217 @@ function staleHypaV3Data(op: Extract<ChatOp, { op: "meta" }>, held: unknown): Ex
         ...(hypaV3Data === undefined ? { unset: ["hypaV3Data"] } : { set: { hypaV3Data } }),
         expect: { hypaV3Data: replaced },
     };
+}
+
+/** What the question before Apply calls chat fields that the notice of refused changes has no title for. */
+const replacedTitles: Record<string, () => string> = {
+    translation: () => language.chatTranslation.title,
+    scriptstate: () => language.var,
+    GLGlobalVariables: () => language.var,
+    bookmarkNames: () => language.bookmark,
+    fmIndex: () => language.firstMessage,
+    bindedPersona: () => language.chatBinding.fields.personaId,
+    promptPresetId: () => language.chatBinding.fields.promptPresetId,
+    modelPresetId: () => language.chatBinding.fields.modelPresetId,
+    memoryMode: () => language.chatBinding.fields.memoryMode,
+};
+
+function replacedName(field: string, label?: string): string {
+    const titles = Object.hasOwn(replacedTitles, field) ? replacedTitles : refusedTitles;
+    const title = Object.hasOwn(titles, field) ? titles[field]() : language.chatChangesRefused.other;
+    return label ? `${title}: ${label}` : title;
+}
+
+/** The entries of a lore list or a map, which are replaced one by one. Null for any other chat field. */
+function chatFieldEntries(field: string, value: unknown): Map<string, unknown> | null {
+    if (field === "localLore" || field === "loreOverrides") {
+        const list = Array.isArray(value) ? value : [];
+        return new Map(loreEntryNames(field, list).map((name, index) => [name, list[index]]));
+    }
+    return CHAT_META_MERGE_KEYS.includes(field) ? new Map(Object.entries(isPlainObject(value) ? value : {})) : null;
+}
+
+/** What tells such an entry from the others of its field. */
+function chatEntryLabel(chaId: string, field: string, key: string, value: unknown): string | undefined {
+    if (field === "localLore" || field === "loreOverrides") return loreLabel(chaId, field, value);
+    if (field === "scriptstate" || field === "GLGlobalVariables") return key.replace(/^\$/, "");
+    if (field === "bookmarkNames") return String(value);
+    return field === "memos" && isPlainObject(value) ? firstWords(String(value.text)) : undefined;
+}
+
+/** The fields an op writes in `row`, undefined for one it removes. Null for a translation that Apply leaves out. */
+function writtenFields(
+    op: Extract<ChatOp, { op: "setText" | "setMessage" | "patchMessage" | "setTranslation" }>,
+    row: DeepReadonly<Message>,
+): Record<string, unknown> | null {
+    const without = (names: string[]) => Object.fromEntries(names.map((name) => [name, undefined]));
+    if (op.op === "setText") return { data: op.text };
+    if (op.op === "patchMessage") return { ...without(op.unset ?? []), ...op.set };
+    if (op.op === "setTranslation") {
+        const fits = !op.translation || op.translation.sourceHash === translationSourceHash(row.data);
+        return fits ? { translation: op.translation } : null;
+    }
+    // The stored translation stays, and the server counts the rerolls by itself.
+    const { translation, candidatesRevision, ...written } = { ...without(Object.keys(row)), ...op.message };
+    return written;
+}
+
+/**
+ * A copy of `chat` with `ops` as `applyChatOps` applies them, without what that skips. `own` has the hashes of a
+ * draft's own values by unit, those its ops replaced and those they write. An op that does not tell what it replaced
+ * counts as made on nothing. `orders` has a lore list's entries in the orders the draft knows.
+ */
+function draftOutcome(chat: DeepReadonly<Chat>, ops: ChatOp[]) {
+    const { message, ...held } = chat;
+    const fields: Record<string, unknown> = { ...held };
+    const rows = new Map(message.map((row) => [row.chatId!, row]));
+    const otherRerolls = new Set<string>();
+    const orders: Record<string, string[][]> = { localLore: [], loreOverrides: [] };
+    const own = new Map<string, Set<string>>();
+    const note = (unit: string, replaced: string | undefined, written: unknown) =>
+        own.set(unit, (own.get(unit) ?? new Set()).add(replaced ?? heldHash(undefined)).add(heldHash(written)));
+    for (const op of ops) {
+        const before = draftBefores.get(op);
+        // A text or translation is its own `before`, any other op has one by field.
+        const prior = (before && "value" in before ? before.value : undefined) as Record<string, unknown> | undefined;
+        const edit = before ? ({ ...op, ...expectationOf(op, before) } as ChatOp) : op;
+        switch (edit.op) {
+            case "append":
+                // A new message replaces nothing, whether Apply finds its place or not.
+                for (const row of edit.messages) {
+                    for (const [field, value] of Object.entries(row))
+                        note(`message\0${row.chatId}\0${field}`, undefined, value);
+                    if (!rows.has(row.chatId!)) rows.set(row.chatId!, row);
+                }
+                break;
+            case "remove":
+                for (const id of edit.ids) {
+                    const text = edit.expectBaseHash;
+                    if (!rows.has(id) || (text !== undefined && textHash(rows.get(id)!.data) !== text)) continue;
+                    note(`message\0${id}\0data`, text, undefined);
+                    rows.delete(id);
+                }
+                break;
+            case "setText":
+            case "setMessage":
+            case "patchMessage":
+            case "setTranslation": {
+                const id = edit.op === "setMessage" ? edit.message.chatId! : edit.id;
+                const row = rows.get(id);
+                const written = row && writtenFields(edit, row);
+                if (!written) break;
+                for (const [field, value] of Object.entries(written)) {
+                    const whole = edit.op === "setText" || edit.op === "setTranslation";
+                    let replaced = before && heldHash(whole ? prior : prior?.[field]);
+                    // What the person saw while editing counts, which can be older than what the edit replaced.
+                    if (field === "data" && "expectBaseHash" in edit) replaced = edit.expectBaseHash ?? replaced;
+                    if (edit.op === "setTranslation" && edit.expectTranslation !== undefined)
+                        replaced = heldHash(edit.expectTranslation);
+                    note(`message\0${id}\0${field}`, replaced, value);
+                }
+                if (editsOtherReroll(edit, row, otherRerolls.has(id))) otherRerolls.add(id);
+                else rows.set(id, { ...row, ...written } as Message);
+                break;
+            }
+            case "patchLore":
+                if (!validRecoveryOp(edit, chat.id!)) throw new Error(language.recoveryDrafts.invalid);
+                for (const name of [...Object.keys(edit.set ?? {}), ...(edit.remove ?? [])])
+                    note(`${edit.field}\0${name}`, edit.expect?.[name], edit.set?.[name]);
+                orders[edit.field].push(edit.order);
+                fields[edit.field] = patchedLore(edit, (fields[edit.field] ?? []) as unknown[]);
+                break;
+            case "meta": {
+                // The server takes an answer only for an open question, so it replaces none.
+                if (edit.ifOocUnanswered !== undefined) break;
+                const lists = mergeChatLists(fields as unknown as Chat, edit, before);
+                const staleMemory = staleHypaV3Data(edit, fields.hypaV3Data);
+                for (const field of [...Object.keys(lists.set), ...lists.unset]) {
+                    // A list of ids has one or not, so nothing in it can be newer either.
+                    if (CHAT_META_LIST_KEYS.includes(field) || (field === "hypaV3Data" && staleMemory)) continue;
+                    const [was, written] = [prior?.[field], edit.set?.[field]].map((value) => heldField(field, value));
+                    note(field, prior ? heldHash(was) : edit.expect?.[field], written);
+                    const [earlier, later] = [was, written].map((value) => chatFieldEntries(field, value));
+                    for (const key of new Set([...(earlier?.keys() ?? []), ...(later?.keys() ?? [])]))
+                        note(`${field}\0${key}`, prior && heldHash(earlier!.get(key)), later!.get(key));
+                    if (prior && earlier) orders[field]?.push([...earlier.keys()]);
+                    fields[field] = lists.set[field];
+                }
+                for (const field of Object.keys({ ...edit.merge, ...edit.mergeUnset })) {
+                    const added = edit.merge?.[field] ?? {};
+                    const earlier = chatFieldEntries(field, prior?.[field])!;
+                    const map = chatFieldEntries(field, fields[field])!;
+                    for (const key of new Set([...(edit.mergeUnset?.[field] ?? []), ...Object.keys(added)])) {
+                        const told = field === "memos" ? edit.expectMemos?.[key] : undefined;
+                        note(`${field}\0${key}`, prior ? heldHash(earlier.get(key)) : told, added[key]);
+                        map.set(key, added[key]);
+                    }
+                    fields[field] = Object.fromEntries(map);
+                }
+            }
+        }
+    }
+    return { fields, rows, own, orders };
+}
+
+/**
+ * What applying `ops` replaces in the chat held now although it was changed there since the edits, by unit, with its
+ * name for the question before it: a value that changes and is not the draft's own (`draftOutcome`).
+ */
+function chatReplacements(ref: ChatRef, ops: ChatOp[]): Map<string, string> {
+    const chat = findChat(ref)!;
+    const { fields, rows, own, orders } = draftOutcome(chat, ops);
+    const { replacedOrder, replacedRemoved } = language.recoveryDrafts;
+    const found = new Map<string, string>();
+    const isNewer = (unit: string, now: unknown, next: unknown) => {
+        const value = heldHash(now);
+        return value !== heldHash(next) && !(own.get(unit)?.has(value) ?? value === heldHash(undefined));
+    };
+    for (const [field, result] of Object.entries(fields)) {
+        const current = (chat as unknown as Record<string, unknown>)[field];
+        if (result === current) continue;
+        const [now, next] = [current, result].map((value) => heldField(field, value));
+        const [entries, left] = [now, next].map((value) => chatFieldEntries(field, value));
+        if (!entries || !left) {
+            // A list without summaries, or the server's own copy of its records, is nothing to lose.
+            const empty = field === "hypaV3Data" && (isSealedHypaV3Data(now) || !hypaV3DataHoldsSummaries(now));
+            if (!empty && isNewer(field, now, next)) found.set(field, replacedName(field));
+            continue;
+        }
+        if (own.get(field)?.has(heldHash(now))) continue;
+        const added = [...left].flatMap(([key, entry]) => (entries.has(key) ? [] : [[entry, entry] as const]));
+        // Without an id a lore entry goes by its content, so its other version has another key.
+        const otherVersion = lorePairs(added);
+        for (const key of new Set([...entries.keys(), ...left.keys()])) {
+            const [entry, after] = [entries.get(key), left.get(key)];
+            if (!isNewer(`${field}\0${key}`, entry, after)) continue;
+            // One whose folder goes only moves to the top level.
+            const [moved] = field === "localLore" ? withoutLostFolders([entry], next as unknown[]) : [];
+            if (moved && [...left.values()].some((other) => equal(other, moved))) continue;
+            const label = chatEntryLabel(ref.chaId, field, key, entry ?? after);
+            const name = replacedName(field, label);
+            const stays = !label || after !== undefined || otherVersion(entry) !== undefined;
+            found.set(`${field}\0${key}`, stays ? name : replacedRemoved(name));
+        }
+        const common = [...entries.keys()].filter((key) => left.has(key));
+        const inOrder = (keys: string[]) =>
+            equal(
+                keys.filter((key) => common.includes(key)),
+                common.filter((key) => keys.includes(key)),
+            );
+        if (orders[field] && !inOrder([...left.keys()]) && !orders[field].some(inOrder))
+            found.set(`${field}${ORDER_UNIT}`, replacedName(field, replacedOrder));
+    }
+    for (const row of chat.message) {
+        const [now, next] = [row, rows.get(row.chatId!)] as (Record<string, unknown> | undefined)[];
+        if (next === now) continue;
+        for (const field of next ? Object.keys({ ...now, ...next }) : ["data"]) {
+            const unit = `message\0${row.chatId}\0${field}`;
+            if (!isNewer(unit, now![field], next?.[field])) continue;
+            const name = replacedName(field === "data" || field === "translation" ? field : "", firstWords(row.data));
+            found.set(unit, next ? name : replacedRemoved(name));
+        }
+    }
+    return found;
 }
 
 function finalHypaV3Data(ops: ChatOp[]): unknown {
@@ -1899,8 +2151,8 @@ export type RecoveryApplyAttempt = {
 
 /**
  * Applies confirmed intent through the normal writers, retaining the draft until saving succeeds.
- * `confirmed` are the `units` of `recoveryDraftReplacements` the user was asked about: a record draft that
- * would replace another newer change writes nothing and answers `superseded`.
+ * `confirmed` are the `units` of `recoveryDraftReplacements` the user was asked about: a draft that would
+ * replace another newer change writes nothing and answers `superseded`.
  * Admission and expiry are checked before opening a mutation scope. Record priority is latest,
  * sent, refused; chat order is resend, refused, pending. Existing chats are loaded and pinned, then
  * admission, epoch, owner lifetime and generation are checked again before fresh by-id writes.
@@ -1967,6 +2219,8 @@ async function writeRecoveryDraft(
     let appliedChatRef: ChatRef | undefined;
     let memoryKept = retry?.memoryKept;
     let release: (() => void) | undefined;
+    // Something else changed since the question: nothing is written before it was named.
+    const unasked = (units: string[]) => units.some((unit) => !confirmed.includes(unit));
     try {
         if (entry.scope === "record") {
             const draft = draftRecord(entry);
@@ -1974,8 +2228,7 @@ async function writeRecoveryDraft(
             const merged = mergeDraft(draft);
             const { data, overruled } = merged;
             maybeDeleted = merged.maybeDeleted;
-            // Something else changed since the question: nothing is written before it was named.
-            if (overruled.some((unit) => !confirmed.includes(unit))) return { skipped: [], superseded: true };
+            if (unasked(overruled)) return { skipped: [], superseded: true };
             keys.add(`${kind}/${id}`);
             if (kind === "characters") {
                 if (isCharacterGenerating(id)) throw new Error(language.chatGenerating);
@@ -1998,14 +2251,10 @@ async function writeRecoveryDraft(
             if (kind === SECTION_KIND.ui) applyDisplaySettings();
             attempt.content = watchRecoverySave({ kind, id });
         } else if (entry.scope === "order") {
-            const vector = draftOrder(entry);
-            const current = memberIds(entry.target);
-            const present = new Set(current);
-            const ids = [...new Set(vector)].filter((id) => present.has(id));
-            const included = new Set(ids);
-            ids.push(...current.filter((id) => !included.has(id)));
+            const ids = orderAfter(entry);
+            if (replacesNewerOrder(entry) && unasked([ORDER_UNIT])) return { skipped: [], superseded: true };
             keys.add(`chats/${entry.target}`);
-            if (!ids.every((id, index) => current[index] === id)) reorderChats(entry.target, ids);
+            reorderChats(entry.target, ids);
             attempt.content = watchRecoverySave({ characterId: entry.target, ids });
         } else {
             const source = draftChat(entry);
@@ -2043,6 +2292,7 @@ async function writeRecoveryDraft(
                 assertCurrentChatForApply(ref, owner, entry.epoch);
                 // Fresh writes require restoration; an earlier destination's confirmation still only flushes.
                 if (chatEntry(ref)?.trashedAt != null) throw new Error(language.recoveryDrafts.chatTrashed);
+                if (unasked([...chatReplacements(ref, ops).keys()])) return { skipped: [], superseded: true };
                 keys.add(`chats/${ref.chaId}/${ref.chatId}`);
                 ({ skipped, skippedOps, refusedHypaV3Data, otherReroll } = captureRecoveryChatWrites(ref, writes, () =>
                     applyChatOps(ref, ops),

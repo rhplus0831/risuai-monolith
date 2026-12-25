@@ -1595,9 +1595,15 @@ describe("boot recovery of work left hours or days ago", () => {
         vi.setSystemTime(changedAt + 49 * HOUR);
         const page = await reload();
         await flush();
-        const { applyRecoveryDraft } = await import("./storage/journalRecovery");
-        for (const entry of [...page.recoveryDrafts.entries])
-            expect(await applyRecoveryDraft(entry)).toEqual({ skipped: [] });
+        const { applyRecoveryDraft, recoveryDraftReplacements } = await import("./storage/journalRecovery");
+        const asked: string[] = [];
+        for (const entry of [...page.recoveryDrafts.entries]) {
+            const { units, names } = await recoveryDraftReplacements(entry);
+            asked.push(...names);
+            expect(await applyRecoveryDraft(entry, units)).toEqual({ skipped: [] });
+        }
+        // The new chat changed the order. The rest was only changed beside these edits.
+        expect(asked).toEqual([language.recoveryDrafts.replacedOrder]);
         await flush();
         expect(server.record("ui", "main")!.data).toMatchObject({ theme: "typed theme", customCSS: "theirs" });
         expect(server.chat("c", "chat")!.data.note).toBe("typed note");

@@ -261,10 +261,18 @@
   top level.
 - A HypaV3 list is not merged: Apply skips it, and the draft keeps it, while the chat holds another list than the one
   the edit replaced or made (`staleHypaV3Data`).
+- The question before Apply names what the draft replaces although it changed since its edit
+  (`recoveryDraftReplacements`). Apply compares again: with a unit the question did not name it writes nothing and
+  returns `superseded`.
+- For a chat draft the question loads the chat and walks the ops by the rules of Apply (`draftOutcome`). It names each
+  message field, chat field, and entry of a lore list or map, that changes and holds none of the draft's own values:
+  those its ops replaced and those they write. An op that does not tell what it replaced names every difference. What
+  Apply skips is not named.
+- A chat order is named unless the held one is the one the edit was made on, the draft's own `sent` one or already as
+  the draft puts it (`replacesNewerOrder`).
 - A record draft goes into the current record by the units of a [live merge](resource-sync.md#record-merge)
   (`mergeRecordDraft`), compared with the held copy at its base revision or else the one its `before` leads back to. The
-  draft wins a unit that changed since, `recoveryDraftReplacements` names it in the question, and a unit the question
-  did not name returns `superseded` before any write.
+  draft wins a unit that changed since, and the question names it.
 - Without either copy nothing counts as removed and every difference is named. Apply then answers with the list entries
   the draft lacks (`maybeDeleted`), because they stay whether they were deleted in it or added since.
 - An applied `characterOrder` goes in whole and then through `checkCharOrder`, which adds the characters it lacks.
@@ -291,8 +299,8 @@
   keeps the draft, and so does a `createSnapshot` without ops; `applied: false` drops the dialog's applied line.
 - If removing the source fails after a confirmed save, `appliedNotRemoved` tells the user to discard it. If filing
   skipped content fails, `appliedNotFiled` names the items only the source still holds and asks to export it first.
-  Either way Apply is disabled for the page (`recoveryDrafts.markApplied` keeps the reason); after reload, a record
-  Apply asks before it replaces later edits.
+  Either way Apply is disabled for the page (`recoveryDrafts.markApplied` keeps the reason); after reload, its question
+  names the later edits it would replace.
 
 ## State
 
@@ -416,10 +424,10 @@
   empty until a chat switch, remount or reload restores the hand-off, including a draft send's whole snapshot. Decision:
   owner, 2026-11-21 (found-issues review): the text is kept and the trigger is uncommon.
 - A first chat Apply that fully succeeds after its 30 s wait lacks a durable completion marker. After reload, a fresh
-  confirmed Apply can overwrite an intervening edit. A reload before the answer can also resend the journaled group,
-  whose identity is independent of the draft. Decision: owner, 2026-11-24 (known-issues review): a client-only
-  checkpoint was tried and reverted (`913806ba3`), and a server-side condition for it needs the edit's before-values
-  carried through the journal; the confirmation stays the defense.
+  confirmed Apply can overwrite an intervening edit, which its question names. A reload before the answer can also
+  resend the journaled group, whose identity is independent of the draft. Decision: owner, 2026-11-24 (known-issues
+  review): a client-only checkpoint was tried and reverted (`913806ba3`), and a server-side condition for it needs the
+  edit's before-values carried through the journal; the confirmation stays the defense.
 - Apply treats matching refused HypaV3 summaries in another draft as filed. If that copy expires or is applied first, a
   later Apply can remove the last copy. Format 3 keeps both original and remaining ops, so a refused value over about 8
   MiB can exceed the row budget. Concurrent Apply can leave one tab failing the progress version check until reload.
