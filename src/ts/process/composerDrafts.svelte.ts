@@ -175,6 +175,7 @@ const composers = new Set<{
     flush(): Promise<void>;
     forget(removal: ChatRemoval): void;
     restoreRecovered(entry: ComposerRecovery): Promise<boolean>;
+    hasEmptyBox(key: string): boolean;
 }>();
 // A send can outlive its screen; a remount must still leave its hand-off alone.
 const sending = new Map<string, Set<string>>();
@@ -291,6 +292,9 @@ export function releaseRecoveredSend({ chatKey, value }: ComposerRecovery) {
 function noticeRecovery() {
     void import("../storage/recoveryDrafts.svelte").then(({ recoveryDrafts }) => recoveryDrafts.refresh());
 }
+
+/** Whether the chat is open with nothing in its box: only there Apply can put a kept message. */
+export const hasEmptyBox = (key: string) => [...composers].some((composer) => composer.hasEmptyBox(key));
 
 /** Explicit recovery writes through the mounted composer, rechecking the destination at placement. */
 export async function restoreComposerDraft(entry: ComposerRecovery): Promise<boolean> {
@@ -979,6 +983,7 @@ export function createComposer({
         updateUnloadHold();
     }
 
+    const hasEmptyBox = (key: string) => shown === key && empty(live);
     async function restoreRecovered(entry: ComposerRecovery): Promise<boolean> {
         const key = entry.chatKey;
         const edit = version(key);
@@ -986,10 +991,9 @@ export function createComposer({
         const current = () =>
             !destroyed &&
             !removed(key) &&
-            shown === key &&
+            hasEmptyBox(key) &&
             switched === generation &&
             edit === version(key) &&
-            empty(live) &&
             !sending.has(key);
         if (!journal || !current()) return false;
         // A just-cleared box can still have an editable row until its debounce fires.
@@ -1028,7 +1032,7 @@ export function createComposer({
         return restored;
     }
 
-    const registration = { journal, flush, forget, restoreRecovered };
+    const registration = { journal, flush, forget, restoreRecovered, hasEmptyBox };
     composers.add(registration);
     if (journal) watchVisibility();
     function destroy(): void {

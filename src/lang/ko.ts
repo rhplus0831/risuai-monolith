@@ -2754,10 +2754,12 @@ export const languageKorean = {
         applyCharacterFirst: (name: string) =>
             `대상 캐릭터가 “${name}” 초안에만 남아 있습니다. 해당 초안을 먼저 적용해 주세요.`,
         chatTrashed: "초안을 적용하려면 먼저 휴지통에서 이 채팅을 복원해 주세요.",
+        characterTrashed: "초안을 적용하려면 먼저 휴지통에서 이 캐릭터를 복원해 주세요.",
         noSnapshot: "대상 채팅이 삭제되었으며 복원할 스냅샷이 없습니다. 이 초안을 내보내거나 버려 주세요.",
         invalid: "이 초안은 적용할 수 없습니다. 내보내거나 버려 주세요.",
         fromEditor: "열어 둔 편집기에 있던 저장하지 않은 글입니다. 다시 사용하려면 복사해 주세요.",
         unavailable: "대상 채팅이 변경되었거나 더 이상 없습니다. 초안은 그대로 보관했습니다.",
+        needsEmptyBox: "이 채팅을 열고 입력창을 비운 뒤 다시 적용해 주세요.",
         notSaved: "충돌로 인해 복구 변경 사항을 반영하지 못했습니다. 초안은 보관했으니 다시 적용해 볼 수 있습니다.",
         deletion: "캐릭터 삭제",
         applyConfirm: (name: string) => `현재 저장된 내용 위에 “${name}”을(를) 덮어써서 적용할까요?`,

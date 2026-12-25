@@ -7,6 +7,7 @@ import {
     type CheckedRecordWritePatch,
 } from "../../../shared/recordPatch.ts";
 import { chatMemoryAlgorithm, type ChatMemoryInput } from "../../../shared/chatMemory.ts";
+import { isValidCharacterTrashTime } from "../../../shared/characters.ts";
 import { isArchivedGroup } from "./archivedGroup";
 import type { ChatOp } from "../../../shared/chats.ts";
 import {
@@ -1345,6 +1346,10 @@ export function recoveryDraftDetails(entry: DraftEntry): {
         if (!chat) return { name, canApply: false, blocked: false, reason: language.recoveryDrafts.noSnapshot };
         if (composerDraftLanded(entry))
             return { name, canApply: false, blocked: false, reason: language.recoveryDrafts.unavailable };
+        if (isValidCharacterTrashTime(character?.trashTime))
+            return { name, canApply: false, blocked: false, reason: language.recoveryDrafts.characterTrashed };
+        if (chat.trashedAt != null)
+            return { name, canApply: false, blocked: false, reason: language.recoveryDrafts.chatTrashed };
         return { name, canApply: true, blocked: false };
     }
     const [recordKind] = entry.target.split("\u0000");
@@ -2175,8 +2180,12 @@ export async function applyRecoveryDraft(entry: DraftEntry, confirmed: readonly 
     if (!details.canApply) throw new Error(details.reason);
     if (entry.createdAt + JOURNAL_ENTRY_TTL_MS <= Date.now()) throw new Error(language.recoveryDrafts.expired);
     if (entry.scope === "composer") {
-        const { restoreComposerDraft } = await import("../process/composerDrafts.svelte");
-        if (!(await restoreComposerDraft(entry))) throw new Error(language.recoveryDrafts.unavailable);
+        const { hasEmptyBox, restoreComposerDraft } = await import("../process/composerDrafts.svelte");
+        if (!(await restoreComposerDraft(entry))) {
+            const { needsEmptyBox, unavailable } = language.recoveryDrafts;
+            const boxMissing = recoveryDraftDetails(entry).canApply && !hasEmptyBox(entry.chatKey);
+            throw new Error(boxMissing ? needsEmptyBox : unavailable);
+        }
         await recoveryDrafts.refresh();
         return { skipped: [] };
     }

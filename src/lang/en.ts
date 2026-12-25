@@ -2209,10 +2209,12 @@ export const languageEnglish = {
         applyCharacterFirst: (name: string) =>
             `This character exists only in the draft “${name}”. Apply that draft first.`,
         chatTrashed: "Restore this chat from Trash before applying the draft.",
+        characterTrashed: "Restore this character from Trash before applying the draft.",
         noSnapshot: "This chat was deleted and has no snapshot to restore. Export or discard this draft.",
         invalid: "This draft cannot be applied. Export or discard it.",
         fromEditor: "This text was in an open editor and was not saved. Copy it to use it again.",
         unavailable: "This chat changed or is no longer available. The draft was kept.",
+        needsEmptyBox: "Open this chat, empty its message box, then choose Apply again.",
         notSaved: "A conflict blocked these recovered changes. The draft was kept so you can try applying it again.",
         deletion: "Character deletion",
         applyConfirm: (name: string) => `Apply “${name}” over the current saved version?`,

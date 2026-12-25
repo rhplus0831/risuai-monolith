@@ -5,7 +5,7 @@
     import { language } from "src/lang";
     import { alertConfirm, alertError, alertNormal, terminalNotice } from "src/ts/alert";
     import { alertStore } from "src/ts/stores.svelte";
-    import { JOURNAL_ENTRY_TTL_MS, type DraftEntry } from "src/ts/storage/draftJournal";
+    import { fileTagsOf, JOURNAL_ENTRY_TTL_MS, type ComposerValue, type DraftEntry } from "src/ts/storage/draftJournal";
     import {
         applyRecoveryDraft,
         recoveryDraftDetails,
@@ -139,6 +139,13 @@
         copied = id;
     }
 
+    /** What a kept message says: the Draft it was sent from, an untranslated original, or the first box with text. */
+    function messageText(value: ComposerValue) {
+        const { sent, input, draft, translate, pair } = value;
+        const text = pair && pair.language === undefined ? translate + fileTagsOf(value) : input;
+        return (sent ? draft : text) || draft || translate;
+    }
+
     function expiry(entry: DraftEntry) {
         const minutes = Math.floor((entry.createdAt + JOURNAL_ENTRY_TTL_MS - recoveryDrafts.now) / 60_000);
         return minutes < 1
@@ -194,10 +201,7 @@
                     {/if}
                     {#if entry.scope === "composer"}
                         <p class="line-clamp-3 whitespace-pre-wrap">
-                            {(entry.value.sent ? entry.value.draft : entry.value.input) ||
-                                entry.value.draft ||
-                                entry.value.translate ||
-                                entry.value.files.join(", ")}
+                            {messageText(entry.value) || entry.value.files.join(", ")}
                         </p>
                     {/if}
                     <time class="text-xs text-textcolor2" datetime={changed.toISOString()}
@@ -213,11 +217,11 @@
                                 onclick={() => apply(entry, details)}>{language.apply}</button
                             >
                         {/if}
-                        {#if entry.scope === "composer" && entry.value.editor !== undefined}
+                        {#if entry.scope === "composer" && messageText(entry.value)}
                             <button
                                 class="bg-darkbutton hover:bg-selected rounded px-3 py-2 disabled:opacity-50"
                                 {disabled}
-                                onclick={() => act(() => copy(entry.id, entry.value.input))}
+                                onclick={() => act(() => copy(entry.id, messageText(entry.value)))}
                                 >{copied === entry.id ? language.copied : language.copy}</button
                             >
                         {/if}

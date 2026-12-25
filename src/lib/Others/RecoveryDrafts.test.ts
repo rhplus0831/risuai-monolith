@@ -573,6 +573,27 @@ describe("recovery drafts", () => {
         expect(button(language.recoveryDrafts.discard, row()).disabled).toBe(false);
     });
 
+    it.each(["chat", "character"] as const)("requires restoring a kept message's trashed %s first", async (trashed) => {
+        await journal.fileComposer("c\0k", { input: "Kept", translate: "", files: [] }, Date.now());
+        await drafts.recoveryDrafts.refresh();
+        const { applyRawCharacter } = await import("src/ts/storage/records.svelte");
+        const card = plain(h.characterStore.findCharacter("c")!);
+        const trash = (at: number | null) =>
+            trashed === "chat"
+                ? h.chat.installChatTrashState(refK, h.fake.chat("c", "k")!.revision, at)
+                : applyRawCharacter("c", at === null ? card : { ...card, trashTime: at });
+        trash(Date.now());
+        await render();
+
+        const offered = () => [...row().querySelectorAll("button")].map((node) => node.textContent?.trim());
+        const { [`${trashed}Trashed` as const]: reason, discard } = language.recoveryDrafts;
+        expect(row().textContent).toContain(reason);
+        expect(offered()).toEqual([language.copy, language.export, discard]);
+        trash(null);
+        await settle();
+        expect(offered()).toEqual([language.apply, language.copy, language.export, discard]);
+    });
+
     it("keeps a character trash draft exportable when the server deletes the character before saving", async () => {
         const { revision } = await trashCharacterOnServer();
         vi.setSystemTime(Date.now() + FOUR_DAYS_MS);
@@ -2231,6 +2252,65 @@ describe("recovery drafts", () => {
         await drafts.recoveryDrafts.refresh();
         await render();
         expect(target.querySelector("li p")?.textContent?.trim()).toBe("The only text");
+    });
+
+    it.each([
+        ["from Settings", "needsEmptyBox"],
+        ["while another chat is open", "needsEmptyBox"],
+        ["while its box holds text", "needsEmptyBox"],
+        ["while another window has text in its box", "unavailable"],
+        ["when its chat is deleted at that moment", "unavailable"],
+    ] as const)("keeps a message that cannot be applied %s, and says why", async (state, reason) => {
+        const value = { input: "First line\nSecond\nThird\nFourth", translate: "", files: [] };
+        await journal.fileComposer("c\0k", value, Date.now());
+        const { createComposer } = await import("src/ts/process/composerDrafts.svelte");
+        const composer = createComposer({ journal });
+        if (state !== "from Settings") composer.switchTo(state === "while another chat is open" ? "c\0j" : "c\0k");
+        if (state === "while its box holds text") composer.translate = "Unsent";
+        if (state === "while another window has text in its box")
+            await journal.putComposer("c\0k", { input: "Typed there", translate: "", files: [] });
+        if (state === "when its chat is deleted at that moment") {
+            const restore = journal.restoreComposerDraft;
+            vi.spyOn(journal, "restoreComposerDraft").mockImplementation((...args) => {
+                h.chat.acceptRemoteChat({ characterId: "c", id: "k", revision: null, data: null });
+                return restore(...args);
+            });
+        }
+        await drafts.recoveryDrafts.refresh();
+        await render();
+        button(language.apply, row()).click();
+        await advanceUntil(() => io.error.mock.calls.length > 0);
+        const { failed, [reason]: why } = language.recoveryDrafts;
+        expect(io.error).toHaveBeenCalledExactlyOnceWith(`${failed}\nError: ${why}`);
+        expect(await journal.listDrafts()).toMatchObject([{ value }]);
+        composer.destroy();
+    });
+
+    it("copies the whole text of a kept message", async () => {
+        const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+        const original = "First line\nSecond\nThird\nFourth";
+        const notes = "{{file::notes.txt::Buy milk}}";
+        const typed = original + notes;
+        const file = (value: object, age: number) =>
+            journal.fileComposer("c\0k", { input: "", translate: "", files: [], ...value }, Date.now() - age);
+        await file({ input: typed }, 5);
+        await file({ input: "Its original", draft: typed, state: "sending", sent: "draft", userMessageId: "m" }, 4);
+        // Typed on after the last translation, which stands in the main box with the attached text file.
+        await file({ input: `First${notes}`, translate: original, pair: { fileTagsLength: notes.length } }, 3);
+        await file({ input: typed, translate: "Its original", pair: { fileTagsLength: 0, language: "ko" } }, 2);
+        await file({ files: ["picture"] }, 1);
+        await drafts.recoveryDrafts.refresh();
+        await render();
+        const [picture, ...texts] = [...target.querySelectorAll("li")].reverse();
+        expect(picture.querySelector("p")!.textContent).toContain("picture");
+        expect(picture.textContent).not.toContain(language.copy);
+        for (const row of texts) {
+            expect(row.querySelector("p")!.textContent!.trim()).toBe(typed);
+            button(language.copy, row).click();
+            await settle();
+            button(language.copied, row);
+        }
+        expect(writeText.mock.calls).toEqual(Array(4).fill([typed]));
     });
 
     it("offers text from an editor whose page is gone to copy or discard, never to apply", async () => {

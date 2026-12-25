@@ -226,7 +226,8 @@
 - `recoveryDrafts` mirrors `listDrafts` and includes page-only displaced composer sends when storage is unavailable. Its
   module header and `remove` comment define filtering, expiry and failed-delete behavior. `recoveryDraftDetails` names
   drafts, determines Apply availability and marks a character `deletion`, which the row and its Apply question state.
-  Export keeps the draft and reads its original intent even after a partial Apply.
+  Export keeps the draft and reads its original intent even after a partial Apply. A composer snapshot shows the text to
+  copy (`messageText`).
 - The date shown is `changedAt`, or `createdAt` without one; the time left counts from `createdAt`. The oldest change
   stands first (`inOrder` in `src/ts/storage/recoveryDrafts.svelte.ts`), so applying from top to bottom repeats the
   changes in their order.
@@ -242,9 +243,9 @@
   defines admission, expiry, layer priority and the stable id for a recreated chat. `recoveryDraftDetails` blocks edits
   to [archived groups](characters-modules.md#archived-groups), leaving Export and Discard available. A chat made offline
   in a character made offline names that character's draft, which has to be applied first.
-- Apply does not check character trash for record, chat and order drafts. A composer snapshot needs a character the tab
-  can open (`canSelectCharacter` in `restoreRecovered`), so a [trashed one](characters-modules.md#character-trash)
-  refuses it and the draft stays.
+- Apply does not check character trash for record, chat and order drafts. A composer snapshot waits until its
+  [character](characters-modules.md#character-trash) and chat are out of the trash. It also needs the chat open with an
+  empty box: without one (`hasEmptyBox`) a refused Apply says so.
 - A fresh Apply to a chat in [Trash](chat-checkpoints.md#chat-trash) requires restoration. The dialog shows the block
   and `writeRecoveryDraft` rechecks it after loading. A repeat Apply with an existing confirmation still checks that
   save.
