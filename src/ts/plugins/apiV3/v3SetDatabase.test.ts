@@ -774,6 +774,19 @@ describe("a plugin's save of data it read earlier", () => {
         expect(settings.personas.map(({ name }) => name)).toEqual(["p1", "p2", "New", "p3"]);
     });
 
+    it("remembers the read of an object the plugin goes on saving, however often it read others since", async () => {
+        const db = await captured.api!.getDatabase(["customCSS", "lineHeight"]);
+        const saveAfterReads = async (lineHeight: number) => {
+            for (let read = 0; read < 300; read++) await captured.api!.getDatabase(["theme"]);
+            db.lineHeight = lineHeight;
+            await captured.api!.setDatabaseLite(db);
+        };
+        await saveAfterReads(1.5);
+        updateSettings({ customCSS: "newer css" });
+        await saveAfterReads(1.6);
+        expect(settings.ui).toMatchObject({ customCSS: "newer css", lineHeight: 1.6 });
+    });
+
     it("does not bring back an entry that was deleted after a merged save", async () => {
         const db = await captured.api!.getDatabase(["personas"]);
         addPersona(persona("p3"));

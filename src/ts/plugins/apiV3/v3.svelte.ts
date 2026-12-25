@@ -33,6 +33,7 @@ import {
     PLUGIN_READ_TOKEN,
     PLUGIN_STORAGE_REVISION,
     RPC_DATABASE_INPUT,
+    databaseReadOf,
     databaseValuePrint,
     isMergedDatabaseList,
     mergeDatabaseList,
@@ -3814,7 +3815,7 @@ export const makeRisuaiAPIV3 = (
         const safety = writeSafety();
         if (typeof newDb?.[PLUGIN_STORAGE_REVISION] === "number")
             safety.storageRevision = newDb[PLUGIN_STORAGE_REVISION];
-        safety.databaseRead = databaseReads.get(newDb?.[PLUGIN_DATABASE_READ]);
+        safety.databaseRead = databaseReadOf(databaseReads, newDb?.[PLUGIN_DATABASE_READ]);
         for (const char of Array.isArray(newDb?.characters) ? newDb.characters : [])
             captureCharacterWrite(safety, char, options);
         safety.entryOwners = new Map(pluginCharacterList().map((char) => [char.chaId, chatOwnerToken(char.chaId)]));

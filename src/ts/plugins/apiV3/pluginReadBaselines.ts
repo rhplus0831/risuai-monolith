@@ -187,6 +187,13 @@ export function rememberDatabaseRead(reads: Map<string, PluginDatabaseRead>, rea
     return token;
 }
 
+/** The read a save's object came from. It counts as the newest again: a plugin can save one object for hours. */
+export function databaseReadOf(reads: Map<string, PluginDatabaseRead>, token: string): PluginDatabaseRead | undefined {
+    const read = reads.get(token);
+    if (read && reads.delete(token)) reads.set(token, read);
+    return read;
+}
+
 /** The lists a save merges by entry id (`mergeDatabaseList`). Their print holds the id and the hash of every entry. */
 export function isMergedDatabaseList(key: string): key is "personas" | "modules" {
     return key === "personas" || key === "modules";

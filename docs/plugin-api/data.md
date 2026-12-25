@@ -229,7 +229,8 @@ After this check, `setDatabase` and `setDatabaseLite` apply keys independently.
   are now. Any other key, and an entry or an order you both changed, keeps the current value and appears in
   `conflicts`. Read again before you retry.
 - This comparison needs the object that `getDatabase()` returned, or a copy made by spreading it. An object you build
-  yourself or restore from storage replaces every key it names. The host remembers your newest 500 reads.
+  yourself or restore from storage replaces every key it names. The host remembers your newest 500 reads. An object you
+  go on saving stays among them.
 - A setting that only your plugin changed after the read is not a newer edit. Hand in the unchanged read to put it
   back. In `personas` and `modules`, entries your other saves added stay.
 - Prompt and model settings go back to the presets you read them from, even if other presets are selected by then.

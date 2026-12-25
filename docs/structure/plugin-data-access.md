@@ -119,7 +119,8 @@
   `makeRisuaiAPIV3`), under one byte budget across instances that evicts the oldest reads. `rememberPluginRead` keeps
   nothing for an unopened or revoked instance or for a read larger than the whole budget; its token authorizes no write.
   An unload callback revokes that instance's reads (`revokePluginReads`). Database reads (`PluginDatabaseRead`) hold
-  only hashes and ids, outside that budget: the newest 500 of each instance.
+  only hashes and ids, outside that budget: the newest 500 of each instance, where a save makes its read the newest one
+  again.
 - `capturePluginRead` shares an immutable identity and builds the frozen snapshot on first use. Unchanged chat lists can
   consume each supplied chat's read without parsing its body.
 
