@@ -1716,6 +1716,111 @@ describe("boot recovery of chat work", () => {
         expect(page.chat.findChat(ref())?.message[0].data).toBe(edit.text);
     });
 
+    /** Opens a page whose first save, `op` on message `n` from the closed page, waits for the server's answer. */
+    async function openWhileOnItsWay(op: ChatOp) {
+        const { page } = await stageBootWrite({
+            scope: "chat",
+            target: "c\0chat",
+            layers: {
+                resend: {
+                    ops: [op],
+                    baseRevision: server.chat("c", "chat")!.revision,
+                    groupId: "sent",
+                    seq: 1,
+                    inDoubt: true,
+                },
+            },
+        });
+        await boot(page);
+        server.holdNextBatch = true;
+        await vi.advanceTimersByTimeAsync(500);
+        await drain();
+        await page.chat.ensureChatLoaded(ref());
+        return page;
+    }
+
+    it.each([
+        ["edit", "save"],
+        ["edit", "read after its save"],
+        ["switch of rerolls", "save"],
+        ["switch of rerolls", "read after its save"],
+    ])(
+        "deletes a message whose %s from the closed page shows after the %s, and keeps the note",
+        async (left, until) => {
+            seedChats();
+            const rerolls = [
+                { id: "one", data: "second" },
+                { id: "two", data: "another" },
+            ];
+            remoteChat([{ op: "patchMessage", id: "n", set: { candidates: rerolls, selected: 0 } }]);
+            const { candidatesRevision = 0 } = server.chat("c", "chat")!.data.message[1];
+            const page = await openWhileOnItsWay(
+                left === "edit"
+                    ? { op: "setText", id: "n", text: "edited" }
+                    : { op: "selectCandidate", messageId: "n", candidateId: "two", expect: { candidatesRevision } },
+            );
+            const read = latch();
+            if (until !== "save") {
+                const fetch = io.fetch!;
+                io.fetch = async (path, init) => {
+                    if (path === "/api/resources/read") await read.promise;
+                    return fetch(path, init);
+                };
+                server.releaseBatch!();
+                await drain();
+            }
+            expect(page.chat.findChat(ref())!.message[1].data).toBe("second");
+            await page.chat.removeMessages(ref(), ["n"]);
+            page.chat.setChatMeta(ref(), { note: "typed" });
+            if (until === "save") server.releaseBatch!();
+            read.resolve();
+            await drain();
+            await flush();
+            expect(server.texts("c", "chat")).toEqual(["before"]);
+            expect(server.chat("c", "chat")!.data.note).toBe("typed");
+            expect(await page.journal.listDrafts()).toEqual([]);
+        },
+    );
+
+    it("refuses a delete of that message like any other once the read has shown the edit", async () => {
+        seedChats();
+        const page = await openWhileOnItsWay({ op: "setText", id: "n", text: "edited" });
+        server.releaseBatch!();
+        await drain();
+        await flush();
+        expect(page.chat.findChat(ref())!.message[1].data).toBe("edited");
+
+        // A save on an older revision leaves the chat waiting for the next read, with an unseen text on the server.
+        remoteChat([{ op: "setText", id: "n", text: "edited elsewhere" }]);
+        const read = latch();
+        const fetch = io.fetch!;
+        io.fetch = async (path, init) => {
+            if (path === "/api/resources/read") await read.promise;
+            return fetch(path, init);
+        };
+        page.chat.setChatMeta(ref(), { note: "typed" });
+        await vi.advanceTimersByTimeAsync(500);
+        await drain();
+        expect(server.chat("c", "chat")!.data.note).toBe("typed");
+        await page.chat.removeMessages(ref(), ["n"]);
+        await vi.advanceTimersByTimeAsync(500);
+        read.resolve();
+        await drain();
+        await flush();
+        expect(server.texts("c", "chat")).toEqual(["before", "edited elsewhere"]);
+    });
+
+    it("keeps the closed page's edit when a plugin rewrites the text from before it", async () => {
+        seedChats();
+        const page = await openWhileOnItsWay({ op: "setText", id: "n", text: "edited" });
+        page.chat.patchMessage(ref(), "n", { data: "second, rewritten" });
+        server.releaseBatch!();
+        await drain();
+        await flush();
+        expect(server.texts("c", "chat")).toEqual(["before", "edited"]);
+        expect(JSON.stringify(await page.journal.listDrafts())).toContain("second, rewritten");
+    });
+
     it("retries a remembered group with its original request and hands the settled chat to the new journal", async () => {
         seedChats();
         const first = await boot();

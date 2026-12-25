@@ -602,8 +602,19 @@ function clearOrderRefusal(chaId: string) {
 }
 /** Chats whose conflict reload waits for the server job streaming into them. */
 const deferred = new ChatWorkSet();
+class StaleChats extends SvelteSet<string> {
+    override delete(key: string): boolean {
+        recoveredOps.delete(key);
+        return super.delete(key);
+    }
+
+    override clear(): void {
+        recoveredOps.clear();
+        super.clear();
+    }
+}
 /** Chats acknowledged on an older base, awaiting an idle read of the server's complete state. */
-const staleChats = new SvelteSet<string>();
+const staleChats = new StaleChats();
 /**
  * Chats a live update announced as changed on the server (`noteRemoteChat`) → the sequence of the
  * latest notice and the revision it announced (null: deleted). Only an idle read that began after
@@ -637,6 +648,11 @@ const storedGenerationText = new Map<string, { generationId: string; seq: number
  * work: they show the stream until the read that the chat's stale mark asks for.
  */
 const unstoredReplies = new Set<string>();
+/**
+ * The acknowledged ops of a closed page (`installRecoveredChat`), by chat. The messages they change show the text from
+ * before until the read that the chat's stale mark asks for, and the entry goes with that mark.
+ */
+const recoveredOps = new Map<string, readonly ChatOp[]>();
 /**
  * Server generations this tab's job events said are over (`retireGeneration`): their late events are
  * dropped, and so is a feed lock that names one.
@@ -2215,6 +2231,14 @@ function withoutUnstoredText(ref: ChatRef, id: string, before: JournalBefore): J
     if ("value" in before && staleChats.has(keyOf(ref.chaId, ref.chatId)) && unstoredReplies.has(messageKeyOf(ref, id)))
         delete (before.value as Partial<Message>).data;
     return before;
+}
+
+/** Whether the mirror still shows a message from before a closed page's change of it, on its way or acknowledged. */
+function lacksRecoveredEdit(ref: ChatRef, id: string): boolean {
+    const key = keyOf(ref.chaId, ref.chatId);
+    const resend = inflight.get(key) ?? pending.get(key)?.resend;
+    const ops = resend?.recoveredAt === undefined ? recoveredOps.get(key) : resend.ops;
+    return !!ops?.some((op) => targetsLocked(op, new Set([id])));
 }
 
 function touchedFields(op: ChatOp): string[] {
@@ -5072,6 +5096,9 @@ function applyRemoval(ref: ChatRef, chat: Chat, present: readonly string[], mark
         removing.size === 1
             ? withoutUnstoredText(ref, present[0], { value: clone(chat.message[positions[0]]) })
             : undefined;
+    // A delete is meant for the message whatever it says. A rewrite made on the older text stays refused.
+    if (before && "value" in before && lacksRecoveredEdit(ref, present[0]))
+        delete (before.value as Partial<Message>).data;
     const removedPositions = new Set(positions.filter((position) => position >= 0));
     let first = chat.message.length;
     for (const position of removedPositions) first = Math.min(first, position);
@@ -7690,6 +7717,7 @@ export function ackChatWork(
                 // Refused selections and whole-chat candidate writes also need that read. So does a switch on a
                 // corrected row: this tab may have restored variables from copies the server had dropped.
                 staleChats.add(group.key);
+                if (group.recoveredAt !== undefined) recoveredOps.set(group.key, group.ops);
             }
             if (result.messageIds) {
                 adoptMessageIds(group, result.messageIds);
