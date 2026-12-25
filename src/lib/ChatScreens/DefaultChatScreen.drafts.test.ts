@@ -2242,6 +2242,7 @@ it("re-measures wrapped composer text when the textarea width changes", async ()
             observe(target: Element) {
                 observers.push({ target, callback: this.callback });
             }
+            unobserve() {}
             disconnect() {}
         },
     );
@@ -2269,4 +2270,41 @@ it("re-measures wrapped composer text when the textarea width changes", async ()
         if (entry.target === ui.input()) entry.callback([], {} as ResizeObserver);
     }
     expect(scrollHeight).not.toHaveBeenCalled();
+});
+
+// With one line of text the block of the message box is 60 px high, and 24 px of chips stand over that.
+it.each([
+    ["bottom-center", 84, 0],
+    ["bottom-center", 224, 140],
+    ["bottom-right", 224, 140],
+    ["bottom-left", 224, 140],
+    ["floating-circle", 224, 140],
+    // In the middle of what the box leaves free.
+    ["right-center", 224, 70],
+])("keeps the %s button to a new message above a fixed message box that is %i px high", async (style, height, lift) => {
+    const offsetHeight = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (
+        this: HTMLElement,
+    ) {
+        return this.querySelector(".text-input-area") ? height : 24;
+    });
+    onTestFinished(() => offsetHeight.mockRestore());
+    const ui = await mountComposer();
+    const { settings } = await import("src/ts/storage/settingsViews.svelte");
+    settings.ui.newMessageButtonStyle = style;
+    transcript.setNewMessage!(true);
+    const button = () => {
+        flushSync();
+        return ui.target.querySelector<HTMLElement>("button.absolute.bg-blue-500");
+    };
+    const lifted = () => {
+        const { marginTop, marginBottom } = button()!.style;
+        return Number.parseFloat(marginBottom || "0") - Number.parseFloat(marginTop || "0");
+    };
+    // A message box that scrolls away with the transcript leaves the button where it is.
+    expect(lifted()).toBe(0);
+    settings.ui.fixedChatTextarea = true;
+    expect(lifted()).toBe(lift);
+    // The chat menu opens in the same place.
+    ui.menu();
+    expect(button()).toBeNull();
 });

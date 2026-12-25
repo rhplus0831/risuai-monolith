@@ -390,7 +390,7 @@ it("keeps the box of unsaved editor drafts above the message box and all that op
     expect(box()).toBe(0);
 });
 
-it.each(["bottom-center", "bottom-right", "floating-circle"])(
+it.each(["bottom-center", "bottom-right", "bottom-left", "floating-circle", "right-center"])(
     "keeps the box of unsaved editor drafts off the %s button to the latest message",
     async (style) => {
         await partialNavComposer();

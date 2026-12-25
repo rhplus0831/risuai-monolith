@@ -2417,6 +2417,9 @@
     let inputDraftHeight = $state("44px");
     let inputDraftEle: HTMLTextAreaElement = $state();
     let draftCardEle: HTMLElement = $state();
+    /** Heights in px: the composer block, and the line of chips that it begins with. */
+    let composerBlockHeight = $state(0);
+    let composerChipsHeight = $state(0);
 
     function resizeTextarea(el: HTMLTextAreaElement): string {
         const scrollTop = el.scrollTop;
@@ -2691,11 +2694,20 @@
         openMenu = false;
     }}
 >
-    {#if chatShown && (showNewMessageButton || hasNewerMessages)}
+    <!-- The chat menu opens where the button stands. -->
+    {#if chatShown && !openMenu && (showNewMessageButton || hasNewerMessages)}
         {@const latestLabel = showNewMessageButton ? language.newMessage : language.latestMessages}
+        <!-- Its places suit a message box with one line. What the block of a fixed one holds beyond that lifts those at the
+             bottom, and by half the one in the middle, but the line of chips does not count. Inside the block they would
+             leave the edges of a wide screen. -->
+        {@const oneLine = settings.ui.useChatSticker ? 64 : 60}
+        {@const lift = settings.ui.fixedChatTextarea
+            ? Math.max(0, composerBlockHeight - composerChipsHeight - oneLine)
+            : 0}
         {#if settings.ui.newMessageButtonStyle === "bottom-center" || !settings.ui.newMessageButtonStyle}
             <button
                 class="absolute bottom-16 left-1/2 -translate-x-1/2 bg-blue-500 text-white px-4 py-2 rounded-full shadow-lg z-50 flex items-center gap-2 hover:bg-blue-600 transition-colors"
+                style:margin-bottom="{lift}px"
                 onclick={scrollToBottom}
                 {@attach keepClear}
             >
@@ -2707,6 +2719,7 @@
         {#if settings.ui.newMessageButtonStyle === "bottom-right"}
             <button
                 class="absolute bottom-20 right-4 bg-blue-500 text-white px-4 py-2 rounded-full shadow-lg z-50 flex items-center gap-2 hover:bg-blue-600 transition-colors"
+                style:margin-bottom="{lift}px"
                 onclick={scrollToBottom}
                 {@attach keepClear}
             >
@@ -2718,7 +2731,9 @@
         {#if settings.ui.newMessageButtonStyle === "bottom-left"}
             <button
                 class="absolute bottom-20 left-4 bg-blue-500 text-white px-4 py-2 rounded-full shadow-lg z-50 flex items-center gap-2 hover:bg-blue-600 transition-colors"
+                style:margin-bottom="{lift}px"
                 onclick={scrollToBottom}
+                {@attach keepClear}
             >
                 <ArrowDown size={16} />
                 <span>{latestLabel}</span>
@@ -2728,6 +2743,7 @@
         {#if settings.ui.newMessageButtonStyle === "floating-circle"}
             <button
                 class="absolute bottom-36 right-4 bg-blue-500 text-white w-12 h-12 rounded-full shadow-lg z-50 flex items-center justify-center hover:bg-blue-600 transition-colors"
+                style:margin-bottom="{lift}px"
                 onclick={scrollToBottom}
                 title={latestLabel}
                 aria-label={latestLabel}
@@ -2740,7 +2756,9 @@
         {#if settings.ui.newMessageButtonStyle === "right-center"}
             <button
                 class="absolute top-1/2 right-2 -translate-y-1/2 bg-blue-500 text-white px-2 py-3 rounded-l-lg shadow-lg z-50 flex flex-col items-center gap-1 hover:bg-blue-600 transition-colors"
+                style:margin-top="{-lift / 2}px"
                 onclick={scrollToBottom}
+                {@attach keepClear}
             >
                 <ArrowDown size={14} />
                 <span class="text-xs" style:writing-mode="vertical-rl">{latestLabel}</span>
@@ -2913,10 +2931,11 @@
                     ? 'sticky pt-2 pb-2 right-0 bottom-0 bg-bgcolor'
                     : 'relative mt-2 mb-2'} chat-screen-content-width flex flex-col w-full"
                 style={settings.ui.fixedChatTextarea ? "z-index:29;" : ""}
+                bind:offsetHeight={composerBlockHeight}
                 {@attach keepClear}
             >
                 <!-- On narrow screens the reminder and meter wrap together above the left-hand badges. -->
-                <div class="flex min-w-0 flex-wrap-reverse items-center">
+                <div class="flex min-w-0 flex-wrap-reverse items-center" bind:offsetHeight={composerChipsHeight}>
                     {#if currentCharacter?.chaId !== "§playground"}
                         <RemoteSendMarker />
                     {/if}

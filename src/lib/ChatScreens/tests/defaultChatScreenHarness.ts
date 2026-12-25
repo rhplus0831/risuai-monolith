@@ -16,6 +16,7 @@ export function createComposerMocks(mock: typeof vi) {
         readProps: null as ChatsControl["readProps"],
         setHolding: null as ChatsControl["setHolding"],
         setRevealing: null as ChatsControl["setRevealing"],
+        setNewMessage: null as ChatsControl["setNewMessage"],
         rows: undefined as ChatsControl["rows"],
     };
     const io = {
@@ -147,6 +148,7 @@ export async function mountComposer({
     transcript.readProps = null;
     transcript.setHolding = null;
     transcript.setRevealing = null;
+    transcript.setNewMessage = null;
     transcript.rows = renderTranscript ? { clicked: () => {} } : undefined;
     if (reload) setDraftClock(pageTime);
     else {

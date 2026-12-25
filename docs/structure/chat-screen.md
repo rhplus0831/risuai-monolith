@@ -216,6 +216,10 @@ the in-memory [section store](structured-memory/read.md#dynamic-section-placemen
   and clears `windowEnd`.
 - Prev, Next and Turn address positions in the whole chat (`totalMessages` from `chatWindow`). A target outside the held
   slice loads a slice of at most 200 rows around it through `loadChatWindow`. Turn asks through `alertInput`.
+- The button to the latest message (`settings.ui.newMessageButtonStyle`) shows for an unread append or a detached
+  window, but not over the open chat menu. Its places suit a composer with one line. What a fixed composer block holds
+  beyond that, except for its line of chips, lifts those at the bottom (`lift`) and by half the one in the middle. They
+  stand outside the block, which is only as wide as the chat column.
 - `navAnchor` records the row the last move reached. The next step reuses it only for the same chat and owner, slice
   start and size, visible index and less than 2 px of scroll. Otherwise `findVisibleMessageIndex` reads
   `data-chat-index` on the visible row nearest the viewport's top.
@@ -303,7 +307,7 @@ the in-memory [section store](structured-memory/read.md#dynamic-section-placemen
   `authFetch` answers for count and history checks. The memory suite controls title reads.
 - `DefaultChatScreen.controls.test.ts` and `DefaultChatScreen.foreignProgress.test.ts` mock the screen's children. The
   controls and `DefaultChatScreen.drafts.test.ts` suites cover sends from a detached window. `tests/ChatsStub.svelte`
-  supplies the transcript's follow, reveal, and hold interfaces.
+  supplies the transcript's follow, reveal, hold and new-message interfaces.
 - `installScreenJournal` in `src/lib/ChatScreens/tests/draftBrowser.ts` gives screenshot and foreign-progress cases
   fresh journals. [`mountComposer`](chat-pipeline.md#tests) closes the journal on reload and keeps IndexedDB, Web Locks
   and simulated time.

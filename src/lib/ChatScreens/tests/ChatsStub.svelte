@@ -9,6 +9,7 @@
         readProps: (() => ChatsProps) | null;
         setHolding: ((holding: boolean) => void) | null;
         setRevealing?: ((revealing: boolean) => void) | null;
+        setNewMessage?: ((unread: boolean) => void) | null;
         /** Mounts the transcript window with a clickable control per row. */
         rows?: {
             clicked: (index: number) => void;
@@ -27,16 +28,24 @@
 
 <script lang="ts">
     import { readScreenshotSelection } from "../screenshotSelection";
-    let { holding = $bindable(false), revealing = $bindable(false), ...props }: ChatsProps = $props();
+    let {
+        holding = $bindable(false),
+        revealing = $bindable(false),
+        hasNewUnreadMessage = $bindable(false),
+        ...props
+    }: ChatsProps = $props();
     const screenshotSelection = readScreenshotSelection();
 
-    const readProps = () => ({ ...props, holding, revealing });
+    const readProps = () => ({ ...props, holding, revealing, hasNewUnreadMessage });
     control.readProps = readProps;
     control.setHolding = (held) => {
         holding = held;
     };
     control.setRevealing = (next) => {
         revealing = next;
+    };
+    control.setNewMessage = (unread) => {
+        hasNewUnreadMessage = unread;
     };
 
     export function followsLatest() {
