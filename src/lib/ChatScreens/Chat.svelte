@@ -1785,11 +1785,9 @@
     let blankMessage = $derived(
         ((message === "{{none}}" || message === "{{blank}}" || message === "") && idx === -1) || isComment,
     );
+    const bubble = $derived(!blankMessage && (settings.ui.theme === "mobilechat" || settings.ui.theme === "cardboard"));
     const surface = $derived(
-        messageSurface(
-            !blankMessage && (settings.ui.theme === "mobilechat" || settings.ui.theme === "cardboard"),
-            $CustomCSSStore,
-        ),
+        messageSurface(bubble ? "bubble" : bookmarkMessageId ? "bookmarks" : "transcript", $CustomCSSStore),
     );
     let renderRawStreaming = $derived(isOptimizedStreamingMessage && streamingOptimizationMode === "strong");
 
@@ -3044,7 +3042,9 @@
     data-chat-index={idx}
     data-chat-id={rowMessage?.chatId ?? ""}
     data-screenshot-selected={screenshotSelection?.has(messageId ? `id:${messageId}` : `#${idx}`) || undefined}
-    style={memoryBoundary ? `border-top:${settings.ui.memoryLimitThickness}px solid rgba(98, 114, 164, 0.7);` : ""}
+    data-message-surface={bubble ? undefined : surface.type}
+    style={(memoryBoundary ? `border-top:${settings.ui.memoryLimitThickness}px solid rgba(98, 114, 164, 0.7);` : "") +
+        (bubble ? "" : surface.style)}
     onclickcapture={handleButtonTriggerWithin}
     onsubmitcapture={handleFormTriggerWithin}
 >

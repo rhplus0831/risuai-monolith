@@ -235,7 +235,8 @@ Look for component contracts in their `<script>` headers and module contracts in
   `applyDisplaySettings` runs all four for the writers named under Flows.
 - Native controls, prose inversion and built-in chat text colors share the dark fallback for an unknown palette type. A
   message row takes them for the surface it is drawn on, which `messageSurface` names: the bubbles of `mobilechat` and
-  `cardboard` are light under every palette.
+  `cardboard` are light under every palette. The cards of `metatron` follow the palette's type, but stay dark for a
+  person's own light text color.
 
 ## Flows
 

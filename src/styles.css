@@ -270,6 +270,16 @@ body {
     --risu-theme-meter-character: #0d9488;
     --risu-theme-meter-memory: #e11ed2;
     --risu-theme-meter-dynamic: #ea580c;
+
+    /* The Metatron theme's cards. */
+    --risu-message-card: #121212;
+    --risu-message-card-border: #222222;
+}
+
+/* Set by updateTextThemeAndCSS: the text colors of a light scheme cannot be read on dark cards. */
+:root[data-light-message-cards] {
+    --risu-message-card: var(--risu-theme-darkbg);
+    --risu-message-card-border: var(--risu-theme-darkborderc);
 }
 
 .x-risu-language-json {
@@ -570,7 +580,7 @@ body {
 }
 
 .default-chat-screen.metatron-chat-theme .chat-message-container {
-    border-top: 1px solid #222222;
+    border-top: 1px solid var(--risu-message-card-border);
 }
 
 .default-chat-screen.metatron-chat-theme .risu-chat {
@@ -578,7 +588,7 @@ body {
     margin-bottom: 10px;
     padding: 1rem;
     border-radius: 12px;
-    background-color: #121212;
+    background-color: var(--risu-message-card);
 }
 
 .default-chat-screen.metatron-chat-theme .risu-chat > div:first-child {

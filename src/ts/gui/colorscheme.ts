@@ -384,18 +384,44 @@ function readableOn(surface: string, color: string): string {
 
 /** `gray-200`, the darker end of the bubbles that Mobile Chat and CardBoard draw under every scheme. */
 const bubbleColor = "#e5e7eb";
+/** The Metatron theme's cards under a dark scheme: `--risu-message-card` in `src/styles.css`. */
+const darkCardColor = "#121212";
+
+/**
+ * The type of the cards the app draws behind messages: the scheme's. A person's own text color that reads better on
+ * the dark cards keeps them under a light scheme too, where it was chosen for them.
+ */
+function messageCards(customCSS: string): "dark" | "light" {
+    const scheme = settings.ui.colorScheme ?? defaultColorScheme;
+    const ownText =
+        /--FontColorStandard\s*:\s*(#[0-9a-f]{6})\b/i.exec(customCSS)?.[1] ??
+        (settings.ui.textTheme === "custom" ? settings.ui.customTextTheme.FontColorStandard : "");
+    if ((contrast(darkCardColor, ownText) ?? 0) > (contrast(scheme.darkbg, ownText) ?? 0)) return "dark";
+    return schemeType(scheme);
+}
 
 /**
  * What a message row is drawn on: the type of that surface, and the text colors that have to differ from the page's
  * there, as inline declarations. Colors a person set stay theirs: a custom text theme, and what `customCSS` declares.
  */
-export function messageSurface(bubble: boolean, customCSS: string): { type: "dark" | "light"; style: string } {
+export function messageSurface(
+    place: "bubble" | "transcript" | "bookmarks",
+    customCSS: string,
+): { type: "dark" | "light"; style: string } {
     const scheme = settings.ui.colorScheme ?? defaultColorScheme;
     const page = schemeType(scheme);
+    let type: "dark" | "light" = page;
+    let surface = "";
     // CSS that names the bubble's grays has recolored it, and was written for the page's colors.
-    if (!bubble || /\bgray-[123]00\b/.test(customCSS)) return { type: page, style: "" };
+    if (place === "bubble" && !/\bgray-[123]00\b/.test(customCSS)) {
+        type = "light";
+        surface = bubbleColor;
+    } else if (place === "transcript" && settings.ui.theme === "metatron") {
+        type = messageCards(customCSS);
+        surface = type === "light" ? scheme.darkbg : darkCardColor;
+    }
+    if (surface === "" || (type === "dark" && page === "dark")) return { type, style: "" };
 
-    const type = "light";
     const colors: Record<string, string> = {};
     if (type !== page) {
         for (const [name, color] of Object.entries(textColors[settings.ui.textTheme]?.[type] ?? {})) {
@@ -408,7 +434,7 @@ export function messageSurface(bubble: boolean, customCSS: string): { type: "dar
         const color =
             name === "darkbutton"
                 ? labels.darkbutton
-                : readableOn(bubbleColor, readableOn(labels.darkbutton, labels[name]));
+                : readableOn(surface, readableOn(labels.darkbutton, labels[name]));
         if (color !== scheme[name]) colors[`--color-${name}`] = color;
     }
     return {
@@ -466,4 +492,5 @@ export function updateTextThemeAndCSS() {
     } else {
         CustomCSSStore.set("");
     }
+    root.toggleAttribute("data-light-message-cards", messageCards(get(CustomCSSStore)) === "light");
 }

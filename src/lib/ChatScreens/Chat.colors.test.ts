@@ -46,7 +46,7 @@ interface Rule {
     declarations: Map<string, string>;
 }
 
-const colorProperty = /^(?:--.*|color|background-(?:color|image)|opacity|filter)$/;
+const colorProperty = /^(?:--.*|color|background-(?:color|image)|border-top|opacity|filter)$/;
 
 const over = ([red, green, blue, alpha]: Color, below: Color): Color => [
     red * alpha + below[0] * (1 - alpha),
@@ -429,6 +429,7 @@ function readRow(): Reading[] {
 }
 
 const lightSchemes = colorSchemeList.filter((name) => colorSchemePresets[name].type === "light");
+const darkSchemes = colorSchemeList.filter((name) => colorSchemePresets[name].type === "dark");
 
 /** What cannot be read in the mounted row, over `schemes` and both built-in text color settings. */
 function unreadable(schemes: readonly string[], { labels }: { labels: boolean }) {
@@ -538,4 +539,75 @@ it.each([
     changeColorScheme("default");
     flushSync();
     expect(look("Plain", "‘single’")).toEqual(expected);
+});
+
+/** The line above a card of the Metatron theme. */
+function cardBorder() {
+    const row = target.querySelector(".risu-chat")!;
+    return readStyles(row).value(row.parentElement!, "border-top");
+}
+
+it("reads everything on the cards of the Metatron theme under every light color scheme", async () => {
+    await render("metatron");
+    expect(unreadable(lightSchemes, { labels: true })).toEqual([]);
+    for (const name of lightSchemes) {
+        changeColorScheme(name);
+        flushSync();
+        const { darkbg, darkBorderc } = colorSchemePresets[name];
+        expect([look("Plain"), cardBorder()]).toEqual([[`Plain: #0f172a on ${darkbg}`], `1px solid ${darkBorderc}`]);
+    }
+
+    target.querySelector<HTMLElement>(".chattext")!.click();
+    flushSync();
+    expect(readRow().map(({ text }) => text)).toContain("edit box");
+    expect(unreadable(lightSchemes, { labels: true })).toEqual([]);
+});
+
+it("keeps the dark cards of the Metatron theme under every dark color scheme", async () => {
+    await render("metatron");
+    for (const name of darkSchemes) {
+        changeColorScheme(name);
+        flushSync();
+        const { textcolor, textcolor2 } = colorSchemePresets[name];
+        expect([
+            look("Sender", "Plain", "italic", "bold", "“double”", "‘single’", "link", "1/3"),
+            cardBorder(),
+        ]).toEqual([
+            [
+                `Sender: ${textcolor} on #121212`,
+                "Plain: #fafafa on #121212",
+                "italic: #8C8D93 on #121212",
+                "bold: #fafafa on #121212",
+                "“double”: #FFB86C on #121212",
+                "‘single’: #8BE9FD on #121212",
+                "link: #fff on #121212",
+                `1/3: ${textcolor2} on #121212`,
+            ],
+            "1px solid #222222",
+        ]);
+    }
+});
+
+it.each([
+    ["a custom text theme", "custom", "#f8f8f2", "", "#121212"],
+    ["custom CSS", "standard", "#f8f8f2", ":root { --FontColorStandard: #f8f8f2 !important; }", "#121212"],
+    ["a custom text theme in a dark color", "custom", "#101010", "", "#f0f0f0"],
+])("draws the Metatron theme's cards for the text color of %s", async (_name, textTheme, color, customCSS, card) => {
+    await render("metatron");
+    settings.ui.textTheme = textTheme;
+    settings.ui.customCSS = customCSS;
+    settings.ui.customTextTheme = {
+        FontColorStandard: color,
+        FontColorItalic: "#8C8D93",
+        FontColorBold: "#f8f8f2",
+        FontColorItalicBold: "#8C8D93",
+        FontColorQuote1: "#8BE9FD",
+        FontColorQuote2: "#FFB86C",
+    };
+    changeColorScheme("light");
+    flushSync();
+    expect(look("Plain")).toEqual([`Plain: ${color} on ${card}`]);
+    // The rest of the row follows the card, so that it can be read beside the person's own text.
+    const rest = readRow().filter(({ text }) => !["italic", "bold", "both", "‘single’", "“double”"].includes(text));
+    expect(rest.filter(({ contrast }) => contrast < READABLE)).toEqual([]);
 });
