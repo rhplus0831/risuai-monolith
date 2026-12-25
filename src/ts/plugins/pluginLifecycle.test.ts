@@ -550,8 +550,11 @@ describe("plugin reload lifecycle", () => {
             expect(pluginHooks.editinput.size).toBe(1);
             expect(pluginHooks.replacerbeforeRequest.size).toBe(1);
             expect(pluginHooks.chatOutput.size).toBe(1);
-            expect(getTTSPreprocessors()).toEqual([fresh]);
-            expect(getTTSPostprocessors()).toEqual([fresh]);
+            const speech = [getTTSPreprocessors(), getTTSPostprocessors()];
+            expect(speech.map((hooks) => hooks.length)).toEqual([1, 1]);
+            for (const [hook] of speech) (hook as (context: unknown) => unknown)({});
+            expect(fresh).toHaveBeenCalledTimes(2);
+            fresh.mockClear();
             expect(bodyIntercepterStore).toHaveLength(1);
             for (const menu of menus) expect(menu).toHaveLength(1);
             expect(storageRegistration).toHaveBeenCalledTimes(1);

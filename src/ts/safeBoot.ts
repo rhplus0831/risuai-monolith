@@ -22,7 +22,8 @@ import { SafeModeStore } from "./stores.svelte";
  *   boot's increment was written, both categories turn off before the theme runs. A failed write leaves only the
  *   `?safe` categories off, so a stale count cannot force later boots into safe mode while writes fail. Two boots
  *   that reached user content and did not settle make the third safe. A boot that settles removes only the record it
- *   wrote, so another tab's newer write or a storage error can leave one in place.
+ *   wrote, so another tab's newer write or a storage error can leave one in place. A page closed while a plugin's
+ *   permission question is open removes it too, unless something failed: the person left the question, not a broken page.
  * - The notice: one `alertNormal` at the content stage when anything is off, naming what is off, why when the
  *   counter tripped it, and how to leave. A boot that fails before its content stage with `?safe` categories already
  *   off shows it from its catch (`bootErrorWithSafeBootHint`).
@@ -136,6 +137,16 @@ export function createSafeBoot(deps: SafeBootDeps) {
         failed = true;
     }
 
+    /** Only this boot's own record: a newer attempt of another tab stays counted. */
+    function clearRecord() {
+        try {
+            const storage = deps.storage();
+            if (written !== null && storage?.getItem(SAFE_BOOT_KEY) === written) {
+                storage.removeItem(SAFE_BOOT_KEY);
+            }
+        } catch {}
+    }
+
     function notice() {
         if (noticed || off.size === 0) {
             return;
@@ -244,17 +255,12 @@ export function createSafeBoot(deps: SafeBootDeps) {
                     return;
                 }
                 settled = true;
-                if (written === null) {
-                    return;
-                }
-                try {
-                    const storage = deps.storage();
-                    // Only this boot's own record: a newer attempt of another tab stays counted.
-                    if (storage && storage.getItem(SAFE_BOOT_KEY) === written) {
-                        storage.removeItem(SAFE_BOOT_KEY);
-                    }
-                } catch {}
+                clearRecord();
             }, SAFE_BOOT_SETTLE_MS);
+        },
+        /** The page closes while a plugin's question is open. */
+        closedAtQuestion() {
+            if (!failed) clearRecord();
         },
         /** For the boot's error alert: shows the notice if the boot failed before its content stage. */
         noticeOnFailure: notice,
@@ -297,6 +303,9 @@ export const startSafeBootSettleWindow = (check: {
     guests: Promise<boolean>;
     stopFollowingGuests?(): void;
 }) => safeBoot.startSettleWindow(check);
+
+/** Keeps a page closed at a plugin's open question from counting as a failed boot (`src/ts/plugins/apiV3/v3.svelte.ts`). */
+export const safeBootClosedAtQuestion = () => safeBoot.closedAtQuestion();
 
 /** The address of a safe boot (home, both categories off). */
 export function safeBootUrl(): string {

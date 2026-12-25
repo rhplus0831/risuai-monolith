@@ -256,6 +256,9 @@ replacers, script modes, body interceptors, `chatOutput`, providers and plugin M
   and pending checks.
 - A No is kept in `PluginPermissionGrants.refused` until a new script, a reset or a saved permission list. Escape is not
   saved: `declinedQuestions` in `v3.svelte.ts` keeps it for the page load, across plugin reloads.
+- An open question holds a hook for `HOOK_QUESTION_MS` at most, and the plugin's own code and providers until the answer
+  (`checkPluginConsent`). `SandboxHost.countAsStarted` then lets boot, takeover and Remote Host go on. A grant due for
+  reconfirmation counts while its question is open. `onPermissionAnswersAdded` applies answers from other devices.
 - `PluginPermissionGrants.allowPrivateNetwork` defaults to false. Plugin Settings exposes its switch outside plugin
   database APIs. Plugin reset and `cleanPluginPermissionGrants` revoke per-host grants (`${scriptHash}_fetch_${host}`).
 - `resetPluginPermissions` covers installed and loaded scripts. Settings reloads even on failure. Other tabs running

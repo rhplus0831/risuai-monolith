@@ -6,7 +6,13 @@ import { chatMemoryAlgorithm, chatMemoryMode } from "../../../../shared/chatMemo
 import { selectedCharacter, characterList } from "../../storage/characterStore.svelte";
 import { isArchivedGroup } from "../../storage/archivedGroup";
 import { settings } from "../../storage/settingsViews.svelte";
-import { allowedDbKeys, handlePluginInstallViaPlugin, loadPlugins, type RisuPlugin } from "../plugins.svelte";
+import {
+    allowedDbKeys,
+    handlePluginInstallViaPlugin,
+    loadPlugins,
+    reloadPluginsWhenIdle,
+    type RisuPlugin,
+} from "../plugins.svelte";
 import {
     clearPluginProviders,
     createPluginHookSets,
@@ -190,6 +196,7 @@ import {
 } from "src/ts/stores.svelte";
 import { v4 } from "uuid";
 import { sleep } from "src/ts/util";
+import { safeBootClosedAtQuestion } from "src/ts/safeBoot";
 import {
     alertConfirm,
     alertConfirmWithChecklist,
@@ -215,6 +222,7 @@ import {
     hasPermissionRefusal,
     hasPermissionRefusals,
     hasStandingGrant,
+    onPermissionAnswersAdded,
     onPermissionGrantsRemoved,
     recordPermissionGrants,
     recordPermissionRefusal,
@@ -851,11 +859,14 @@ export type PluginInstanceRecord = {
     readonly hooks: PluginHookSets;
     /** Cleanup of what this instance registered, in registration order; the first entry fences later registrations. */
     readonly unloadCallbacks: Function[];
+    /** Hooks of this instance the app waits for now, and its provider functions, which may wait for an answer. */
+    runningHooks: number;
+    runningProviders: number;
 };
 
 /** A record for an instance that registers into `hooks`: `pluginHooks`, which every hook reader walks, unless given. */
 export function createPluginInstanceRecord(hooks: PluginHookSets = pluginHooks): PluginInstanceRecord {
-    return { contextOwner: {}, hooks, unloadCallbacks: [] };
+    return { contextOwner: {}, hooks, unloadCallbacks: [], runningHooks: 0, runningProviders: 0 };
 }
 
 const addPluginUnloadCallback = (instance: PluginInstanceRecord, callback: Function) => {
@@ -1039,21 +1050,25 @@ function hostHookSettled(name: string) {
     notifyPluginActivity(name);
 }
 
-/** Runs a hook invocation counted as plugin work until it returns or, for a promise, settles. */
-function trackHostHook<T>(name: string, run: () => T): T {
+/** Runs a hook invocation counted as plugin work, and in `instance`, until it returns or, for a promise, settles. */
+function trackHostHook<T>(name: string, instance: PluginInstanceRecord, run: () => T): T {
+    const settled = () => {
+        instance.runningHooks--;
+        hostHookSettled(name);
+    };
     hostHookStarted(name);
+    instance.runningHooks++;
     let result: T;
     try {
         result = run();
     } catch (error) {
-        hostHookSettled(name);
+        settled();
         throw error;
     }
     if (result && typeof (result as { then?: unknown }).then === "function") {
-        const settled = () => hostHookSettled(name);
         Promise.resolve(result).then(settled, settled);
     } else {
-        hostHookSettled(name);
+        settled();
     }
     return result;
 }
@@ -1136,19 +1151,54 @@ type StorageDiscardedEvent = {
 const permissionAnswers = new Map<string, { granted: boolean; grantKey: string }>();
 /**
  * Questions of this page load answered No or closed without an answer, by plugin and grant key. An unload keeps
- * them, so a plugin cannot bring a question back by reloading itself; a reset or a saved permission list ends them.
+ * them, so a plugin cannot bring a question back by reloading itself; a reset, a saved permission list or a later
+ * Yes from another device ends them.
  */
-const declinedQuestions = new Set<string>();
+const declinedQuestions = new Map<string, "no" | "closed">();
 const permissionResetGenerations = new Map<string, number>();
-const activePermissionCancels = new Map<string, Set<() => void>>();
+
+/** `closed`: Escape, or a question cancelled by a reset or unload. `saved`: answered on another page or device. */
+type ConsentAnswer = "yes" | "no" | "closed" | "saved";
+type OpenQuestion = {
+    pluginName: string;
+    openedAt: number;
+    /** What an answer saved elsewhere brings: the grant key, and the grant's time when the question renews a Yes. */
+    keys: readonly string[];
+    settle: (answer: ConsentAnswer) => void;
+};
+/** Permission questions shown or queued now, the oldest first. */
+const openQuestions = new Set<OpenQuestion>();
 const permissionAnswerKey = (pluginName: string, permission: string) => `${pluginName}\u0000${permission}`;
+
+globalThis.addEventListener?.("pagehide", () => {
+    if (openQuestions.size > 0) safeBootClosedAtQuestion();
+});
 
 function bumpPermissionGeneration(pluginName: string) {
     permissionResetGenerations.set(pluginName, (permissionResetGenerations.get(pluginName) ?? 0) + 1);
-    const cancels = activePermissionCancels.get(pluginName);
-    activePermissionCancels.delete(pluginName);
-    for (const cancel of cancels ?? []) cancel();
+    for (const question of [...openQuestions]) {
+        if (question.pluginName === pluginName) question.settle("closed");
+    }
 }
+
+// An answer given on another page or device counts here at once. What this page answered itself matches already.
+onPermissionAnswersAdded((keys) => {
+    for (const question of [...openQuestions]) {
+        if (question.keys.some((key) => keys.has(key))) question.settle("saved");
+    }
+    for (const key of [...declinedQuestions.keys()]) {
+        const grantKey = key.slice(key.lastIndexOf("\u0000") + 1);
+        if (keys.has(grantKey) && hasPermissionGrant(grantKey)) declinedQuestions.delete(key);
+    }
+    let changed = false;
+    for (const [key, { granted, grantKey }] of permissionAnswers) {
+        if (!keys.has(grantKey) || hasPermissionGrant(grantKey) === granted) continue;
+        permissionAnswers.delete(key);
+        changed = true;
+    }
+    // What the plugin could not register, or registered with the old answer, follows with a new start.
+    if (changed) void reloadPluginsWhenIdle();
+});
 
 onPermissionGrantsRemoved((removed, resetPlugins) => {
     for (const name of resetPlugins) {
@@ -1170,8 +1220,9 @@ const forgetPluginPermissions = (pluginName: string, unloading = false) => {
     }
 };
 
-const questionDeclined = (pluginName: string, grantKey: string) =>
-    declinedQuestions.has(permissionAnswerKey(pluginName, grantKey)) || hasPermissionRefusal(grantKey);
+/** Whether a No stands against this grant key. A No of this page also counts while its save is under way or failed. */
+const questionRefused = (pluginName: string, grantKey: string) =>
+    declinedQuestions.get(permissionAnswerKey(pluginName, grantKey)) === "no" || hasPermissionRefusal(grantKey);
 
 const scriptHash = (script: string) => hasher(new TextEncoder().encode(script));
 
@@ -1309,7 +1360,7 @@ export async function reviewPluginPermissions(
     );
     const declined =
         [...hashes].some((each) => hasPermissionRefusals(`${each}_`)) ||
-        [...declinedQuestions].some((key) => key.startsWith(`${name}\u0000`));
+        [...declinedQuestions.keys()].some((key) => key.startsWith(`${name}\u0000`));
     if (saved && !declined) return false;
 
     bumpPermissionGeneration(name);
@@ -1336,58 +1387,99 @@ export async function reviewPluginPermissions(
     return true;
 }
 
-/** Checks still deciding, by plugin, permission, reset generation and reconfirm mode. */
-const pendingPermissionChecks = new Map<string, Promise<boolean>>();
+/** A question holds a hook only until it has been open this long: the server ends a hook's callback after 60 seconds. */
+const HOOK_QUESTION_MS = 20_000;
+/** Permissions some calls ask about again after three days: every Yes to them is dated, whichever call asked. */
+const reconfirmedPermissions = new Set(["db", "dbWrite", "replacer", "provider", "inlay"]);
+
+/** Whether a check asks nobody (every check of a chat instance), holds a hook for a while, or waits for the answer. */
+type ConsentMode = "silent" | "hook" | "wait";
+
+/** `asked` resolves once a question holds the check. `refusedStart`: that lasted too long for a plugin still starting. */
+type PendingCheck = { answer: Promise<boolean>; asked: Promise<void>; refusedStart?: boolean };
+/** Checks still deciding, by plugin, permission and reset generation. */
+const pendingPermissionChecks = new Map<string, PendingCheck>();
 
 /**
  * Whether the plugin holds a permission, or may reach a server (`fetch_<host>`), asking when that is open.
  * Uses page-cached answers until unload, reset, or revocation. On an uncached check, a grant in the
- * server-owned `pluginPermissions` resource avoids a prompt unless reconfirmation is required;
- * `"periodically"` asks again when the last grant is older than three days, except for a standing
- * grant (given from the settings permission list). A No is kept in the same resource and not asked again;
- * a question closed with Escape counts as refused for this page load. A reset learned locally, through a
- * live update, or on a write conflict invalidates pending consent; unload does too. Invalidated grants neither
- * persist nor remain cached, including while the consent write waits in the permission store's queue.
- * Calls of one plugin for the same permission and reconfirm mode share one check while it decides,
- * so a plugin that repeats a call behind an open prompt opens no second prompt.
+ * server-owned `pluginPermissions` resource counts; `"periodically"` asks about it again when it is older
+ * than three days, except for a standing grant (given from the settings permission list), and the call goes
+ * on meanwhile: only a No takes the grant back, and restarts the plugins. A No is kept in the same resource
+ * and not asked again; a question closed with Escape is not asked again in this page load, and without a
+ * grant counts as refused. A reset learned locally, through a live update, or on a write conflict invalidates
+ * pending consent; unload does too. Invalidated grants neither persist nor remain cached, including while the
+ * consent write waits in the permission store's queue. An answer saved on another device closes the question.
+ * Calls of one plugin for the same permission share one check while it decides, so a plugin that repeats a
+ * call behind an open prompt opens no second prompt.
  *
- * A `silent` check (every check of a chat instance) asks nobody and changes nothing (`silentPluginConsent`).
+ * A `hook` check is refused, uncached, once the oldest open question of any plugin has been open for
+ * `HOOK_QUESTION_MS`; its question stays open for the next call. A plugin whose call a question holds counts as
+ * started. A `silent` check asks nobody and changes nothing (`silentPluginConsent`).
  */
 const checkPluginConsent = (
     plugin: PluginIdentity,
     permission: string,
     prompt: () => string,
     reconfirm: boolean | "periodically",
-    silent: boolean,
+    mode: ConsentMode,
 ): Promise<boolean> => {
-    if (silent) return silentPluginConsent(plugin, permission);
-    const answered = permissionAnswers.get(permissionAnswerKey(plugin.name, permission));
+    if (mode === "silent") return silentPluginConsent(plugin, permission);
+    const answerKey = permissionAnswerKey(plugin.name, permission);
+    const answered = permissionAnswers.get(answerKey);
     if (answered !== undefined) return Promise.resolve(answered.granted);
     const generation = permissionResetGenerations.get(plugin.name) ?? 0;
-    const pendingKey = [plugin.name, permission, generation, reconfirm].join("\u0000");
-    const pending = pendingPermissionChecks.get(pendingKey);
-    if (pending) return pending;
-    const check = decidePluginConsent(plugin, permission, prompt, reconfirm, generation).finally(() => {
-        if (pendingPermissionChecks.get(pendingKey) === check) pendingPermissionChecks.delete(pendingKey);
+    const pendingKey = [plugin.name, permission, generation].join("\u0000");
+    const check = pendingPermissionChecks.get(pendingKey) ?? ({} as PendingCheck);
+    if (!check.answer) {
+        let ask!: () => void;
+        check.asked = new Promise((resolve) => (ask = resolve));
+        check.answer = decidePluginConsent(plugin, permission, prompt, reconfirm, generation, ask)
+            .then((granted) => {
+                if (granted && check.refusedStart) void reloadPluginsWhenIdle();
+                return granted;
+            })
+            .finally(() => {
+                if (pendingPermissionChecks.get(pendingKey) === check) pendingPermissionChecks.delete(pendingKey);
+            });
+        pendingPermissionChecks.set(pendingKey, check);
+    }
+    const host = getV3PluginInstance(plugin.name)?.host;
+    void check.asked.then(() => host?.countAsStarted?.());
+    if (mode === "wait") return check.answer;
+    const outOfTime = check.asked.then(hookPatienceEnds).then(() => {
+        // While a hook runs, the plugin's own start looks like one. A late Yes then starts the plugin again.
+        if (host?.isStarting?.()) check.refusedStart = true;
+        // A Yes given in time counts even while its save is still under way.
+        return permissionAnswers.get(answerKey)?.granted === true;
     });
-    pendingPermissionChecks.set(pendingKey, check);
-    return check;
+    return Promise.race([check.answer, outOfTime]);
 };
+
+/** Resolves once the oldest open question has been open for `HOOK_QUESTION_MS`, or when none is open. */
+async function hookPatienceEnds(): Promise<void> {
+    while (true) {
+        const [oldest] = openQuestions;
+        const left = oldest ? oldest.openedAt + HOOK_QUESTION_MS - Date.now() : 0;
+        if (left <= 0) return;
+        await sleep(left);
+    }
+}
 
 /** A named permission. Rejects unknown names before consulting grants or prompting. */
 const getPluginPermission = (
     plugin: PluginIdentity,
     permissionDesc: PluginPermission,
-    reconfirm: boolean | "periodically" = false,
-    silent = false,
+    reconfirm: boolean | "periodically",
+    mode: ConsentMode,
 ): Promise<boolean> => {
     if (!Object.hasOwn(permissionConsentTexts, permissionDesc)) return Promise.resolve(false);
     const prompt = () => permissionConsentTexts[permissionDesc]().replace("{}", plugin.name);
-    return checkPluginConsent(plugin, permissionDesc, prompt, reconfirm, silent);
+    return checkPluginConsent(plugin, permissionDesc, prompt, reconfirm, mode);
 };
 
-const getPluginFetchPermission = (plugin: PluginIdentity, host: string, silent = false): Promise<boolean> =>
-    checkPluginConsent(plugin, `fetch_${host}`, () => language.pluginFetchConsent(plugin.name, host), false, silent);
+const getPluginFetchPermission = (plugin: PluginIdentity, host: string, mode: ConsentMode): Promise<boolean> =>
+    checkPluginConsent(plugin, `fetch_${host}`, () => language.pluginFetchConsent(plugin.name, host), false, mode);
 
 /**
  * A check that opens no prompt: the page's answer when there is one, else whether the script holds a
@@ -1405,61 +1497,59 @@ const silentPluginConsent = async (plugin: PluginIdentity, permission: string): 
     const answeredMeanwhile = permissionAnswers.get(answerKey);
     if (answeredMeanwhile !== undefined) return answeredMeanwhile.granted;
     if (generation !== (permissionResetGenerations.get(plugin.name) ?? 0)) return false;
-    return !questionDeclined(plugin.name, grantKey) && hasPermissionGrant(grantKey);
+    return !questionRefused(plugin.name, grantKey) && hasPermissionGrant(grantKey);
 };
-
-/** `closed`: Escape, or a question cancelled by a reset or unload. */
-type ConsentAnswer = "yes" | "no" | "closed";
 
 async function confirmPluginConsent(
     pluginName: string,
     prompt: string,
+    keys: readonly string[],
     isCurrent: () => boolean,
 ): Promise<ConsentAnswer> {
     const { value: confirmed, dialog } = openAlertDialog(() => alertConfirm(prompt, language.pluginConsentNote));
-    let cancel!: () => void;
-    const cancelled = new Promise<ConsentAnswer>((resolve) => {
-        cancel = () => {
+    let settle!: OpenQuestion["settle"];
+    const settled = new Promise<ConsentAnswer>((resolve) => {
+        settle = (answer) => {
             dialog?.cancel();
-            resolve("closed");
+            resolve(answer);
         };
     });
-    const cancels = activePermissionCancels.get(pluginName) ?? new Set<() => void>();
-    activePermissionCancels.set(pluginName, cancels);
-    cancels.add(cancel);
+    const question: OpenQuestion = { pluginName, openedAt: Date.now(), keys, settle };
+    openQuestions.add(question);
     const answer = async (): Promise<ConsentAnswer> => {
         if (await confirmed) return "yes";
         // Only the No button closes the dialog with "no": Escape must not decide for later pages and devices.
         return (await dialog?.closed) === "" ? "closed" : "no";
     };
     try {
-        if (!isCurrent()) cancel();
-        return await Promise.race([answer(), cancelled]);
+        if (!isCurrent()) settle("closed");
+        return await Promise.race([answer(), settled]);
     } finally {
-        cancels.delete(cancel);
-        if (cancels.size === 0 && activePermissionCancels.get(pluginName) === cancels)
-            activePermissionCancels.delete(pluginName);
+        openQuestions.delete(question);
     }
 }
 
-/** One uncached check of `checkPluginConsent`, begun at reset generation `generation`. */
+/**
+ * One uncached check of `checkPluginConsent`, begun at reset generation `generation`. Calls `asked` when its
+ * question holds the call; a question about a grant that is due opens beside it.
+ */
 const decidePluginConsent = async (
     plugin: PluginIdentity,
     permission: string,
     prompt: () => string,
     reconfirm: boolean | "periodically",
     generation: number,
-) => {
+    asked: () => void,
+): Promise<boolean> => {
     const isCurrent = () => generation === (permissionResetGenerations.get(plugin.name) ?? 0);
     const answerKey = permissionAnswerKey(plugin.name, permission);
     const lastGrantTimeKey = plugin.name + "_" + permission + "_lastGrantTime";
 
     const grantKey = (await plugin.permissionHash()) + `_${permission}`;
     if (!isCurrent()) return false;
-    if (questionDeclined(plugin.name, grantKey)) {
-        permissionAnswers.set(answerKey, { granted: false, grantKey });
-        return false;
-    }
+    const refused = questionRefused(plugin.name, grantKey);
+    const held = !refused && hasPermissionGrant(grantKey);
+    const ask = () => askPluginConsent(plugin, permission, prompt(), grantKey, held, isCurrent);
 
     let requiresReconfirm = false;
     if (reconfirm === "periodically") {
@@ -1473,12 +1563,30 @@ const decidePluginConsent = async (
         requiresReconfirm = true;
     }
 
-    if (!requiresReconfirm && hasPermissionGrant(grantKey)) {
-        permissionAnswers.set(answerKey, { granted: true, grantKey });
-        return true;
+    const declined = declinedQuestions.has(permissionAnswerKey(plugin.name, grantKey));
+    if (held || refused || declined) {
+        permissionAnswers.set(answerKey, { granted: held, grantKey });
+        if (held && requiresReconfirm && !declined) ask().catch(console.error);
+        return held;
     }
+    const answer = ask();
+    asked();
+    return answer;
+};
 
-    const reply = await confirmPluginConsent(plugin.name, prompt(), isCurrent);
+/** Opens the question and takes in its answer. `held`: it is about a grant that is due and counts meanwhile. */
+const askPluginConsent = async (
+    plugin: PluginIdentity,
+    permission: string,
+    prompt: string,
+    grantKey: string,
+    held: boolean,
+    isCurrent: () => boolean,
+): Promise<boolean> => {
+    const answerKey = permissionAnswerKey(plugin.name, permission);
+    const lastGrantTimeKey = plugin.name + "_" + permission + "_lastGrantTime";
+    const keys = held ? [grantKey, lastGrantTimeKey] : [grantKey];
+    const reply = await confirmPluginConsent(plugin.name, prompt, keys, isCurrent);
     if (!isCurrent()) return false;
     if (reply === "yes") {
         const answer = { granted: true, grantKey };
@@ -1487,7 +1595,9 @@ const decidePluginConsent = async (
             await recordPermissionGrants(
                 {
                     grants: [grantKey],
-                    lastGrantTime: reconfirm === "periodically" ? { [lastGrantTimeKey]: Date.now() } : undefined,
+                    lastGrantTime: reconfirmedPermissions.has(permission)
+                        ? { [lastGrantTimeKey]: Date.now() }
+                        : undefined,
                 },
                 isCurrent,
             );
@@ -1499,8 +1609,9 @@ const decidePluginConsent = async (
         if (!stillCurrent && permissionAnswers.get(answerKey) === answer) permissionAnswers.delete(answerKey);
         return stillCurrent;
     }
-    permissionAnswers.set(answerKey, { granted: false, grantKey });
-    declinedQuestions.add(permissionAnswerKey(plugin.name, grantKey));
+    if (reply !== "saved") declinedQuestions.set(permissionAnswerKey(plugin.name, grantKey), reply);
+    const granted = !questionRefused(plugin.name, grantKey) && hasPermissionGrant(grantKey);
+    permissionAnswers.set(answerKey, { granted, grantKey });
     if (reply === "no") {
         // The refused call does not wait for the save. Only a reset voids the No, not an unload of the plugin.
         const resets = getPermissionResetCount(plugin.name);
@@ -1508,8 +1619,10 @@ const decidePluginConsent = async (
         recordPermissionRefusal(grantKey, lastGrantTimeKey, stands).catch((error) => {
             console.error(`[RisuAI Plugin: ${plugin.name}] Could not save the refused permission:`, error);
         });
+        // What the plugin registered under the Yes it had goes with a new start.
+        if (held) void reloadPluginsWhenIdle();
     }
-    return false;
+    return granted;
 };
 
 const urlBlacklist = ["risuai.xyz", "risuai.net", "sionyw.com"];
@@ -1554,7 +1667,7 @@ function resolvePluginFetchUrl(url: string): URL {
     }
 }
 
-async function ensurePluginFetchAllowed(identity: PluginIdentity, url: string, silent: boolean): Promise<void> {
+async function ensurePluginFetchAllowed(identity: PluginIdentity, url: string, mode: ConsentMode): Promise<void> {
     const parsed = resolvePluginFetchUrl(url);
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
         throw new Error(`Unsupported plugin fetch protocol: ${parsed.protocol}`);
@@ -1568,7 +1681,7 @@ async function ensurePluginFetchAllowed(identity: PluginIdentity, url: string, s
         .toLowerCase()
         .replace(/^\[|\]$/g, "")
         .replace(/\.+$/, "");
-    const allowed = await getPluginFetchPermission(identity, normalizedHost, silent);
+    const allowed = await getPluginFetchPermission(identity, normalizedHost, mode);
     if (!allowed) {
         throw new Error(`Permission denied for plugin "${identity.name}" to access host "${normalizedHost}".`);
     }
@@ -3523,8 +3636,8 @@ const setPluginDatabase = async (
 };
 
 /**
- * The install handler of an instance that may open no dialog: every installation is answered as
- * the user's "no" would answer it, so nothing is installed and the installed plugins stay.
+ * The install handler where no dialog may open or hold the call (a chat instance, a hook): every installation
+ * is answered as the user's "no" would answer it, so nothing is installed and the installed plugins stay.
  */
 const declinePluginInstalls: typeof handlePluginInstallViaPlugin = async () => [];
 
@@ -3664,9 +3777,16 @@ export const makeRisuaiAPIV3 = (
             },
         };
     };
-    /** Every permission check of this API: a chat instance's are silent. */
+    /** Read when a call arrives. Like the hook context, a click in the plugin's window while a hook runs counts as the hook. */
+    const consentMode = (): ConsentMode => {
+        if (chat) return "silent";
+        return instance.runningHooks > 0 && instance.runningProviders === 0 ? "hook" : "wait";
+    };
+    /** Every permission check of this API. */
     const permission = (permissionDesc: PluginPermission, reconfirm: boolean | "periodically" = false) =>
-        getPluginPermission(identity, permissionDesc, reconfirm, chat !== undefined);
+        getPluginPermission(identity, permissionDesc, reconfirm, consentMode());
+    /** The installation prompt waits for the person: only where a question may. */
+    const installHandler = () => (consentMode() === "wait" ? handlePluginInstallViaPlugin : declinePluginInstalls);
     /**
      * The target of a selection-dependent call, read on the method's first line: the innermost hook
      * in flight; else a chat instance's own chat with its binding as it is now, refused (as a hook's
@@ -3806,6 +3926,7 @@ export const makeRisuaiAPIV3 = (
         if (refuseTransformWrite(api)) return;
         const context = targetContext();
         const scope = context ?? settingsWriteScope();
+        const confirmInstalls = installHandler();
         const safety = writeSafety();
         if (typeof newDb?.[PLUGIN_STORAGE_REVISION] === "number")
             safety.storageRevision = newDb[PLUGIN_STORAGE_REVISION];
@@ -3863,7 +3984,6 @@ export const makeRisuaiAPIV3 = (
         if (api === "setDatabaseLite") {
             await setPluginDatabaseLite(newDb, context, scope, targets, owners, unchangedChats, safety);
         } else {
-            const confirmInstalls = chat ? declinePluginInstalls : handlePluginInstallViaPlugin;
             await setPluginDatabase(newDb, context, scope, targets, owners, unchangedChats, confirmInstalls, safety);
         }
         return options ? safety.result : undefined;
@@ -3874,7 +3994,7 @@ export const makeRisuaiAPIV3 = (
             return cached as unknown as F;
         }
         const wrapped = (...args: unknown[]) =>
-            trackHostHook(identity.name, () => {
+            trackHostHook(identity.name, instance, () => {
                 const context = takeHandoff();
                 if (!context) {
                     return hook(...args);
@@ -3901,7 +4021,7 @@ export const makeRisuaiAPIV3 = (
             );
             assertFetchMayStart(callSignal);
             assertPluginUrlAllowed(url);
-            await ensurePluginFetchAllowed(identity, url, chat !== undefined);
+            await ensurePluginFetchAllowed(identity, url, consentMode());
             assertFetchMayStart(callSignal);
 
             //scan headers
@@ -3920,7 +4040,7 @@ export const makeRisuaiAPIV3 = (
             const callSignal = hostCallSignal();
             assertFetchMayStart(callSignal);
             assertPluginUrlAllowed(url);
-            await ensurePluginFetchAllowed(identity, url, chat !== undefined);
+            await ensurePluginFetchAllowed(identity, url, consentMode());
             assertFetchMayStart(callSignal);
 
             // Normalize both sandbox-supported forms before scanning or logging their names.
@@ -4022,6 +4142,7 @@ export const makeRisuaiAPIV3 = (
                 const exit = context ? enterContext(contextOwner, context) : undefined;
                 // Plugin work from here, the permission prompt included (no guest callback is pending yet).
                 hostHookStarted(identity.name);
+                instance.runningProviders++;
                 try {
                     const conf = await permission("provider", "periodically");
                     if (!conf) {
@@ -4039,6 +4160,7 @@ export const makeRisuaiAPIV3 = (
                     return await func(arg, abortSignal);
                 } finally {
                     exit?.();
+                    instance.runningProviders--;
                     hostHookSettled(identity.name);
                 }
             }),
@@ -4056,13 +4178,15 @@ export const makeRisuaiAPIV3 = (
         },
         addTTSPreprocessor: async (func: TTSHookFn<BeforeTTSContext, BeforeTTSResult>) => {
             if (refuseRegistration("addTTSPreprocessor") || chat) return;
-            registerTTSPreprocessor(func);
-            retainCleanup("ttsPre", func, () => unregisterTTSPreprocessor(func));
+            const hook = withContext(func);
+            registerTTSPreprocessor(hook);
+            retainCleanup("ttsPre", func, () => unregisterTTSPreprocessor(hook));
         },
         addTTSPostprocessor: async (func: TTSHookFn<AfterTTSContext, AfterTTSResult>) => {
             if (refuseRegistration("addTTSPostprocessor") || chat) return;
-            registerTTSPostprocessor(func);
-            retainCleanup("ttsPost", func, () => unregisterTTSPostprocessor(func));
+            const hook = withContext(func);
+            registerTTSPostprocessor(hook);
+            retainCleanup("ttsPost", func, () => unregisterTTSPostprocessor(hook));
         },
         addRisuScriptHandler: (name: ScriptMode, func: EditFunction) => {
             if (refuseRegistration("addRisuScriptHandler")) return;
@@ -4276,7 +4400,7 @@ export const makeRisuaiAPIV3 = (
             }
         },
 
-        installPlugin: chat ? declinePluginInstalls : handlePluginInstallViaPlugin,
+        installPlugin: (...args: Parameters<typeof handlePluginInstallViaPlugin>) => installHandler()(...args),
 
         // --- Color Scheme APIs ---
         changeColorScheme: (name: string) => {
@@ -4715,7 +4839,7 @@ export const makeRisuaiAPIV3 = (
             if (chat) return { id };
             bodyIntercepterStore.push({
                 id,
-                callback,
+                callback: withContext(callback),
             });
             retainCleanup("interceptor", id, () => {
                 const index = bodyIntercepterStore.findIndex((item) => item.id === id);

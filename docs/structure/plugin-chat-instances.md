@@ -83,8 +83,8 @@
 - The owner token is the character's. Replacing a chat in place under the same id within that lifetime escapes
   detection. `fixedTargetContext` uses the per-field fallback in `chatDisplayIds` and carries no job callback parent.
 - `PluginInstanceRole` describes the no-UI and silent-permission profile. `SandboxHost.run` with `modals: false` omits
-  `allow-modals`. See `silentPluginPermission` for answer precedence, reset handling and grants due for reconfirmation,
-  and `silentPluginFetchPermission` for per-host consent.
+  `allow-modals`. See `silentPluginConsent` for answer precedence, reset handling and grants due for reconfirmation,
+  per-host consent included.
 - `declinePluginInstalls` handles `installPlugin` and plugin entries passed to the full database setter. See
   [data access](plugin-data-access.md#invariants) for the other keys. The chat role's `loadPlugins` is a no-op.
 - Each instance owns its read tokens (`readOwner` in `makeRisuaiAPIV3`), so a token from the main instance cannot

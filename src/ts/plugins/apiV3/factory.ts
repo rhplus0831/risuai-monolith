@@ -62,8 +62,8 @@ interface RpcMessage {
 }
 
 /**
- * How a guest's start ended (safe boot, `src/ts/safeBoot.ts`): its top-level script settled (`ready`),
- * threw or did not run (`failed`), or the host terminated before either (`stopped`).
+ * How a guest's start ended (safe boot, `src/ts/safeBoot.ts`): its top-level script settled or waits for the
+ * person's answer (`ready`), threw or did not run (`failed`), or the host terminated before either (`stopped`).
  */
 export type GuestStartup = "ready" | "failed" | "stopped";
 
@@ -673,6 +673,16 @@ export class SandboxHost {
 
     constructor(apiFactory: any) {
         this.apiFactory = apiFactory;
+    }
+
+    /** The guest waits for an answer that may never come: for whoever waits for its start, it has started. */
+    public countAsStarted() {
+        this.settleStartup("ready");
+    }
+
+    /** Whether the guest's own top-level script still runs. */
+    public isStarting(): boolean {
+        return !this.scriptSettled && !this.terminated;
     }
 
     /** Called whenever this host may have become idle. */

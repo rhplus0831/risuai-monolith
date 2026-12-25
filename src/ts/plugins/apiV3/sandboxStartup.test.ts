@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 import { additionalSettingsMenu } from "src/ts/stores.svelte";
+import { alertConfirm } from "src/ts/alert";
 import { SandboxHost } from "./factory";
+import { seedPluginPermissions } from "./permissionStore";
 import {
     disposeChatInstance,
     executePluginV3,
@@ -97,6 +99,66 @@ describe("SandboxHost.startup", () => {
         await expect(host.startup).resolves.toBe("ready");
         headers.resolve("answer");
         await vi.waitFor(() => expect(posted.at(-1)).toMatchObject({ type: "RESPONSE", reqId: "fetch" }));
+    });
+});
+
+describe("a plugin whose start asks for a permission", () => {
+    // A page keeps its answers per plugin name.
+    let starts = 0;
+    const plugin = () => ({
+        name: `asks-at-start-${++starts}`,
+        script: "",
+        version: "3.0" as const,
+        arguments: {},
+        realArg: {},
+        argMeta: {},
+        customLink: [],
+    });
+    let answer!: (allowed: boolean) => void;
+
+    /** Starts the plugin, whose script reads the database and has not reported its end; its question is open. */
+    async function startReading() {
+        const asking = plugin();
+        await executePluginV3(asking);
+        send({ type: "CALL_ROOT", reqId: "read", method: "getDatabase", args: [[]] });
+        await vi.waitFor(() => expect(alertConfirm).toHaveBeenCalledTimes(1));
+        return getV3PluginInstance(asking.name)!.host;
+    }
+
+    beforeEach(() => {
+        host.terminate();
+        installFlatDatabaseWithChats({ characters: [] });
+        vi.mocked(alertConfirm)
+            .mockReset()
+            .mockImplementation(() => new Promise<boolean>((resolve) => (answer = resolve)));
+    });
+
+    afterEach(async () => {
+        await loadV3Plugins([]);
+        seedPluginPermissions(undefined);
+    });
+
+    it("counts as started while it waits for the answer, and stays busy", async () => {
+        const asking = await startReading();
+        expect(await pending(asking.startup)).toBe(false);
+        await expect(asking.startup).resolves.toBe("ready");
+        expect(asking.isIdle()).toBe(false);
+        expect(asking.isStarting()).toBe(true);
+        answer(false);
+        await vi.waitFor(() => expect(posted.at(-1)).toMatchObject({ type: "RESPONSE", reqId: "read", result: null }));
+        send({ type: "SCRIPT_SETTLED" });
+        expect(asking.isStarting()).toBe(false);
+    });
+
+    it("reports its own end when the question is about a saved Yes and holds nothing", async () => {
+        // The SHA-256 of the empty script; without a time the Yes is due.
+        const grant = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855_db";
+        seedPluginPermissions({ revision: "r", data: { grants: { [grant]: true }, lastGrantTime: {} } } as any);
+        const reading = await startReading();
+        await vi.waitFor(() => expect(posted.at(-1)).toMatchObject({ type: "RESPONSE", reqId: "read" }));
+        expect(await pending(reading.startup)).toBe(true);
+        send({ type: "SCRIPT_SETTLED", failed: true });
+        await expect(reading.startup).resolves.toBe("failed");
     });
 });
 

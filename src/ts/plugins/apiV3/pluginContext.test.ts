@@ -866,41 +866,52 @@ describe("settings inside a hook", () => {
         expect(preset("a").temperature).toBe(33);
     });
 
-    it("a read and a write keep the hook's preset across the database consents and the install prompt", async () => {
-        const api = await makeApi();
-        let read: unknown;
-        const listener = await listenerOf(api, async () => {
-            read = await api.getDatabase(["temperature"]);
-            await api.setDatabase({
-                plugins: [{ name: "installed-by-hook", script: "x", version: "3.0" }],
-                temperature: 55,
-            });
-        });
-        // From here on the permissions are asked for (the listener was registered under a grant).
-        grants.value = false;
-        const prompts = heldPrompts(3);
-        const running = invokeHook(listener, capturePluginContext(refB1), listenerArg);
+    it.each([
+        ["hook, whose install is declined unasked", 2, []],
+        ["provider function, across its install prompt too", 3, ["installed-meanwhile"]],
+    ] as const)(
+        "a read and a write keep the preset across the database consents of a %s",
+        async (_caller, asks, installed) => {
+            const api = await makeApi();
+            let read: unknown;
+            const work = async () => {
+                read = await api.getDatabase(["temperature"]);
+                await api.setDatabase({
+                    plugins: [{ name: "installed-meanwhile", script: "x", version: "3.0" }],
+                    temperature: 55,
+                });
+            };
+            let hook: (argument: any) => unknown = await listenerOf(api, work);
+            if (asks === 3) {
+                expect(await api.requestPluginPermission("provider")).toBe(true);
+                api.addProvider("asking-provider", work);
+                hook = pluginHooks.providers.get("asking-provider")!;
+            }
+            // From here on the permissions are asked for (the hook was registered under a grant).
+            grants.value = false;
+            const prompts = heldPrompts(asks);
+            const running = Promise.resolve(invokeHook(hook, capturePluginContext(refB1), listenerArg));
 
-        // The consent for the read is pending; the user switches presets meanwhile.
-        const consent = await prompts.shown(0, running);
-        selectPreset("b");
-        consent(true);
+            // The consent for the read is pending; the user switches presets meanwhile.
+            const consent = await prompts.shown(0, running);
+            selectPreset("b");
+            consent(true);
 
-        // The write's own consent is pending (the read is done).
-        const writeConsent = await prompts.shown(1, running);
-        expect(read).toEqual({ temperature: 10 });
-        writeConsent(true);
+            // The write's own consent is pending (the read is done).
+            const writeConsent = await prompts.shown(1, running);
+            expect(read).toEqual({ temperature: 10 });
+            preset("b").temperature = 21;
+            writeConsent(true);
 
-        // The install prompt is pending; the write still goes to the hook's preset when answered.
-        const install = await prompts.shown(2, running);
-        preset("b").temperature = 21;
-        install(true);
-        await running;
-        expect(prompts.asked()).toBe(3);
-        expect(preset("a").temperature).toBe(55);
-        expect(preset("b").temperature).toBe(21);
-        expect(settings.plugins.map((plugin: any) => plugin.name)).toEqual(["installed-by-hook"]);
-    });
+            // The write still goes to the hook's preset when the last prompt is answered.
+            if (asks === 3) (await prompts.shown(2, running))(true);
+            await running;
+            expect(prompts.asked()).toBe(asks);
+            expect(preset("a").temperature).toBe(55);
+            expect(preset("b").temperature).toBe(21);
+            expect(settings.plugins.map((plugin: any) => plugin.name)).toEqual(installed);
+        },
+    );
 });
 
 describe("the theme getters", () => {

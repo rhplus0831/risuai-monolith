@@ -139,11 +139,21 @@ entry, before consent. Denial logs a warning and resolves to `undefined` without
 
 A No is remembered on every device. The plugin does not ask again until its script changes, or until the user resets
 its permissions or saves its permission list. A question closed with Escape counts as refused until the page is loaded
-again.
+again. An answer given on another device closes the question here too. If this page had answered otherwise, plugins
+restart once nothing runs.
+
+A call from your own code or from a provider function waits until the user answers, also while your script starts. A
+call inside a hook (a script handler, replacer, chat listener, TTS processor, body interceptor or MCP function) waits
+20 seconds at most, so an unanswered question does not hold a send. Then the call is refused, the question stays open,
+and a Yes counts from the next call. While any plugin's question has been open longer than that, a hook that needs an
+answer is refused at once. In a hook, `installPlugin` and plugin entries in `setDatabase` are declined without a
+dialog. A call from your window while one of your hooks runs counts as a call inside that hook. Request what your
+hooks need at startup.
 
 Permission answers are cached until unload, reset, or revocation. When there is no cached answer, the APIs that use
-periodic reconfirmation can prompt again after three days for a non-standing grant. This includes the database read
-and write APIs, replacer and chat listener registration, provider invocation, and `readInlay` and `createInlay`.
+periodic reconfirmation can prompt again after three days for a non-standing grant. The call goes on meanwhile. Only a
+No takes the permission back, and restarts the plugins. This applies to the database read and write APIs, replacer and
+chat listener registration, provider invocation, and `readInlay` and `createInlay`.
 Both inlay APIs return `null` when the `inlay` permission is denied. See [creating an image inlay](assets-theming.md#creating-an-image-inlay).
 `requestPluginPermission(name)` checks without requesting periodic reconfirmation. An unknown name resolves to
 `false` without prompting.

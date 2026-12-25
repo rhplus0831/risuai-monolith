@@ -16,8 +16,8 @@ import { ensureAuth } from "../../storage/serverAuth";
  * `recordPermissionGrants`, and only the settings permission list calls `setStandingPermissionGrants`.
  * A No is kept in `refused` until a Yes, a reset or a saved permission list replaces it.
  * Host resets persist per-plugin counts even without existing grants.
- * Record installs synchronously report removed grant keys and changed reset counts, invalidating
- * cached answers and pending consent across tabs. Queued writes check consent's optional validity
+ * Record installs synchronously report new answers, removed grant keys and changed reset counts, so
+ * cached answers and pending consent follow across tabs. Queued writes check consent's optional validity
  * predicate before each attempt; renewals never restore keys removed since the call began, while
  * unrelated new grants still merge on conflicts.
  */
@@ -31,6 +31,8 @@ let current: Loaded = { revision: null, data: emptyGrants() };
 let queue: Promise<unknown> = Promise.resolve();
 type RemovalListener = (keys: ReadonlySet<string>, resetPlugins: ReadonlySet<string>) => void;
 const removalListeners = new Set<RemovalListener>();
+type AnswerListener = (keys: ReadonlySet<string>) => void;
+const answerListeners = new Set<AnswerListener>();
 type PrivateNetworkListener = (allowed: boolean) => void;
 const privateNetworkListeners = new Set<PrivateNetworkListener>();
 
@@ -39,6 +41,17 @@ export function onPermissionGrantsRemoved(listener: RemovalListener): () => void
     removalListeners.add(listener);
     return () => {
         removalListeners.delete(listener);
+    };
+}
+
+/**
+ * Synchronously reports the keys of new grants and refusals and of changed grant times, this page's own
+ * saves included, before `onPermissionGrantsRemoved` hears of the same record.
+ */
+export function onPermissionAnswersAdded(listener: AnswerListener): () => void {
+    answerListeners.add(listener);
+    return () => {
+        answerListeners.delete(listener);
     };
 }
 
@@ -54,6 +67,11 @@ export function onPluginPrivateNetworkChange(listener: PrivateNetworkListener): 
 function installGrants(next: Loaded): void {
     const prevAllowed = current.data.allowPrivateNetwork === true;
     const nextAllowed = next.data.allowPrivateNetwork === true;
+    const answered = (["grants", "refused", "lastGrantTime"] as const).flatMap((map) =>
+        Object.entries(next.data[map] ?? {}).flatMap(([key, value]) =>
+            current.data[map]?.[key] === value ? [] : [key],
+        ),
+    );
     const removed = new Set(Object.keys(current.data.grants).filter((key) => !Object.hasOwn(next.data.grants, key)));
     const resetPlugins = new Set(
         [...new Set([...Object.keys(current.data.resets ?? {}), ...Object.keys(next.data.resets ?? {})])].filter(
@@ -61,6 +79,10 @@ function installGrants(next: Loaded): void {
         ),
     );
     current = next;
+    if (answered.length > 0) {
+        const keys = new Set(answered);
+        for (const listener of answerListeners) listener(keys);
+    }
     if (removed.size > 0 || resetPlugins.size > 0) {
         for (const listener of removalListeners) listener(removed, resetPlugins);
     }

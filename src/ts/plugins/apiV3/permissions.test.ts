@@ -5,8 +5,9 @@ import { unloadGuestsAfterEach } from "./tests/capturedSandbox";
 // the plugin was loaded plus the permission, so one consent answers one permission of one plugin,
 // a plugin that rewrites its own database copy keeps its original grants, answers are cached per
 // (plugin, permission) for the page load and dropped on unload, and "periodically" asks again after
-// three days. A standing grant (the settings permission list's) is not asked again, calls behind an
-// open prompt share it, and a chat panel's style element needs `globalStyle`.
+// three days, beside the call. A standing grant (the settings permission list's) is not asked again,
+// calls behind an open prompt share it, a hook waits 20 seconds for one, and a chat panel's style
+// element needs `globalStyle`.
 
 type CapturedApi = Record<string, (...args: any[]) => any>;
 
@@ -23,7 +24,11 @@ const {
     checklist,
     savedStanding,
     createInlay,
+    refused,
+    restart,
 } = vi.hoisted(() => ({
+    refused: vi.fn(async (_key: string, _timeKey: string) => undefined),
+    restart: vi.fn(async () => "applied" as const),
     db: { characters: [] as any[], plugins: [] as any[], pluginCustomStorage: undefined as any },
     captured: { api: null as CapturedApi | null },
     grants: new Set<string>(),
@@ -52,6 +57,10 @@ const {
 }));
 
 vi.mock("./factory", async () => (await import("./tests/capturedSandbox")).createCapturedSandbox(captured));
+vi.mock("../plugins.svelte", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("../plugins.svelte")>()),
+    reloadPluginsWhenIdle: restart,
+}));
 vi.mock("src/ts/storage/database.svelte", () => ({
     getDatabase: () => db,
     setDatabase: vi.fn(),
@@ -89,6 +98,7 @@ vi.mock("./permissionStore", async () =>
         getLastGrantTime: (key: string) => times.get(key),
         getPermissionResetCount: (plugin: string) => resets.get(plugin) ?? 0,
         recordPermissionGrants: recorded,
+        recordPermissionRefusal: refused,
         setStandingPermissionGrants: savedStanding,
     }),
 );
@@ -110,10 +120,11 @@ import {
     startChatInstance,
     type ChatPluginInstance,
 } from "./v3.svelte";
-import { chatPanelStore } from "src/ts/stores.svelte";
+import { bodyIntercepterStore, chatPanelStore } from "src/ts/stores.svelte";
 import { hasPermissionGrant, revokePermissionGrants, StalePermissionListError } from "./permissionStore";
 import { hasher } from "src/ts/parser/parser.svelte";
-import { alertError, alertNormal } from "src/ts/alert";
+import { alertError, alertNormal, openAlertDialog } from "src/ts/alert";
+import { SAFE_BOOT_KEY, markSafeBootContentStage } from "src/ts/safeBoot";
 import { language } from "src/lang";
 import { getFetchLogs } from "src/ts/globalApi.svelte";
 import { endJobChannel, handleChannelEvent } from "src/ts/network/jobChannel";
@@ -125,6 +136,7 @@ import { findChat, forgetCharacter } from "src/ts/storage/chatStore.svelte";
 import { resetRecords } from "src/ts/storage/records.svelte";
 import { selectCharacter } from "src/ts/storage/selection.svelte";
 import { settings } from "src/ts/storage/settingsViews.svelte";
+import { getTTSPostprocessors, getTTSPreprocessors } from "src/ts/process/ttsHooks";
 import { pluginHooks, type PluginProviderArgument } from "../pluginHooks";
 import { capturePluginContext, invokeHook } from "./pluginContext";
 
@@ -152,6 +164,8 @@ beforeEach(() => {
     savedStanding.mockReset();
     savedStanding.mockImplementation(async () => undefined);
     recorded.mockClear();
+    refused.mockClear();
+    restart.mockClear();
     openDialogCancels.length = 0;
     confirm.mockReset().mockResolvedValue(true);
     createInlay.mockReset().mockResolvedValue("stored-inlay");
@@ -168,32 +182,34 @@ describe("createInlay permission", () => {
         ["recent", 2, true, 0],
         ["stale", 4, true, 1],
         ["denied", 4, false, 1],
-    ] as const)("%s inlay grant", async (_case, days, allowed, prompts) => {
-        const { api, plugin } = await makeApi("raster-plugin");
-        const permission = "h(raster-plugin)_inlay";
-        const lastGrant = `${plugin.name}_inlay_lastGrantTime`;
-        grants.add(permission);
-        times.set(lastGrant, Date.now() - days * 24 * 60 * 60 * 1000);
-        confirm.mockResolvedValue(allowed);
-        const data = new Uint8Array([1, 2, 3]);
-        const options = { name: "Plugin image" };
+    ] as const)(
+        "%s inlay grant lets the call through, and a No counts from the next one",
+        async (_case, days, allowed, prompts) => {
+            const { api, plugin } = await makeApi("raster-plugin");
+            const permission = "h(raster-plugin)_inlay";
+            const lastGrant = `${plugin.name}_inlay_lastGrantTime`;
+            grants.add(permission);
+            times.set(lastGrant, Date.now() - days * 24 * 60 * 60 * 1000);
+            confirm.mockResolvedValue(allowed);
+            const data = new Uint8Array([1, 2, 3]);
+            const options = { name: "Plugin image" };
 
-        expect(await api.createInlay(data, options)).toBe(allowed ? "stored-inlay" : null);
-        expect(confirm).toHaveBeenCalledTimes(prompts);
-        if (allowed) {
+            expect(await api.createInlay(data, options)).toBe("stored-inlay");
             expect(createInlay).toHaveBeenCalledExactlyOnceWith(data, options, { check: expect.any(Function) });
-        } else {
-            expect(createInlay).not.toHaveBeenCalled();
-        }
-        if (allowed && prompts) {
-            expect(recorded).toHaveBeenCalledExactlyOnceWith(
-                { grants: [permission], lastGrantTime: { [lastGrant]: expect.any(Number) } },
-                expect.any(Function),
-            );
-        } else {
-            expect(recorded).not.toHaveBeenCalled();
-        }
-    });
+            await vi.waitFor(() => expect((allowed ? recorded : refused).mock.calls).toHaveLength(prompts));
+            expect(confirm).toHaveBeenCalledTimes(prompts);
+            expect(await api.createInlay(data, options)).toBe(allowed ? "stored-inlay" : null);
+            expect(restart).toHaveBeenCalledTimes(allowed ? 0 : 1);
+            if (allowed && prompts) {
+                expect(recorded).toHaveBeenCalledExactlyOnceWith(
+                    { grants: [permission], lastGrantTime: { [lastGrant]: expect.any(Number) } },
+                    expect.any(Function),
+                );
+            } else {
+                expect(recorded).not.toHaveBeenCalled();
+            }
+        },
+    );
 });
 
 describe("grants", () => {
@@ -376,8 +392,8 @@ describe("chat instance permissions and dialogs", () => {
         expect(recorded).not.toHaveBeenCalled();
 
         confirm.mockResolvedValue(false);
-        expect(await main.readInlay("x")).toBeNull();
-        expect(confirm).toHaveBeenCalledTimes(1);
+        expect(await main.readInlay("x")).toEqual(readInlayFixture);
+        await vi.waitFor(() => expect(restart).toHaveBeenCalledTimes(1));
         expect(await chat.requestPluginPermission("inlay")).toBe(false);
         expect(confirm).toHaveBeenCalledTimes(1);
     });
@@ -613,13 +629,71 @@ describe("periodic permissions", () => {
         await loadV3Plugins([]);
         await executePluginV3(plugin as any);
         const later = captured.api!;
-        times.set(`${plugin.name}_db_lastGrantTime`, Date.now() - 4 * 24 * 60 * 60 * 1000);
+        const now = Date.now();
+        times.set(`${plugin.name}_db_lastGrantTime`, now - 4 * 24 * 60 * 60 * 1000);
         expect(await later.getDatabase()).not.toBeNull();
         expect(confirm).toHaveBeenCalledTimes(1);
-        expect(recorded).toHaveBeenCalledWith(
+        await vi.waitFor(() =>
+            expect(recorded).toHaveBeenCalledWith(
+                { grants: ["h(script-f)_db"], lastGrantTime: { [`${plugin.name}_db_lastGrantTime`]: now } },
+                expect.any(Function),
+            ),
+        );
+    });
+
+    it("counts the saved Yes while its question is open, until a No takes it back and restarts the plugins", async () => {
+        const { api, plugin } = await makeApi("script-due");
+        grants.add("h(script-due)_db");
+        times.set(`${plugin.name}_db_lastGrantTime`, 1);
+        let answer!: (allowed: boolean) => void;
+        confirm.mockReturnValueOnce(new Promise<boolean>((resolve) => (answer = resolve)));
+        const read = vi.fn();
+        void api.getDatabase().then(read);
+        await vi.waitFor(() => expect(read).toHaveBeenCalledExactlyOnceWith(expect.any(Object)));
+        expect(await api.getDatabase()).not.toBeNull();
+        expect(confirm).toHaveBeenCalledTimes(1);
+        expect(restart).not.toHaveBeenCalled();
+
+        answer(false);
+        await vi.waitFor(() => expect(restart).toHaveBeenCalledTimes(1));
+        expect(refused).toHaveBeenCalledExactlyOnceWith(
+            "h(script-due)_db",
+            `${plugin.name}_db_lastGrantTime`,
+            expect.any(Function),
+        );
+        expect(await api.getDatabase()).toBeNull();
+        // The grant is still in the store here: the No of this page counts, also after a reload.
+        await loadV3Plugins([]);
+        await executePluginV3(plugin);
+        expect(await captured.api!.getDatabase()).toBeNull();
+        expect(confirm).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps the saved Yes when the question about it is closed with Escape, and asks no more on this page", async () => {
+        const { api, plugin } = await makeApi("script-due-dismissed");
+        grants.add("h(script-due-dismissed)_db");
+        times.set(`${plugin.name}_db_lastGrantTime`, 1);
+        vi.mocked(openAlertDialog).mockImplementationOnce((open) => ({
+            value: open(),
+            dialog: { cancel: vi.fn(), closed: Promise.resolve("") },
+        }));
+        confirm.mockResolvedValue(false);
+        expect(await api.getDatabase()).not.toBeNull();
+        await loadV3Plugins([]);
+        await executePluginV3(plugin);
+        expect(await captured.api!.getDatabase()).not.toBeNull();
+        expect(confirm).toHaveBeenCalledTimes(1);
+        expect(refused).not.toHaveBeenCalled();
+        expect(restart).not.toHaveBeenCalled();
+    });
+
+    it("notes when db or replacer was allowed whatever asked, so a periodic call does not ask again at once", async () => {
+        const { api, plugin } = await makeApi("script-once");
+        expect(await api.requestPluginPermission("db")).toBe(true);
+        expect(recorded).toHaveBeenCalledExactlyOnceWith(
             {
-                grants: ["h(script-f)_db"],
-                lastGrantTime: { [`${plugin.name}_db_lastGrantTime`]: Date.now() },
+                grants: ["h(script-once)_db"],
+                lastGrantTime: { [`${plugin.name}_db_lastGrantTime`]: expect.any(Number) },
             },
             expect.any(Function),
         );
@@ -657,6 +731,161 @@ describe("calls behind an open prompt", () => {
         expect(await logs).toHaveLength(1);
         expect(confirm).toHaveBeenCalledTimes(1);
         expect(recorded).toHaveBeenCalledTimes(1);
+    });
+
+    it("share it between a call that asks once and one that asks periodically", async () => {
+        const { api } = await makeApi("script-shared-modes");
+        const [allowed, database] = await Promise.all([api.requestPluginPermission("db"), api.getDatabase()]);
+        expect(allowed).toBe(true);
+        expect(database).not.toBeNull();
+        expect(confirm).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe("closing the page", () => {
+    it("is no failed start while a plugin's question is open", async () => {
+        markSafeBootContentStage();
+        const counted = localStorage.getItem(SAFE_BOOT_KEY);
+        expect(counted).not.toBeNull();
+        const { api } = await makeApi("script-closed-page");
+        window.dispatchEvent(new Event("pagehide"));
+        expect(localStorage.getItem(SAFE_BOOT_KEY)).toBe(counted);
+        let answer!: (allowed: boolean) => void;
+        confirm.mockReturnValueOnce(new Promise<boolean>((resolve) => (answer = resolve)));
+        const asking = api.requestPluginPermission("db");
+        await vi.waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+        window.dispatchEvent(new Event("pagehide"));
+        expect(localStorage.getItem(SAFE_BOOT_KEY)).toBeNull();
+        answer(false);
+        await asking;
+    });
+});
+
+describe("a question while a hook waits", () => {
+    /** Leaves every question open until the test answers it. */
+    function openQuestions() {
+        const answers: ((allowed: boolean) => void)[] = [];
+        confirm.mockImplementation(() => new Promise<boolean>((resolve) => answers.push(resolve)));
+        return answers;
+    }
+    /** A plugin whose chat listener does `work`, and a way to run that listener as the app does. */
+    async function hooked(work: (api: CapturedApi) => unknown) {
+        const { api, plugin } = await makeApi("script-hooked");
+        grants.add("h(script-hooked)_replacer");
+        times.set(`${plugin.name}_replacer_lastGrantTime`, Date.now());
+        const before = new Set(pluginHooks.chatOutput);
+        await api.addRisuChatListener("output", () => work(api));
+        const listener = [...pluginHooks.chatOutput].find((entry) => !before.has(entry))!;
+        return { api, plugin, run: () => watch(Promise.resolve(invokeHook(listener, undefined, {} as any))) };
+    }
+    /** Reports a promise's result without waiting for it. */
+    function watch(promise: Promise<unknown>) {
+        const settled = vi.fn();
+        void promise.then(settled);
+        return settled;
+    }
+
+    beforeEach(() => {
+        vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    });
+
+    it("holds the hook for 20 seconds, then refuses it at once; a Yes counts from the next call", async () => {
+        const answers = openQuestions();
+        const { run } = await hooked((api) => api.requestPluginPermission("db"));
+        const first = run();
+        await vi.advanceTimersByTimeAsync(19_999);
+        expect(first).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(first).toHaveBeenCalledExactlyOnceWith(false);
+
+        const second = run();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(second).toHaveBeenCalledExactlyOnceWith(false);
+        expect(confirm).toHaveBeenCalledTimes(1);
+        expect(openDialogCancels[0]).not.toHaveBeenCalled();
+
+        answers[0](true);
+        await vi.advanceTimersByTimeAsync(0);
+        const third = run();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(third).toHaveBeenCalledExactlyOnceWith(true);
+        expect(confirm).toHaveBeenCalledTimes(1);
+        expect(restart).not.toHaveBeenCalled();
+    });
+
+    it("starts the plugin again after a late Yes when its own start was refused as part of the hook", async () => {
+        const answers = openQuestions();
+        const { api, plugin, run } = await hooked(() => new Promise(() => {}));
+        const isStarting = vi.fn(() => true);
+        Object.assign(getV3PluginInstance(plugin.name)!.host, { isStarting });
+        run();
+        const start = watch(api.requestPluginPermission("db"));
+        await vi.advanceTimersByTimeAsync(20_000);
+        expect(start).toHaveBeenCalledExactlyOnceWith(false);
+        isStarting.mockReturnValue(false);
+        answers[0](true);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(restart).toHaveBeenCalledTimes(1);
+    });
+
+    it("lets a hook go on with an answer given in time", async () => {
+        const answers = openQuestions();
+        const { run } = await hooked((api) => api.requestPluginPermission("db"));
+        const held = run();
+        await vi.advanceTimersByTimeAsync(10_000);
+        answers[0](true);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(held).toHaveBeenCalledExactlyOnceWith(true);
+    });
+
+    it("does not wait for a further question while an earlier one stays unanswered", async () => {
+        openQuestions();
+        const { api, run } = await hooked((api) => api.requestPluginPermission("inlay"));
+        // The plugin's own code waits as long as it takes.
+        const own = watch(api.requestPluginPermission("db"));
+        await vi.advanceTimersByTimeAsync(20_000);
+        const behind = run();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(behind).toHaveBeenCalledExactlyOnceWith(false);
+        expect(confirm).toHaveBeenCalledTimes(2);
+        await vi.advanceTimersByTimeAsync(3_600_000);
+        expect(own).not.toHaveBeenCalled();
+    });
+
+    it("lets a provider function wait, also while a hook of the plugin runs", async () => {
+        const answers = openQuestions();
+        const { api, plugin, run } = await hooked(() => new Promise(() => {}));
+        grants.add("h(script-hooked)_provider");
+        times.set(`${plugin.name}_provider_lastGrantTime`, Date.now());
+        api.addProvider(plugin.name, async () => ({
+            success: await api.requestPluginPermission("fetchLogs"),
+            content: "",
+        }));
+        run();
+        const provided = watch(
+            Promise.resolve(invokeHook(pluginHooks.providers.get(plugin.name)!, undefined, {} as any)),
+        );
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(provided).not.toHaveBeenCalled();
+        answers[0](true);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(provided).toHaveBeenCalledExactlyOnceWith({ success: true, content: "" });
+    });
+
+    it.each([
+        ["addTTSPreprocessor", () => getTTSPreprocessors().at(-1)!],
+        ["addTTSPostprocessor", () => getTTSPostprocessors().at(-1)!],
+        ["registerBodyIntercepter", () => bodyIntercepterStore.at(-1)!.callback],
+    ] as const)("covers what %s registers", async (register, latest) => {
+        openQuestions();
+        const { api } = await makeApi("script-speech");
+        grants.add("h(script-speech)_replacer");
+        await api[register](() => api.requestPluginPermission("db"));
+        const held = watch(Promise.resolve((latest() as (...args: any[]) => unknown)({}, "model")));
+        await vi.advanceTimersByTimeAsync(19_999);
+        expect(held).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(held).toHaveBeenCalledExactlyOnceWith(false);
     });
 });
 
@@ -1054,9 +1283,11 @@ describe("dbWrite", () => {
         await captured.api!.setDatabaseLite({ theme: "renewed" });
         expect(settings.ui.theme).toBe("renewed");
         expect(confirm).toHaveBeenCalledExactlyOnceWith(language.dbWriteConsent.replace("{}", plugin.name));
-        expect(recorded).toHaveBeenCalledExactlyOnceWith(
-            { grants: ["h(script-a)_dbWrite"], lastGrantTime: { [timeKey]: now + 1 } },
-            expect.any(Function),
+        await vi.waitFor(() =>
+            expect(recorded).toHaveBeenCalledExactlyOnceWith(
+                { grants: ["h(script-a)_dbWrite"], lastGrantTime: { [timeKey]: now + 1 } },
+                expect.any(Function),
+            ),
         );
     });
 

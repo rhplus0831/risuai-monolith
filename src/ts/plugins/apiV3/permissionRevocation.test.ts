@@ -9,7 +9,8 @@ type CapturedApi = {
     getDatabase: (includeOnly: string[], options: { chats: "summaries" }) => Promise<unknown>;
 };
 
-const { server, captured, confirm } = vi.hoisted(() => ({
+const { server, captured, confirm, restart } = vi.hoisted(() => ({
+    restart: vi.fn(async () => "applied" as const),
     server: { current: null as Pick<FakeResourceServer, "fetch"> | null },
     captured: { api: null as CapturedApi | null },
     confirm: vi.fn(async () => true),
@@ -24,6 +25,10 @@ vi.mock("src/ts/alert", async () =>
     (await import("src/ts/tests/alertMock")).createAlertMock({ alertConfirm: confirm }),
 );
 vi.mock("src/ts/globalApi.svelte", async () => (await import("src/ts/tests/globalApiMock")).createGlobalApiMock());
+vi.mock("../plugins.svelte", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("../plugins.svelte")>()),
+    reloadPluginsWhenIdle: restart,
+}));
 vi.mock("./factory", async (importOriginal) => ({
     ...(await importOriginal<typeof import("./factory")>()),
     SandboxHost: class {
@@ -78,6 +83,7 @@ beforeEach(async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-10-01T00:00:00Z"));
     confirm.mockReset().mockResolvedValue(true);
+    restart.mockClear();
     fake = new FakeResourceServer();
     // Live updates compare real revision tokens, not the fake's default r1/r2 strings.
     fake.restore("00000000-0000-4000-8000-000000000002");
@@ -103,7 +109,7 @@ afterEach(async () => {
 });
 
 describe("permission revocation through the plugin API", () => {
-    it("refuses an expired database renewal when another tab resets during its write and asks again afterward", async () => {
+    it("drops an expired database renewal when another tab resets during its write and asks again afterward", async () => {
         const loaded = plugin("foo", "renewing script");
         settings.plugins = [loaded];
         const api = await load(loaded);
@@ -115,22 +121,18 @@ describe("permission revocation through the plugin API", () => {
         await loadPluginPermissions();
         const held = holdPermissionRequest(server, fake, "PUT");
 
-        // getDatabase asks for periodic db consent; requestPluginPermission alone does not reconfirm it.
-        const requesting = api.getDatabase([], { chats: "summaries" });
-        await held.entered(requesting);
+        // getDatabase asks for periodic db consent beside the read; requestPluginPermission alone does not reconfirm it.
+        expect(await api.getDatabase([], { chats: "summaries" })).not.toBeNull();
+        await held.entered();
         const reset = { grants: {}, lastGrantTime: {}, resets: { foo: 1 } };
         // Tab B commits its reset while tab A's accepted renewal is still on the wire.
         fake.set("pluginPermissions", "main", reset);
         held.release();
-        const result = await requesting;
-
-        expect(held.statuses[0]).toBe(409);
+        await vi.waitFor(() => expect(held.statuses).toEqual([409]));
         expect(fake.data("pluginPermissions", "main")).toEqual(reset);
-        expect(result).toBeNull();
-        expect(confirm).toHaveBeenCalledTimes(1);
 
         confirm.mockResolvedValue(false);
-        expect(await api.getDatabase([], { chats: "summaries" })).toBeNull();
+        await vi.waitFor(async () => expect(await api.getDatabase([], { chats: "summaries" })).toBeNull());
         expect(confirm).toHaveBeenCalledTimes(2);
         expect(await api.requestPluginPermission("db")).toBe(false);
         await vi.waitFor(() =>
@@ -235,7 +237,7 @@ describe("permission revocation through the plugin API", () => {
         expect(confirm).toHaveBeenCalledTimes(1);
         expect(fake.data("pluginPermissions", "main")).toEqual({
             grants: { [`${hash(loaded.script)}_db`]: true },
-            lastGrantTime: {},
+            lastGrantTime: { foo_db_lastGrantTime: Date.now() },
             resets: { foo: 2 },
         });
     });
@@ -453,5 +455,77 @@ describe("a No to a permission question", () => {
             language.getFullDatabaseConsent.replace("{}", "foo"),
             language.pluginConsentNote,
         );
+    });
+});
+
+describe("an answer given on another device", () => {
+    const script = "asked on two devices";
+    const key = `${hash(script)}_db`;
+    /** Another device saves this record; a live update brings it here. */
+    async function savedElsewhere(data: Record<string, unknown>) {
+        const revision = fake.set("pluginPermissions", "main", { grants: {}, lastGrantTime: {}, ...data });
+        await refreshPluginPermissions(revision);
+    }
+    /** Leaves this page's next question open; returns its dialog's cancel. */
+    function leaveQuestionOpen() {
+        const cancel = vi.fn();
+        const never = new Promise<never>(() => {});
+        vi.mocked(openAlertDialog).mockImplementationOnce((open) => {
+            open();
+            return { value: never, dialog: { cancel, closed: never } };
+        });
+        return cancel;
+    }
+    const writes = () => fake.requests.filter(({ method }) => method === "PUT");
+
+    it.each([
+        ["Yes", { grants: { [key]: true } }, true],
+        ["No", { refused: { [key]: true } }, false],
+    ] as const)("closes the open question here with that %s, and writes nothing", async (_answer, record, allowed) => {
+        const api = await load(plugin("foo", script));
+        const cancel = leaveQuestionOpen();
+        const answered = vi.fn();
+        void api.requestPluginPermission("db").then(answered);
+        await vi.waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+        await savedElsewhere(record);
+        await vi.waitFor(() => expect(answered).toHaveBeenCalledExactlyOnceWith(allowed));
+        expect(cancel).toHaveBeenCalledOnce();
+        expect(await api.requestPluginPermission("db")).toBe(allowed);
+        expect(confirm).toHaveBeenCalledTimes(1);
+        expect(writes()).toEqual([]);
+        expect(restart).not.toHaveBeenCalled();
+    });
+
+    it("closes the question about a saved Yes that was renewed there", async () => {
+        await savedElsewhere({ grants: { [key]: true }, lastGrantTime: { foo_db_lastGrantTime: 1 } });
+        const api = await load(plugin("foo", script));
+        const cancel = leaveQuestionOpen();
+        expect(await api.getDatabase([], { chats: "summaries" })).not.toBeNull();
+        expect(confirm).toHaveBeenCalledTimes(1);
+        await savedElsewhere({ grants: { [key]: true }, lastGrantTime: { foo_db_lastGrantTime: Date.now() } });
+        expect(cancel).toHaveBeenCalledOnce();
+        expect(await api.getDatabase([], { chats: "summaries" })).not.toBeNull();
+        expect(confirm).toHaveBeenCalledTimes(1);
+        expect(writes()).toEqual([]);
+        expect(restart).not.toHaveBeenCalled();
+    });
+
+    it("counts here at once and restarts the plugins when this page had answered otherwise", async () => {
+        const api = await load(plugin("foo", script));
+        // A host nobody sits at closes every dialog with Escape.
+        vi.mocked(openAlertDialog).mockImplementationOnce((open) => ({
+            value: open(),
+            dialog: { cancel: vi.fn(), closed: Promise.resolve("") },
+        }));
+        confirm.mockResolvedValue(false);
+        expect(await api.requestPluginPermission("db")).toBe(false);
+        await savedElsewhere({ grants: { [key]: true } });
+        expect(restart).toHaveBeenCalledTimes(1);
+        expect(await api.requestPluginPermission("db")).toBe(true);
+        await savedElsewhere({ refused: { [key]: true } });
+        expect(restart).toHaveBeenCalledTimes(2);
+        expect(await api.requestPluginPermission("db")).toBe(false);
+        expect(confirm).toHaveBeenCalledTimes(1);
+        expect(writes()).toEqual([]);
     });
 });

@@ -5,6 +5,7 @@ import * as client from "src/ts/storage/resourceClient";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
 
 type CapturedApi = {
+    addRisuReplacer: (name: string, func: () => unknown) => Promise<void>;
     risuFetch: (url: string, options?: Record<string, unknown>) => Promise<unknown>;
     nativeFetch: (url: string, options?: RequestInit) => Promise<Response>;
 };
@@ -68,6 +69,7 @@ vi.mock("src/ts/process/modules", () => ({
 }));
 
 import { fetchNative, globalFetch } from "src/ts/globalApi.svelte";
+import { pluginHooks } from "../pluginHooks";
 import { loadPluginPermissions, setAllowPluginPrivateNetwork } from "./permissionStore";
 import {
     disposeChatInstance,
@@ -211,6 +213,34 @@ describe.each(["risuFetch", "nativeFetch"] as const)("plugin %s destination & pe
                 refused: { "h(script-refused-host)_fetch_denied.example.com": true },
             }),
         );
+    });
+
+    it("holds a hook 20 seconds for a question about a server, then refuses until a Yes", async () => {
+        const { api } = await startPlugin("script-hook-server");
+        let answer!: (allowed: boolean) => void;
+        confirm.mockImplementation((message) =>
+            message.includes("hook.example.com")
+                ? new Promise<boolean>((resolve) => (answer = resolve))
+                : Promise.resolve(true),
+        );
+        await api.addRisuReplacer("beforeRequest", () => invoke(api, "https://hook.example.com/data"));
+        const [hook] = pluginHooks.replacerbeforeRequest;
+        const run = () => Promise.resolve(hook([], "model") as unknown);
+        vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+        try {
+            const refused = vi.fn();
+            void run().catch((error: Error) => refused(error.message));
+            await vi.advanceTimersByTimeAsync(19_999);
+            expect(refused).not.toHaveBeenCalled();
+            await vi.advanceTimersByTimeAsync(1);
+            expect(refused).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/denied.*hook\.example\.com/));
+            answer(true);
+            await vi.advanceTimersByTimeAsync(0);
+            await run();
+            expect(method === "risuFetch" ? globalFetch : fetchNative).toHaveBeenCalledTimes(1);
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it("enforces silent host permission checks on chat plugin instances", async () => {

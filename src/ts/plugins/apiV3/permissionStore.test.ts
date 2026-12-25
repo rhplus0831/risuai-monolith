@@ -27,6 +27,7 @@ import {
     refreshPluginPermissions,
     getPermissionResetCount,
     hasStandingGrant,
+    onPermissionAnswersAdded,
     onPermissionGrantsRemoved,
     revokePermissionGrants,
     seedPluginPermissions,
@@ -579,6 +580,35 @@ describe("recordPermissionRefusal", () => {
         await loadPluginPermissions();
         expect(["hash_db", "hash_inlay", "hash_sendChat"].map(hasPermissionRefusal)).toEqual([false, false, true]);
         expect(hasPermissionRefusal("constructor")).toBe(false);
+    });
+});
+
+describe("onPermissionAnswersAdded", () => {
+    it("reports new grants, new refusals and renewed times, ahead of the grants removed with them", async () => {
+        const reports: [string, string[]][] = [];
+        const off = [
+            onPermissionAnswersAdded((keys) => reports.push(["added", [...keys]])),
+            onPermissionGrantsRemoved((keys) => reports.push(["removed", [...keys]])),
+        ];
+        await recordPermissionGrants({ grants: ["h_db"], lastGrantTime: { foo_db_lastGrantTime: 5 } });
+        await recordPermissionGrants({ grants: ["h_db"], lastGrantTime: { foo_db_lastGrantTime: 9 } });
+        await recordPermissionRefusal("h_db", "foo_db_lastGrantTime");
+        // Nothing new in it: another plugin's reset, and the private-network setting.
+        await revokePermissionGrants(
+            () => false,
+            () => false,
+            "bar",
+        );
+        await setAllowPluginPrivateNetwork(true);
+        for (const stop of off) stop();
+        await recordPermissionGrants({ grants: ["h_inlay"] });
+        expect(reports).toEqual([
+            ["added", ["h_db", "foo_db_lastGrantTime"]],
+            ["added", ["foo_db_lastGrantTime"]],
+            ["added", ["h_db"]],
+            ["removed", ["h_db"]],
+            ["removed", []],
+        ]);
     });
 });
 

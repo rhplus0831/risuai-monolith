@@ -32,6 +32,7 @@ export function createPermissionStoreMock(overrides: Partial<PermissionStoreModu
         revokePermissionGrants: vi.fn<PermissionStoreModule["revokePermissionGrants"]>(async () => undefined),
         setStandingPermissionGrants: vi.fn<PermissionStoreModule["setStandingPermissionGrants"]>(async () => undefined),
         refreshPluginPermissions: vi.fn<PermissionStoreModule["refreshPluginPermissions"]>(async () => undefined),
+        onPermissionAnswersAdded: vi.fn<PermissionStoreModule["onPermissionAnswersAdded"]>(() => () => {}),
         onPermissionGrantsRemoved: vi.fn<PermissionStoreModule["onPermissionGrantsRemoved"]>(() => () => {}),
         allowPluginPrivateNetwork: vi.fn<PermissionStoreModule["allowPluginPrivateNetwork"]>(() => false),
         setAllowPluginPrivateNetwork: vi.fn<PermissionStoreModule["setAllowPluginPrivateNetwork"]>(

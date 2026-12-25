@@ -29,13 +29,14 @@ export function holdPermissionRequest(server: { current: Transport | null }, fak
     return {
         statuses,
         release: released.resolve,
-        async entered(work: Promise<unknown>) {
+        /** `work`: the call the request belongs to; left out when the request is made beside its call. */
+        async entered(work?: Promise<unknown>) {
             // A failed assertion must not strand the shared permission queue behind a held request.
             onTestFinished(async () => {
                 released.resolve();
-                await Promise.allSettled([work]);
+                await Promise.allSettled(work ? [work] : []);
             });
-            await Promise.race([entered.promise, work]);
+            await Promise.race(work ? [entered.promise, work] : [entered.promise]);
             if (!held) throw new Error(`Permission work finished before the expected ${method}`);
         },
     };

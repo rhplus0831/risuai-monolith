@@ -164,6 +164,7 @@ const factories: BootFactories = {
             refreshPluginPermissions: vi.fn<BootModules["permissionStore"]["refreshPluginPermissions"]>(),
             revokePermissionGrants: vi.fn<BootModules["permissionStore"]["revokePermissionGrants"]>(),
             setStandingPermissionGrants: vi.fn<BootModules["permissionStore"]["setStandingPermissionGrants"]>(),
+            onPermissionAnswersAdded: vi.fn<BootModules["permissionStore"]["onPermissionAnswersAdded"]>(),
             onPermissionGrantsRemoved: vi.fn<BootModules["permissionStore"]["onPermissionGrantsRemoved"]>(),
             allowPluginPrivateNetwork: vi.fn<BootModules["permissionStore"]["allowPluginPrivateNetwork"]>(() => false),
             setAllowPluginPrivateNetwork: vi.fn<BootModules["permissionStore"]["setAllowPluginPrivateNetwork"]>(),

@@ -2300,7 +2300,7 @@ interface RisuaiPluginAPI {
 
     /**
      * Returns new or changed API 3.0 plugins that the user approved. Saving the returned entries
-     * requires a separate write. A chat instance always returns an empty array.
+     * requires a separate write. In a chat instance or a hook it always returns an empty array.
      */
     installPlugin(plugins: RisuPlugin[]): Promise<RisuPlugin[]>;
 
@@ -2367,7 +2367,8 @@ interface RisuaiPluginAPI {
      * @param permission - 'fetchLogs' | 'db' | 'dbWrite' | 'mainDom' | 'replacer' | 'provider' |
      * 'sendChat' | 'inlay' | 'globalStyle'; any other name answers false without a prompt
      * @returns True if permission granted, false otherwise. A No is remembered: later calls answer false without a
-     * prompt until the script changes, or the user resets the permissions or saves the permission list
+     * prompt until the script changes, or the user resets the permissions or saves the permission list. Inside a
+     * hook the call waits 20 seconds at most, then answers false. The question stays open for the next call
      */
     requestPluginPermission(permission: string): Promise<boolean>;
 

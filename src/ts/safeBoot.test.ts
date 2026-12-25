@@ -160,6 +160,21 @@ describe("the attempt counter", () => {
         expect(h.storage!.getItem(SAFE_BOOT_KEY)).toBe(newer);
     });
 
+    it("removes its record when the page closes at a plugin's open question, unless something failed", () => {
+        const h = harness();
+        h.write(1);
+        contentStage(h);
+        expect(h.record()).toMatchObject({ count: 2 });
+        h.boot.closedAtQuestion();
+        expect(h.record()).toBeNull();
+
+        const failing = harness();
+        contentStage(failing);
+        failing.boot.fail("a plugin failed to start");
+        failing.boot.closedAtQuestion();
+        expect(failing.record()).toMatchObject({ count: 1 });
+    });
+
     it("keeps the attempt counted after the window when the plugin load was rejected", async () => {
         const h = harness();
         contentStage(h);

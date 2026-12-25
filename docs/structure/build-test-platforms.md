@@ -210,8 +210,9 @@ in [self-host-server](self-host-server.md).
   `handleDialog` waits for that document's `/api/test_auth` answer before touching a secret input. Set an unset server
   password from a person's browser. `RISU_HEADLESS_HOST_PASSWORD` is entered once per run when login requires it. A
   subsequent run can reuse the profile's login.
-- The host presses Escape on ordinary app dialogs, which denies plugin permission prompts. Use Settings → Plugins in a
-  signed-in browser to give unattended plugins [standing grants](plugin-sandbox.md#permission-list). Plugin
+- The host presses Escape on ordinary app dialogs, which refuses plugin permission prompts until the page reloads. An
+  answer given on another device counts on the host at once. Use Settings → Plugins in a signed-in browser to give
+  unattended plugins [standing grants](plugin-sandbox.md#permission-list). Plugin
   [chat instances](plugin-chat-instances.md#what-a-chat-instance-sees) use the same grants.
 - `scheduleRestart` and `tick` use the app's visible Remote Host screen to measure ready time. Only a full minute of
   live, ready time resets backoff. A live plugins-off page can accrue ready time while waiting for safe boot to settle.
