@@ -252,6 +252,22 @@ export async function postChatFile(
     const release = ref ? pinChat(ref) : undefined;
     // Android devices and computers take the list of types as a hint and hand over other files too.
     const refused: string[] = [];
+    // The first failure shows at once, the others together once the pick is done: two dialogs at most. The composer
+    // hears of each when the person does, so that no message goes out without a file that nothing has named yet.
+    let told = false;
+    const later: string[] = [];
+    let laterAwaited = 0;
+    function showFailure(text: string, awaited = 1) {
+        if (wait?.signal.aborted) return;
+        if (told) {
+            later.push(text);
+            laterAwaited += awaited;
+            return;
+        }
+        told = true;
+        wait?.fail(awaited);
+        alertError(text);
+    }
     try {
         const files =
             typeof query === "string"
@@ -290,27 +306,24 @@ export async function postChatFile(
         const extensionOf = (file: { name: string }) => file.name.split(".").at(-1)?.toLowerCase();
         const awaited = files.filter((file) => extensionOf(file) !== "po").length;
         if (awaited || refused.length) wait?.expect(awaited);
-        if (refused.length)
+        if (refused.length) {
+            told = true;
             alertError(
                 refused.map((name) => language.attachmentFailed(name, language.attachmentUnsupported)).join("\n"),
             );
+        }
 
         const xquery = typeof query === "string" ? query : "";
         const results: postFileResult[] = [];
         let bytesLeft = TXT_KIB * 1024;
         let linesLeft = TXT_LINES;
-        let warned = false;
         function warnTextLimit() {
-            wait?.fail(1);
-            if (!warned) alertError(language.textAttachmentLimit(TXT_KIB, TXT_LINES));
-            warned = true;
+            showFailure(language.textAttachmentLimit(TXT_KIB, TXT_LINES));
         }
         function reportFailure(file: string, error: unknown, awaited = 1) {
-            if (wait?.signal.aborted) return;
-            wait?.fail(awaited);
             const tooLarge = error instanceof AssetWriteError && error.status === 413;
             const message = error instanceof Error ? error.message : String(error);
-            alertError(language.attachmentFailed(file, tooLarge ? language.attachmentTooLarge : message));
+            showFailure(language.attachmentFailed(file, tooLarge ? language.attachmentTooLarge : message), awaited);
         }
 
         for (const picked of files) {
@@ -386,5 +399,9 @@ export async function postChatFile(
         return results;
     } finally {
         release?.();
+        if (later.length && !wait?.signal.aborted) {
+            wait?.fail(laterAwaited);
+            alertError([...new Set(later)].join("\n"));
+        }
     }
 }

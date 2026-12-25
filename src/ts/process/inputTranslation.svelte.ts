@@ -68,7 +68,7 @@ export type AttachmentWait = {
     signal: AbortSignal;
     /** This many files are on their way. */
     expect(files: number): void;
-    /** This many of them failed. */
+    /** This many of them failed, which a dialog says at the same time. */
     fail(files: number): void;
 };
 

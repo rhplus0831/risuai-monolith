@@ -440,6 +440,42 @@ it("waits for the picture of a pick whose PO file cannot be read", async () => {
     expect(sentTexts()).toEqual(["Look at this.{{inlayed::map}}"]);
 });
 
+it.each(["before", "after"] as const)(
+    "keeps a message that was sent %s a later file of its pick failed until a dialog has named that file",
+    async (order) => {
+        const ui = await mountHookComposer({ configureChat: () => {} });
+        const uploads = await holdUploads();
+        const names = ["first.png", "second.png", "third.png"];
+        io.selectFiles.mockResolvedValueOnce(names.map((name) => new File([new Uint8Array([1])], name)));
+        ui.menu();
+        ui.click(ui.menuItem(language.postFile));
+        ui.type("Look at these.");
+        const fail = async (i: number) => {
+            await until(() => uploads.length === i + 1);
+            uploads[i].resolve(Promise.reject(new Error("Connection lost")));
+            await until(() => uploads.length === i + 2);
+        };
+        const failed = (name: string) => [language.attachmentFailed(name, "Connection lost")];
+        await fail(0);
+        expect(io.alertError.mock.calls).toEqual([failed("first.png")]);
+        if (order === "before") pressSend(ui);
+        await fail(1);
+        if (order === "after") pressSend(ui);
+        await settle(300);
+        expect(attachmentStatus(ui)).toBe(language.attachingFiles(2, true));
+        expect(io.alertError).toHaveBeenCalledOnce();
+
+        uploads[2].resolve("third");
+        await until(() => attachments(ui) === 1);
+        expect(io.alertError.mock.calls).toEqual([failed("first.png"), failed("second.png")]);
+        expect(sentTexts()).toEqual([]);
+        expect(ui.input().value).toBe("Look at these.");
+        pressSend(ui);
+        await until(() => sentTexts().length > 0);
+        expect(sentTexts()).toEqual(["Look at these.{{inlayed::third}}"]);
+    },
+);
+
 it("sends without a picture whose upload hangs once the person removes it", async () => {
     const ui = await mountHookComposer({ configureChat: () => {} });
     const uploads = await holdUploads();

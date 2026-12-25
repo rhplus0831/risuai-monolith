@@ -150,7 +150,9 @@ describe("postChatFile", () => {
         ]);
         expect(results).toMatchObject([{ name: "limit.txt" }]);
         expect(read).not.toHaveBeenCalled();
-        expect(alertError).toHaveBeenCalledExactlyOnceWith(language.textAttachmentLimit(128, 200));
+        // The second file repeats the notice at the end. The alert queue folds both into one while the first is open.
+        const notice = [language.textAttachmentLimit(128, 200)];
+        expect(vi.mocked(alertError).mock.calls).toEqual([notice, notice]);
     });
 
     it("passes the original binary PDF to the parser and ranks its extracted text", async () => {
@@ -420,6 +422,48 @@ describe("postChatFile with inlays", () => {
         expect(wait.fail).toHaveBeenCalledTimes(2);
     });
 
+    it.each([
+        { first: "a file that the picker refused", more: [new File(["clip"], "clip.mov")] },
+        { first: "the first file that failed", more: [] },
+    ])("names $first at once and all others in one dialog at the end of the pick", async ({ more }) => {
+        vi.mocked(util.selectMultipleFileHandles).mockRestore();
+        const wait = { signal: new AbortController().signal, expect: vi.fn(), fail: vi.fn() };
+        const [started, last] = [gate<void>(), gate<void>()];
+        vi.mocked(assetClient.writeAsset)
+            .mockRejectedValueOnce(new assetClient.AssetWriteError(413))
+            .mockRejectedValueOnce(new Error("Upload failed"))
+            .mockImplementationOnce(() => {
+                started.resolve();
+                return last.promise;
+            });
+        const long = "line\n".repeat(201);
+        const picked = [
+            new File(["large"], "large.mp4"),
+            new File([long], "long.txt"),
+            new File([long], "longer.txt"),
+            new File(["broken"], "broken.mp3"),
+            new File(["last"], "last.mp3"),
+        ];
+        const pending = pick([...picked, ...more], "", wait);
+        await started.promise;
+        const failures = [
+            language.attachmentFailed("large.mp4", language.attachmentTooLarge),
+            language.textAttachmentLimit(128, 200),
+            language.attachmentFailed("broken.mp3", "Upload failed"),
+        ];
+        const first = more.length
+            ? language.attachmentFailed("clip.mov", language.attachmentUnsupported)
+            : failures.shift();
+        expect(vi.mocked(alertError).mock.calls).toEqual([[first]]);
+        // The composer hears of a failure when the person does.
+        expect(wait.expect).toHaveBeenCalledExactlyOnceWith(5);
+        expect(wait.fail.mock.calls).toEqual(more.length ? [] : [[1]]);
+        last.resolve();
+        await expect(pending).resolves.toEqual([{ type: "asset", data: expect.any(String) }]);
+        expect(vi.mocked(alertError).mock.calls).toEqual([[first], [failures.join("\n")]]);
+        expect(wait.fail.mock.calls).toEqual(more.length ? [[4]] : [[1], [3]]);
+    });
+
     it("stops the upload and skips the rest without an error once the composer no longer wants the files", async () => {
         const { postChatFile } = await import("../multisend");
         const composer = new AbortController();
@@ -442,6 +486,29 @@ describe("postChatFile with inlays", () => {
         expect(fail).not.toHaveBeenCalled();
         expect(alertError).not.toHaveBeenCalled();
         expect(server.records.size).toBe(0);
+    });
+
+    it("names no further failure of a pick once the composer no longer wants the files", async () => {
+        const { postChatFile } = await import("../multisend");
+        const composer = new AbortController();
+        const started = gate<void>();
+        vi.mocked(assetClient.writeAsset)
+            .mockRejectedValueOnce(new Error("Upload failed"))
+            .mockRejectedValueOnce(new Error("Upload failed"))
+            .mockImplementationOnce((_key, _bytes, options) => {
+                started.resolve();
+                return new Promise((_, reject) =>
+                    options!.signal!.addEventListener("abort", () => reject(options!.signal!.reason)),
+                );
+            });
+        vi.mocked(util.selectMultipleFileHandles).mockResolvedValueOnce(
+            ["one.mp3", "two.mp3", "three.mp3"].map((name) => new File(["sound"], name)),
+        );
+        const pending = postChatFile("", null, { signal: composer.signal, expect: vi.fn(), fail: vi.fn() });
+        await started.promise;
+        composer.abort();
+        await expect(pending).resolves.toEqual([]);
+        expect(alertError).toHaveBeenCalledExactlyOnceWith(language.attachmentFailed("one.mp3", "Upload failed"));
     });
 });
 

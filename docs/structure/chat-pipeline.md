@@ -238,10 +238,10 @@ for files on their way. Other changes end the wait ([composer controls](chat-scr
 ### Attachment and autopilot sends
 
 - `postChatFile` and `postInlayAsset` preserve names. Match extensions case-insensitively. Unsupported uploads
-  (including MKV) return `null` from `postInlayAsset`. Name each unsupported or failed file in an alert and continue.
-  See the [picker](global-api.md#utilts).
+  (including MKV) return `null` from `postInlayAsset`. Name each unsupported or failed file, in two alerts at most, and
+  go on. See the [picker](global-api.md#utilts).
 - Per selection, check TXT against 128 KiB before reading and 200 nonempty lines before embedding. Skip oversized files
-  whole, warn once and continue.
+  whole, warn and continue.
 - TXT, PDF and XML attach up to seven passages per file, ranked by composer text or in file order without embeddings for
   blank input. PDF and XML need an unrestricted picker. Parse PDF bytes directly.
 - `postChatFile` pins through selection and PO processing. `sendPofile` loads the tail even from a detached window and
