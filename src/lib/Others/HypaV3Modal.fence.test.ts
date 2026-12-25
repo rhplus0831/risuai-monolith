@@ -343,7 +343,10 @@ it("checks covered messages through one shared index and follows missing or remo
             (button) => button.disabled,
         );
     expect(disabled()).toEqual([false, false, false, false]);
-    chatStore.removeMessages(withData, ["m8"]);
+    chatStore.removeMessages(withData, ["m8", "m9", "m10"]);
+    flushSync();
+    expect(disabled()).toEqual([false, false, false, false]);
+    chatStore.removeMessages(withData, ["m11"]);
     flushSync();
     expect(disabled()).toEqual([false, false, true, false]);
     chatStore.appendMessage(withData, messages[8]);
@@ -873,6 +876,53 @@ describe("HypaV3Modal's reroll preview", () => {
         if (edited) edit(modal.target, "rerolled, edited");
         return modal.target;
     }
+
+    /** Runs the server's prompt step of the next send on the chat as this tab holds it. */
+    async function nextSend(ref: ChatRef) {
+        // A computed specifier keeps the server's type graph out of the client's type check.
+        const harnessPath = "../../../server/src/tests/assembleHarness.ts";
+        const { contextAssembly } = await import(/* @vite-ignore */ harnessPath);
+        const { message, hypaV3Data } = JSON.parse(JSON.stringify(findChat(ref)));
+        const request = vi.fn(async (_formated: unknown) => ({ type: "success", result: "made by the send" }));
+        const { run, chat } = contextAssembly({ hypaV3: true, storeMemory: true, messages: message, request });
+        chat.hypaV3Data = hypaV3Data;
+        await run();
+        return { summaries: chat.hypaV3Data.summaries, summarized: JSON.stringify(request.mock.calls) };
+    }
+
+    it.each([
+        { place: "last", later: [], next: "m3" },
+        { place: "earlier", later: [{ text: "later", chatMemos: ["m3", "m4"], isImportant: false }], next: "m5" },
+    ])(
+        "replaces the $place summary without its deleted message, and the next send keeps it",
+        async ({ later, next }) => {
+            // m1 was deleted. The messages do not fit the context, so the send summarizes what no summary covers.
+            const story = ["m0", "m2", "m3", "m4", "m5", "m6", "m7", "m8", "m9", "m10"];
+            const text = (chatId: string) => `${chatId}. `.repeat(15);
+            chatStore.replaceChat(withData, {
+                ...findChat(withData)!,
+                message: story.map((chatId) => ({ role: "user", chatId, data: text(chatId) })),
+                hypaV3Data: { summaries: [{ ...summaries()[0], chatMemos: ["m0", "m1", "m2"] }, ...later] },
+            });
+            const target = await openRerolled({ edited: false });
+            expect(vi.mocked(summarize).mock.lastCall![0].map(({ content }) => content)).toEqual([
+                text("m0"),
+                text("m2"),
+            ]);
+            buttonWithIcon(preview(target)!.closest("div.flex-col")!, "check").click();
+            flushSync();
+            expect(storedSummaries(withData)).toEqual(["rerolled", ...later.map(({ text }) => text)]);
+
+            const sent = await nextSend(withData);
+            expect(sent.summaries.map(({ text }) => text)).toEqual([
+                "rerolled",
+                ...later.map(({ text }) => text),
+                "made by the send",
+            ]);
+            expect(sent.summarized).toContain(text(next));
+            for (const covered of ["m0", "m2"]) expect(sent.summarized).not.toContain(text(covered));
+        },
+    );
 
     it("shows its edited text again after a filter hid the row", async () => {
         const target = await openRerolled();

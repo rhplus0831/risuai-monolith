@@ -22,6 +22,8 @@ export interface RerollPreview {
     status: "pending" | "failed" | "ready";
     text: string;
     request: AbortController;
+    /** The covered messages it was asked for: those the chat still held. */
+    chatMemos: (string | null)[];
     translating?: boolean;
     translation?: string;
     /** The editor draft of the text, once it was edited. */

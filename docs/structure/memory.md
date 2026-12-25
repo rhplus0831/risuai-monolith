@@ -411,6 +411,8 @@ lookahead starts at stored coverage and does not defer summaries.
 - An old tab that predates per-chat memory settings can write only the owner's `supaMemory` default or erase unknown
   chat fields via a plugin whole-chat write; reloading brings the tab onto the current explicit `memoryMode` gate.
   Decision: owner, 2026-11-12.
+- A re-summary of the parts around another summary stays after a rewind and tells its removed part until it is rerolled.
+  Decision: 2026-12-25.
 - A mode change keeps stored summaries and records for a later change back. A chat entering Structured Memory shows the
   [adopt-or-decline choice](structured-memory/lifecycle.md#the-adoption-choice) when eligible. Decision: Per-Chat Memory
   plan, D10.

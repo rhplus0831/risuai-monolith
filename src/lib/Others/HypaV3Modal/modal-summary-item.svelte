@@ -53,7 +53,8 @@
      * One summary: its text, importance, category and tags, covered messages, translation, and reroll.
      * It edits that summary's importance and applies a reroll in the modal's copy; deletion and the
      * tag manager go through the modal's callbacks (`onDeleteSummaries`, `onOpenTagManager`). A
-     * reroll of an orphaned summary (a covered message gone) does not start.
+     * reroll reads the covered messages that are left, does not start without any, and covers only
+     * those once it is applied.
      *
      * Typed text stays in the row and reaches the copy through `onCommitText` once: 300 ms after the
      * last keystroke, when the field is left, or when the modal flushes `textFlushes`. A keystroke the
@@ -229,24 +230,16 @@
         summary.isImportant = !summary.isImportant;
     }
 
-    function isOrphan(): boolean {
-        if (!transcriptComplete) return false;
+    /** The covered messages the chat still holds. A summary that lost only some can stay (`cleanOrphanedSummary`). */
+    function storedMemos(): (string | null)[] {
         const ref = currentChatRef();
-        if (!ref || !findChat(ref)) {
-            // The selected chat is loading (the modal closes over it).
-            return false;
-        }
+        // Without a chat the selected one is loading (the modal closes over it).
+        if (!ref || !findChat(ref)) return chatMemos;
+        return chatMemos.filter((memo) => (memo == null ? !!getFirstMessage() : messagePositionOf(ref, memo) !== -1));
+    }
 
-        for (const chatMemo of chatMemos) {
-            if (chatMemo == null) {
-                // Check first message exists
-                if (!getFirstMessage()) return true;
-            } else {
-                if (messagePositionOf(ref, chatMemo) === -1) return true;
-            }
-        }
-
-        return false;
+    function isOrphan(): boolean {
+        return transcriptComplete && chatMemos.length > 0 && storedMemos().length === 0;
     }
 
     async function toggleReroll(): Promise<void> {
@@ -257,8 +250,9 @@
         if (reroll?.draftId !== undefined) preserveEditorDraft(reroll.draftId);
         const request = new AbortController();
         const { signal } = request;
+        const sources = storedMemos();
         // The answer is written to this object, as the row can be hidden or rebuilt before it arrives.
-        const preview = $state<RerollPreview>({ status: "pending", text: "Loading...", request });
+        const preview = $state<RerollPreview>({ status: "pending", text: "Loading...", request, chatMemos: sources });
         rerolls.set(summary, preview);
         // The open chat when the reroll began: the summary request is that chat's.
         const summarizeRef = currentChatRef();
@@ -266,7 +260,7 @@
 
         try {
             const toSummarize: OpenAIChat[] = await Promise.all(
-                chatMemos.map(async (chatMemo) => {
+                sources.map(async (chatMemo) => {
                     const message = await getMessageFromChatMemo(chatMemo);
 
                     return {
@@ -380,6 +374,8 @@
     function applyRerolled(): void {
         if (readOnly || reroll?.status !== "ready" || !reroll.text) return;
         summary.text = reroll.text;
+        // With the id of a deleted message, the next send would drop the last summary and summarize its messages again.
+        if (reroll.chatMemos.length < chatMemos.length) summary.chatMemos = reroll.chatMemos;
         translation = null;
         cancelRerolled();
     }
