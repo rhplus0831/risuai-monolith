@@ -126,6 +126,17 @@ export function snapshotEnd(reason: unknown): StreamResponseChunk {
     return cutOffReasons.has(reason) ? { __endReason: "length" } : {};
 }
 
+/**
+ * Whether what the model writes before a tool call belongs to the answer. Only a request whose answer a person reads
+ * sets `rememberToolUsage`, on or off (see `RequestArgs`): the reply sends the stored setting, which is never missing
+ * (`normalizeProviders`). A summary, a script's question or a translation would take that text for a part of its
+ * answer: it gets the last answer alone, and fails when the request after the tool does. `noRetry` on a buffered
+ * failure keeps the outer loop from running the tool again.
+ */
+export function keepsToolRounds(arg: Pick<RequestArgs, "rememberToolUsage">): boolean {
+    return arg.rememberToolUsage !== undefined;
+}
+
 /** A handshake failure has the same retry contract whether fetch throws or returns a provider error body. */
 export async function requestProviderStream(
     transport: Transport,

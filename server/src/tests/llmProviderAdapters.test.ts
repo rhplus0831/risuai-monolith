@@ -5,6 +5,7 @@ import type { RequestArgs, ToolCallRecord, ToolDescriptor } from "../../../share
 import { reformater } from "../llm/request.ts";
 import { applyAdditionalParameters } from "../llm/shared.ts";
 import {
+    type CannedResponse,
     chat,
     createAdapterRuns,
     json,
@@ -926,6 +927,106 @@ describe("the server provider adapters", () => {
 });
 
 // ---------------------------------------------------------------------------------------------
+// What the text before a tool call belongs to. `llmProviderAdapters.providers.test.ts` has the cases of Claude.
+
+describe.each(
+    [
+        {
+            format: "Chat Completions",
+            preset: {},
+            round: (useStreaming: boolean, text: string, called: boolean) => {
+                const call = { index: 0, id: "one", type: "function", function: { name: "rollDice", arguments: "{}" } };
+                const message = { content: text, ...(called ? { tool_calls: [call] } : {}) };
+                return useStreaming
+                    ? sse([{ choices: [{ index: 0, delta: message }] }, "[DONE]"])
+                    : chat(text, message);
+            },
+        },
+        {
+            format: "Google",
+            preset: { aiModel: "gemini-2.5-flash" },
+            round: (useStreaming: boolean, text: string, called: boolean) => {
+                const parts = [{ text }, ...(called ? [{ functionCall: { name: "rollDice", args: {} } }] : [])];
+                const data = { candidates: [{ content: { parts } }] };
+                return useStreaming ? sse([data]) : json(data);
+            },
+        },
+        {
+            format: "Responses",
+            preset: { customAPIFormat: LLMFormat.OpenAIResponseAPI },
+            round: (useStreaming: boolean, text: string, called: boolean) => {
+                const call = { type: "function_call", call_id: "one", name: "rollDice", arguments: "{}" };
+                const message = { type: "message", content: [{ type: "output_text", text }] };
+                const response = { status: "completed", output: [message, ...(called ? [call] : [])] };
+                return useStreaming ? sse([{ type: "response.completed", response }]) : json(response);
+            },
+        },
+    ].flatMap((row) => [
+        { ...row, mode: "buffered", useStreaming: false },
+        { ...row, mode: "streamed", useStreaming: true },
+    ]),
+)("$format, $mode: a tool round", ({ format, preset, round, useStreaming }) => {
+    /** One request with a tool, answered in turn, and the text it ends with. */
+    const ask = async (answers: CannedResponse[], arg: Partial<RequestArgs> = {}) => {
+        let requests = 0;
+        const recorded = await run({
+            settings: { preset, providers: { useStreaming } },
+            arg: { ...prompt(), useStreaming, ...arg },
+            tools: [ROLL_DICE],
+            toolAnswer: [{ type: "text", text: "4" }],
+            upstream: () => answers[requests++],
+        });
+        expect(recorded.toolCalls).toHaveLength(answers.length - 1);
+        const last = (useStreaming ? recorded.chunks.at(-1) : recorded.result) as Record<string, unknown>;
+        return { ...recorded, text: last[useStreaming ? "0" : "result"] };
+    };
+    const announced = round(useStreaming, "Let me roll.", true);
+    const down = json({ error: { message: "Internal error" } }, 500);
+
+    it("adds its text to an answer that a person reads", async () => {
+        const { text } = await ask([announced, round(useStreaming, "You rolled a 4.", false)], {
+            rememberToolUsage: false,
+        });
+        expect(text).toMatch(/^Let me roll\.\s+You rolled a 4\.$/);
+    });
+
+    it("leaves a person its text when the request after it fails", async () => {
+        const { result, text, alerts } = await ask([announced, down], { rememberToolUsage: false });
+        if (format === "Responses" && !useStreaming) {
+            // The one path that reports the failure alone.
+            expect(result).toMatchObject({ type: "fail", noRetry: true });
+            return;
+        }
+        expect(text).toMatch(/^Let me roll\.\s*$/);
+        expect(alerts).toEqual(["Failed to fetch model response after tool execution"]);
+    });
+
+    it("gives any other request the last answer alone", async () => {
+        const answer = '{"mood":"happy"}';
+        expect((await ask([announced, round(useStreaming, answer, false)])).text).toBe(answer);
+        expect((await ask([announced, announced, round(useStreaming, answer, false)])).text).toBe(answer);
+        // Its text does not stand in for an empty answer either.
+        expect((await ask([announced, round(useStreaming, "", false)])).text).not.toContain("Let me roll.");
+    });
+
+    it("fails any other request when the one after it fails", async () => {
+        const asked = ask([announced, down]);
+        if (useStreaming) {
+            await expect(asked).rejects.toThrow("Internal error");
+            return;
+        }
+        const { result, alerts } = await asked;
+        // `noRetry`: the outer loop must not run the tool again.
+        expect(result).toMatchObject({
+            type: "fail",
+            result: expect.stringContaining("Internal error"),
+            noRetry: true,
+        });
+        expect(alerts).toEqual([]);
+    });
+});
+
+// ---------------------------------------------------------------------------------------------
 // The end reasons are the providers' documented values, not captures of the browser adapters.
 
 describe("an answer cut off at a token limit", () => {
@@ -1047,11 +1148,11 @@ describe("an answer cut off at a token limit", () => {
             }),
         },
     ])("$format takes the end reason of the round after a tool call", async (row) => {
-        const reply = async (first: string, second: string) => {
+        const reply = async (first: string, second: string, arg: Partial<RequestArgs>) => {
             let round = 0;
             const { result } = await run({
                 settings: { preset: row.preset },
-                arg: prompt(),
+                arg: { ...prompt(), ...arg },
                 tools: [ROLL_DICE],
                 toolAnswer: [{ type: "text", text: "4" }],
                 upstream: () => json(++round === 1 ? row.withCall(row.call, first) : row.answer(second)),
@@ -1059,8 +1160,11 @@ describe("an answer cut off at a token limit", () => {
             expect(round).toBe(2);
             return result;
         };
-        expect(await reply("stop", row.limit)).toMatchObject({ type: "success", endReason: "length" });
-        expect(await reply(row.limit, "stop")).not.toHaveProperty("endReason");
+        // With the text of the tool round in the answer, and without it.
+        for (const arg of [{ rememberToolUsage: false }, {}]) {
+            expect(await reply("stop", row.limit, arg)).toMatchObject({ type: "success", endReason: "length" });
+            expect(await reply(row.limit, "stop", arg)).not.toHaveProperty("endReason");
+        }
     });
 
     it("Ollama names the limit on the last snapshot of a stream", async () => {

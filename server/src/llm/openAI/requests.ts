@@ -24,6 +24,7 @@ import {
     applyParameters,
     getAdditionalParameters,
     hasNoRetry,
+    keepsToolRounds,
     normalizeGPT5Sampling,
     providerFailureOptions,
     ProviderResponseError,
@@ -831,7 +832,8 @@ export async function requestOpenAI(
 /**
  * Sends a prepared buffered Chat/Completions body and reads text, reasoning, JSON extraction, or multiple choices.
  * Tool responses append to `body.messages` and recurse, retrying failed follow-ups up to `db.requestRetrys` times;
- * exhausted retryable follow-ups alert and return the preceding round's text/remembered markers as a success.
+ * exhausted retryable follow-ups alert and return the preceding round's text/remembered markers as a success, or fail
+ * for a request that wants the last answer alone (`keepsToolRounds`).
  * Permanent failures stop the entire continuation immediately. An abort or an ended Lua run during a tool
  * call throws through every round.
  * Malformed successful payloads return `fail` with the HTTP error prefix from server/src/llm/messages.ts.
@@ -1007,6 +1009,7 @@ export async function requestHTTPOpenAI(
                 } while (attempt <= db.requestRetrys); // Retry up to db.requestRetrys times
 
                 if (resRec.type === "fail" && resRec.noRetry) return resRec;
+                if (!keepsToolRounds(arg)) return resRec.type === "fail" ? { ...resRec, noRetry: true } : resRec;
 
                 const callCode = callCodes.join("\n\n");
 
@@ -1523,7 +1526,9 @@ function wrapToolStream(
                         } while (attempt <= db.requestRetrys); // Retry up to db.requestRetrys times
 
                         if (!resRec) {
-                            if ((failureStatus === 200 || failureStatus === undefined) && !arg.abortSignal?.aborted) {
+                            const mustFail =
+                                failureStatus === 200 || failureStatus === undefined || !keepsToolRounds(arg);
+                            if (mustFail && !arg.abortSignal?.aborted) {
                                 throw new Error(failure?.message);
                             }
                             arg.ctx.alertError(`Failed to fetch model response after tool execution`);
@@ -1537,7 +1542,10 @@ function wrapToolStream(
 
                         reader = transtream.readable.getReader();
 
-                        prefix += (content && !db.simplifiedToolUse ? content + "\n\n" : "") + callCodes.join("\n\n");
+                        if (keepsToolRounds(arg)) {
+                            prefix +=
+                                (content && !db.simplifiedToolUse ? content + "\n\n" : "") + callCodes.join("\n\n");
+                        }
                         controller.enqueue({ "0": prefix });
 
                         continue;

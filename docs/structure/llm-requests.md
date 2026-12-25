@@ -293,12 +293,12 @@
 - OpenAI Chat streaming reports usage once per exchange with the last cumulative value, because the request tracker sums
   reports (`recordUsage`). It reports at the end of the stream or before a provider error event fails it. A stream
   aborted before its end reports none.
-- `requestClaudeHTTP`, Gemini (`requestGoogleCloudVertex`), and buffered `requestHTTPResponsesAPI` retry tool follow-ups
-  inside the adapter with `toolRetryDelay`, `reportRetry` and `abortSignal`, stopping on permanent failure (`noRetry`),
-  abort or exhaustion. `requestHTTPResponsesAPI` returns `noRetry` on follow-up failure, while Gemini and, after a
-  transient one, `requestClaudeHTTP` alert and return the output collected so far. [Response checks](#response-checks)
-  run separately after a successful follow-up.
-- Claude keeps a tool round's text only for requests that set `rememberToolUsage` (the reply, Iris).
+- Adapters retry tool follow-ups themselves with `toolRetryDelay`, `reportRetry` and `abortSignal`, stopping on
+  permanent failure (`noRetry`), abort or exhaustion. Buffered `requestHTTPResponsesAPI` then returns `noRetry`, while
+  Gemini and, after a transient failure, Claude and OpenAI Chat alert and return the output so far.
+  [Response checks](#response-checks) run separately after a successful follow-up.
+- Only requests that set `rememberToolUsage` (the reply, Iris) keep a tool round's text. Others get the last answer
+  alone and fail with its request (`keepsToolRounds`).
 - Each `createLlmRequests` `start` shares `MAX_STANDALONE_TOOL_CALLS` and `MAX_STANDALONE_GENERATION_POSTS` across
   continuations and retries within that request. Exhaustion terminates it, with `noRetry` before stream delivery.
   `cleanup` calls are free. A job has its own tool budget.

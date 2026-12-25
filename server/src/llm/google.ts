@@ -19,6 +19,7 @@ import {
     applyParameters,
     getAdditionalParameters,
     hasNoRetry,
+    keepsToolRounds,
     providerFailureOptions,
     snapshotEnd,
     type LLMParameter,
@@ -859,6 +860,8 @@ async function requestGoogle(
             }
         } while (attempt <= db.requestRetrys); // Retry up to db.requestRetrys times
 
+        if (!keepsToolRounds(arg)) return resRec.type === "fail" ? { ...resRec, noRetry: true } : resRec;
+
         // Does not include the text response if simplifiedToolUse is enabled
         const result =
             (db.simplifiedToolUse ? "" : (await processTextResponse(rDatas)) + "\n\n") +
@@ -1075,6 +1078,7 @@ function wrapToolStream(
                         let resRec;
                         let attempt = 0;
                         let errorFlag = true;
+                        let failure = "";
 
                         do {
                             attempt++;
@@ -1094,6 +1098,7 @@ function wrapToolStream(
                                 break;
                             }
                             const errorBody = await resRec.text().catch(() => "");
+                            failure = `${errorBody} (status: ${resRec.status})`;
                             if (arg.abortSignal?.aborted || providerFailureOptions(errorBody, resRec.status).noRetry) {
                                 break;
                             }
@@ -1106,6 +1111,9 @@ function wrapToolStream(
                         } while (attempt <= db.requestRetrys); // Retry up to db.requestRetrys times
 
                         if (errorFlag) {
+                            if (!keepsToolRounds(arg) && !arg.abortSignal?.aborted) {
+                                throw new Error(failure);
+                            }
                             arg.ctx.alertError(`Failed to fetch model response after tool execution`);
                             return controller.close();
                         }
@@ -1118,9 +1126,9 @@ function wrapToolStream(
                         reader = response.readable.getReader();
                         lastValue = initStreamState();
 
-                        if (db.simplifiedToolUse) {
+                        if (keepsToolRounds(arg) && db.simplifiedToolUse) {
                             prefix += callCodes.join("\n\n") + signatureMarkers.join("");
-                        } else {
+                        } else if (keepsToolRounds(arg)) {
                             prefix +=
                                 (thoughts ? `<Thoughts>\n\n${thoughts}\n\n</Thoughts>\n\n` : "") +
                                 (content ? content + "\n\n" : "") +

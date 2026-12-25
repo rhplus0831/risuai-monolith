@@ -404,7 +404,7 @@ describe("OpenAI deltas and tool metadata", () => {
                             ? [delta("a", "1", true), delta("ab", "12", false), "data: [DONE]\n\n"]
                             : [frame(openai("finished"))],
                     ),
-                { tools: [echo] },
+                { arg: { rememberToolUsage: false }, tools: [echo] },
             );
             const chunks = await drain(run.stream);
             expect(chunks.slice(0, 2)).toEqual([
@@ -436,7 +436,7 @@ describe("OpenAI deltas and tool metadata", () => {
                 };
                 return response([frame({ choices: [{ delta }] })]);
             },
-            { tools: [echo] },
+            { arg: { rememberToolUsage: false }, tools: [echo] },
         );
         const chunks = await drain(run.stream);
         expect(chunks.at(-1)?.["0"]).toMatch(/plan 1[\s\S]*plan 2[\s\S]*done$/);
@@ -531,7 +531,11 @@ describe("OpenAI deltas and tool metadata", () => {
                         : frame(openai('{"answer":"done"}')),
                 ]),
             {
-                arg: { schema: '{"type":"object","properties":{"answer":{"type":"string"}}}', extractJson: "answer" },
+                arg: {
+                    schema: '{"type":"object","properties":{"answer":{"type":"string"}}}',
+                    extractJson: "answer",
+                    rememberToolUsage: false,
+                },
                 tools: [echo],
             },
         );
@@ -692,7 +696,7 @@ describe("Gemini final state", () => {
                           ]
                         : [frame(gemini("Done"))],
                 ),
-            { saveSignatures: true, tools: [echo] },
+            { arg: { rememberToolUsage: false }, saveSignatures: true, tools: [echo] },
         );
         const chunks = await drain(run.stream);
         expect(run.signatures.map(([, signature]) => signature)).toEqual([
@@ -750,7 +754,7 @@ describe("Gemini final state", () => {
                           ]
                         : [frame(gemini("done"))],
                 ),
-            { tools: [echo], saveSignatures: true },
+            { arg: { rememberToolUsage: false }, tools: [echo], saveSignatures: true },
         );
         const chunks = await drain(run.stream);
         expect(run.signatures).toHaveLength(1);

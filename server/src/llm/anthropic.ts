@@ -23,6 +23,7 @@ import {
     applyParameters,
     getAdditionalParameters,
     hasNoRetry,
+    keepsToolRounds,
     providerFailureOptions,
     snapshotEnd,
 } from "./shared.ts";
@@ -1209,10 +1210,6 @@ async function requestClaudeHTTP(
     };
     let toolsExecuted = false;
     let wroteText = false;
-    // Only a request whose answer a person reads sets `rememberToolUsage`, on or off (see `RequestArgs`): the reply
-    // sends the stored setting, which is never missing (`normalizeProviders`). A summary, a script's question or a
-    // translation would take a tool round's text for a part of its answer.
-    const keepsRounds = arg.rememberToolUsage !== undefined;
     /** With simplified tool usage, the last text written before a call: the reply when Claude adds nothing to it. */
     let leftOut = "";
     const hasText = (contents: any[]) => contents.some((v) => v.type === "text" && v.text.trim());
@@ -1222,7 +1219,7 @@ async function requestClaudeHTTP(
     };
     /** Adds a tool round's blocks to the reply. Called before each tool, so that they stand before its marker. */
     const keepRound = async (contents: any[]) => {
-        if (!keepsRounds) return;
+        if (!keepsToolRounds(arg)) return;
         // Thinking that Claude does not show is an empty block.
         const text = (await render(contents.filter((v) => v.type !== "thinking" || v.thinking))).trimEnd();
         if (!text) return;

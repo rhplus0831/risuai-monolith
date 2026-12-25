@@ -665,6 +665,7 @@ describe.each([
             let round2Calls = 0;
             const { state, reportRetry, pending, waiting } = runToolFollowUpOuter(provider, {
                 requestRetrys: 1,
+                arg: { rememberToolUsage: false },
                 upstream: (call) => {
                     const body = JSON.stringify(call.body);
                     if (!body.includes(id1)) return round1();

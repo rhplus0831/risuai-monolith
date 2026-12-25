@@ -21,6 +21,7 @@ import {
     getAdditionalParameters,
     isReasoningCapabilityParameter,
     hasNoRetry,
+    keepsToolRounds,
     normalizeGPT5Sampling,
     openAIWireParameters,
     providerFailureOptions,
@@ -597,7 +598,7 @@ async function appendResponsesToolOutputs(
         });
     }
 
-    return [assistantText && !db.simplifiedToolUse ? assistantText : "", callCodes.join("\n\n")]
+    return [!db.simplifiedToolUse && keepsToolRounds(arg) ? assistantText : "", callCodes.join("\n\n")]
         .filter(Boolean)
         .join("\n\n");
 }
@@ -1055,7 +1056,8 @@ function wrapResponsesToolStream(
                         resRec = handshake.response;
                         break;
                     }
-                    if (handshake.error.noRetry || (handshake.status === undefined && attempt > db.requestRetrys)) {
+                    const mustFail = handshake.status === undefined || !keepsToolRounds(arg);
+                    if (handshake.error.noRetry || (mustFail && attempt > db.requestRetrys)) {
                         throw handshake.error;
                     }
                     if (attempt <= db.requestRetrys) {

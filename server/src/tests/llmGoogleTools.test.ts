@@ -321,7 +321,7 @@ describe("Google permanent vs retryable failure classification", () => {
                         preset: { aiModel: "gemini-2.5-flash" },
                         providers: { useStreaming, requestRetrys: 3, saveSignatures: false },
                     },
-                    arg: { ...prompt(), useStreaming },
+                    arg: { ...prompt(), useStreaming, rememberToolUsage: false },
                     tools: [ROLL_DICE],
                     toolAnswer: [{ type: "text", text: "4" }],
                     upstream: () => {
@@ -426,7 +426,7 @@ describe("Google permanent vs retryable failure classification", () => {
             registerClaudeObserver() {},
         };
         const response = await requestChatDataMain(
-            { ...prompt(), useStreaming: true, tools: [ROLL_DICE] },
+            { ...prompt(), useStreaming: true, rememberToolUsage: false, tools: [ROLL_DICE] },
             "model",
             ctx,
         );
