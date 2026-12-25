@@ -8194,6 +8194,25 @@ function refusedText(ops: readonly ChatOp[]): string {
     return text.length > MAX_REFUSED_TEXT ? `${text.slice(0, MAX_REFUSED_TEXT)}…` : text;
 }
 
+/** The notice with the text of a recovery draft of chat `target` that could not be stored; null when it holds none. */
+export function unkeptChatWork(target: string, layers: Partial<ChatLayerValues>): string | null {
+    const [chaId, chatId] = target.split("\u0000");
+    const now = heldChat({ chaId, chatId });
+    const items = [
+        ...[layers.refused, layers.resend].flatMap((layer) =>
+            (layer?.ops ?? []).map((op, index) => ({ op, before: layer?.befores?.[index] })),
+        ),
+        ...(layers.pending?.ops ?? []),
+    ];
+    for (const { op, before } of items) {
+        // Most sent changes keep no value from before. What the chat shows now is no loss either.
+        const known = before ?? (now && { value: now });
+        if (known) beforeValues.set(op, known);
+    }
+    const text = refusedText(items.map(({ op }) => op));
+    return text ? language.chatChangesRefused.notKept(text) : null;
+}
+
 /**
  * Keeps a notice that names what a chat's refused work changed: a stored value that moved on refuses the
  * whole group. False when nothing in it has a title, which the reload notice covers.

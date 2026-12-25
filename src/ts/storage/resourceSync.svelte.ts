@@ -201,6 +201,7 @@ import {
     takeChatWork,
     takeRefusedChanges,
     trackUnloadWork,
+    unkeptChatWork,
     unloadPendingChatWork,
     unsettledChatObligations,
 } from "./chatStore.svelte";
@@ -680,6 +681,8 @@ const journalSkippedChats = new Set<string>();
 let journalSkipRetryAt = Infinity;
 /** Includes captures in a transaction until its commit is known, so restore can snapshot them too. */
 const conflictDrafts = new Map<string, ConflictDraft>();
+/** Conflict captures a notice already spoke for (`tellUnkeptDrafts`). */
+const toldDrafts = new WeakSet<ConflictDraft>();
 
 /**
  * Capture before accepting a server copy, using a detached value and a stable id. Failed transactions
@@ -700,6 +703,19 @@ function queueConflictDraft(input: DraftInput) {
     const draft = structuredClone({ ...input, id: newId(), createdAt: Date.now() });
     conflictDrafts.set(draft.id, draft);
     scheduleJournal();
+}
+
+/**
+ * The notice of refused chat work names Recovered changes before the draft is stored there. For one that was not
+ * stored only another notice can carry the text; it says so once, also when a retry stores the draft after all.
+ */
+function tellUnkeptDrafts(drafts: Iterable<ConflictDraft>) {
+    for (const draft of drafts) {
+        if (draft.scope !== "chat" || toldDrafts.has(draft)) continue;
+        toldDrafts.add(draft);
+        const notice = unkeptChatWork(draft.target, draft.layers);
+        if (notice) showReloadedNotice(notice);
+    }
 }
 
 function captureJournalChat(projection: ReturnType<typeof chatJournal.project>) {
@@ -788,6 +804,7 @@ function disableChatJournal() {
     }
     journalChatPending.clear();
     journalChatViews.clear();
+    tellUnkeptDrafts(conflictDrafts.values());
     conflictDrafts.clear();
     chatJournal.setConflictListener(null);
 }
@@ -1244,6 +1261,7 @@ function flushJournal(onHide = false): Promise<void> {
                 journalWritingRecords.clear();
                 if (halted) return;
                 const outcomes = result.writes;
+                tellUnkeptDrafts(drafts.filter((_, index) => result.drafts[index] !== "written"));
                 if (result.committed) {
                     journalBackoff = 0;
                     journalRetryAt = 0;

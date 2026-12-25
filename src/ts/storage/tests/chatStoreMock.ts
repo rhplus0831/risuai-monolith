@@ -173,6 +173,7 @@ export function createChatStoreMock(overrides: ModuleMockOverrides<ChatStoreModu
             blocked: false,
         })),
         takeRefusedChanges: vi.fn(() => []),
+        unkeptChatWork: vi.fn(() => null),
         acceptRemoteChat: vi.fn(),
         hasIdleRefresh: vi.fn(() => false),
         idleChatRefreshes: vi.fn(() => []),

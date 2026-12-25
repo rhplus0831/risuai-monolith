@@ -146,6 +146,9 @@
 - A draft that cannot be cloned fails alone (`journalFailed` `uncloneable`, answer `failed`). The cleanup, writes and
   other drafts of its batch still commit, so its replaced layers go without a draft and `flushJournal` does not retry
   it.
+- The notice of a refused chat change points to Recovered changes before the draft is stored. For a draft that was not
+  stored, `tellUnkeptDrafts` shows its text in a second notice, once and up to the limit in `refusedText`. The notice
+  for records promises no draft, so they get none.
 - Committed captures refresh `recoveryDrafts`, allowing the reload notice to offer Review.
 
 ### Boot recovery

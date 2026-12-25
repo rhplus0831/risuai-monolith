@@ -1,4 +1,4 @@
-import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
+import { IDBFactory, IDBKeyRange, IDBObjectStore } from "fake-indexeddb";
 import { tick } from "svelte";
 import { get } from "svelte/store";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -57,6 +57,7 @@ vi.mock("src/lang", () => ({
             notKept: (text: string) => `Copy it now:\n${text}`,
             messageText: "Message text",
             deletion: "Message deletion",
+            hypaV3Data: "HypaV3 memory",
             other: "Other changes",
         },
     },
@@ -603,13 +604,19 @@ describe("the reload notice", () => {
         expect(fake.texts("c", "k")).toEqual(["A", `Theirs, not ${text}`, "C"]);
     }
 
-    it("names the chat and the refused message edit, and points to the recovered change", async () => {
+    /** Boots in a browser that keeps recovered changes. */
+    async function bootWithJournal() {
         vi.stubGlobal("indexedDB", new IDBFactory());
         vi.stubGlobal("IDBKeyRange", IDBKeyRange);
         vi.spyOn(navigator, "locks", "get").mockReturnValue(createFakeLockManager());
         const booted = await boot();
         const journal = (await import("../draftJournal")).pageDraftJournal();
         expect(await journal.start()).toBe(true);
+        return { booted, journal };
+    }
+
+    it("names the chat and the refused message edit, and points to the recovered change", async () => {
+        const { booted, journal } = await bootWithJournal();
         try {
             await refuseEdit(booted, "Mine");
             expect(alerts.normal.mock.calls).toEqual([["Not saved in K:\n- Message text See Recovered changes"]]);
@@ -626,6 +633,50 @@ describe("the reload notice", () => {
             await journal.close();
         }
     });
+
+    it.each(["a message edit", "a memory edit"])(
+        "carries the text of %s once in a second notice when the browser has no room for the recovered change",
+        async (kind) => {
+            const { booted, journal } = await bootWithJournal();
+            const { chat, fake, sync } = booted;
+            // The summary that did not change is long enough to leave no room for the other one in a notice.
+            const memory = (text: string) => ({
+                summaries: ["S".repeat(2000), text].map((text) => ({ text, chatMemos: ["a"], isImportant: false })),
+            });
+            try {
+                chat.setChatMeta(refK, { hypaV3Data: memory("Old") } as never);
+                expect((await sync.flushResources()).discarded).toEqual([]);
+                vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(() => {
+                    throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
+                });
+                if (kind === "a message edit") await refuseEdit(booted, "Mine");
+                else {
+                    fake.chatBatch([
+                        {
+                            characterId: "c",
+                            chatId: "k",
+                            baseRevision: fake.chat("c", "k")!.revision,
+                            ops: [{ op: "meta", set: { hypaV3Data: memory("Theirs") } } as any],
+                        },
+                    ]);
+                    chat.setChatMeta(refK, { hypaV3Data: memory("Mine") } as never);
+                    expect((await sync.flushResources()).discarded).toEqual(["chats/c/k"]);
+                }
+                // The first write of the draft fails, and so do its retries.
+                for (const ms of [500, 1000, 2000]) {
+                    await vi.advanceTimersByTimeAsync(ms);
+                    expect(await journal.listDrafts()).toEqual([]);
+                }
+                expect(alerts.normal.mock.calls).toEqual([
+                    [expect.stringContaining("See Recovered changes")],
+                    ["Copy it now:\nMine"],
+                ]);
+            } finally {
+                sync.stopResourceSync();
+                await journal.close();
+            }
+        },
+    );
 
     it("carries the refused text, at most 2,000 characters, in a browser that keeps no recovered changes", async () => {
         const booted = await boot();
