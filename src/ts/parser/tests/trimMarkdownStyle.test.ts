@@ -136,6 +136,40 @@ describe("sanitized links", () => {
             ["https://example.com/after", "_blank", "noopener noreferrer"],
         ]);
     });
+
+    it("opens links in a new tab whether the card's own target stands before or after href", () => {
+        const body = parse(
+            trimMarkdown(`<a target="_self" href="https://example.com/before">before</a>
+                <a href="https://example.com/after" target="_self">after</a>`),
+        );
+
+        expect(
+            [...body.querySelectorAll("a")].map((link) => [link.getAttribute("href"), link.getAttribute("target")]),
+        ).toEqual([
+            ["https://example.com/before", "_blank"],
+            ["https://example.com/after", "_blank"],
+        ]);
+    });
+
+    it("treats a link inside a drawing like any other, and leaves what the drawing's other elements name", () => {
+        const input = `<svg><linearGradient id="shade" xlink:href="#light"></linearGradient>
+            <a xlink:href="https://example.com/drawn"><text>HTTPS</text></a>
+            <a xlink:href="//example.com/drawn"><text>no scheme</text></a></svg>`;
+        for (const trim of trimPaths) {
+            const body = parse(trim(input));
+            expect(
+                [...body.querySelectorAll("a")].map((link) => [
+                    link.getAttribute("xlink:href"),
+                    link.getAttribute("target"),
+                    link.getAttribute("rel"),
+                ]),
+            ).toEqual([
+                ["https://example.com/drawn", "_blank", "noopener noreferrer"],
+                ["", null, null],
+            ]);
+            expect(body.querySelector("#shade")?.getAttribute("xlink:href")).toBe("#light");
+        }
+    });
 });
 
 describe("sanitized embeds", () => {

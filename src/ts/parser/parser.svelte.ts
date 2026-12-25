@@ -102,7 +102,7 @@ import {
  *   the sanitized tree, including ordinary styles the encoder did not recognize, and retain sanitized attributes.
  * - The DOMPurify hooks below apply to every `DOMPurify.sanitize` in the tab once this module is loaded, among
  *   them: an `iframe` other than a YouTube embed is removed; classes get the `x-risu-` prefix (`hljs*` and
- *   already-prefixed ones excepted); an `href` other than `http(s)://` is emptied.
+ *   already-prefixed ones excepted); an `href` other than `http(s)://` is emptied, as is a drawing's link.
  */
 
 const markdownItOptions = {
@@ -177,8 +177,13 @@ DOMPurify.addHook("uponSanitizeAttribute", (node, data) => {
             }
             break;
         }
+        case "xlink:href":
         case "href": {
+            // Of a drawing's elements only `a` links with it. The others name a part of the drawing or an image.
+            if (data.attrName === "xlink:href" && node.nodeName !== "a") break;
             if (data.attrValue.startsWith("http://") || data.attrValue.startsWith("https://")) {
+                // Anew and last: one that the card wrote before the address is checked after this, and dropped.
+                node.removeAttribute("target");
                 node.setAttribute("target", "_blank");
                 node.setAttribute("rel", "noopener noreferrer");
                 break;
