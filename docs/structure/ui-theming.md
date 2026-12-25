@@ -238,8 +238,9 @@ Look for component contracts in their `<script>` headers and module contracts in
 - A message row takes its text colors for the surface it is drawn on, which `messageSurface` names. The bubbles of
   `mobilechat` and `cardboard` are light under every palette. The cards of `metatron` and the screen between a picture
   and the text follow the palette's type, but stay dark for a person's own text color that is light or that the app
-  cannot read as a color (most names, `var()`). On the page and in the bookmark list, a built-in text color with a
-  contrast under 4.5 is changed for the row alone: dialogs, the OOC panel and the rich copy read the root's variables.
+  cannot read as a color (most names, `var()`).
+- On the page and in the bookmark list, a built-in text color with a contrast under 4.5, or under 4 with a dark palette,
+  is changed for the row alone: dialogs, the OOC panel and the rich copy read the root's variables.
 
 ## Flows
 

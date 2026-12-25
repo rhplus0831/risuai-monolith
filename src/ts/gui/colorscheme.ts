@@ -368,9 +368,13 @@ function contrast(a: string, b: string): number | null {
     return (light + 0.05) / (dark + 0.05);
 }
 
-/** `color` as it is where it can be read on `surface` (contrast 4.5), else its nearest darker or lighter tone that can. */
-function readableOn(surface: string, color: string): string {
-    if ((contrast(surface, color) ?? 21) >= 4.5) return color;
+/**
+ * `color` as it is where it can be read on `surface` (contrast 4.5), else its nearest darker or lighter tone that can.
+ * On a dark surface a contrast of 4 is enough to stay: people know these tones, and one that stays is still the page's
+ * variable, which a plugin can set.
+ */
+function readableOn(surface: string, color: string, type: "dark" | "light"): string {
+    if ((contrast(surface, color) ?? 21) >= (type === "dark" ? 4 : 4.5)) return color;
     const end = (contrast(surface, "#000000") ?? 0) > (contrast(surface, "#ffffff") ?? 0) ? 0 : 255;
     let tone = color;
     for (let step = 1; step <= 32 && (contrast(surface, tone) ?? 21) < 4.5; step++) {
@@ -464,11 +468,11 @@ export function messageSurface(
     const colors: Record<string, string> = {};
     const text = textColors[settings.ui.textTheme];
     for (const [name, wanted] of Object.entries(text?.[type] ?? {})) {
-        const color = readableOn(surface, wanted);
+        const color = readableOn(surface, wanted, type);
         if (color !== text[page][name]) colors[`--${name}`] = color;
     }
     // Lists and details: the gray of `prose-invert`, which `src/styles.css` replaces with this.
-    const prose = readableOn(surface, "#d1d5dc");
+    const prose = readableOn(surface, "#d1d5dc", type);
     if (type === "dark" && prose !== "#d1d5dc") colors["--risu-message-prose"] = prose;
     // The row's own labels, and `darkbutton` as the chip some of them have. The ones of a dark scheme and of the page
     // are the scheme's.
@@ -478,7 +482,7 @@ export function messageSurface(
             const color =
                 name === "darkbutton"
                     ? labels.darkbutton
-                    : readableOn(surface, readableOn(labels.darkbutton, labels[name]));
+                    : readableOn(surface, readableOn(labels.darkbutton, labels[name], type), type);
             if (color !== scheme[name]) colors[`--color-${name}`] = color;
         }
     }
@@ -542,5 +546,6 @@ export function updateTextThemeAndCSS() {
     // Most schemes' text cannot be read on their `borderc`, which a message's button gets while it is pointed at.
     const { borderc, textcolor } = settings.ui.colorScheme ?? defaultColorScheme;
     const own = /-(?:borderc|textcolor)\s*:/.test(css);
-    root.style.setProperty("--risu-button-hover", own ? "var(--risu-theme-borderc)" : readableOn(textcolor, borderc));
+    const hover = own ? "var(--risu-theme-borderc)" : readableOn(textcolor, borderc, colorScheme);
+    root.style.setProperty("--risu-button-hover", hover);
 }

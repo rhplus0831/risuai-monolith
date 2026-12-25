@@ -33,6 +33,8 @@ import Chat from "./Chat.svelte";
 
 /** The contrast text needs (WCAG AA). */
 const READABLE = 4.5;
+/** From here on a color that people know from a dark color scheme stays as it is. */
+const FAMILIAR = 4;
 
 type Color = [red: number, green: number, blue: number, alpha: number];
 
@@ -445,7 +447,7 @@ const lightSchemes = colorSchemeList.filter((name) => colorSchemePresets[name].t
 const darkSchemes = colorSchemeList.filter((name) => colorSchemePresets[name].type === "dark");
 
 /** What cannot be read in the mounted row, over `schemes` and both built-in text color settings. */
-function unreadable(schemes: readonly string[], { labels }: { labels: boolean }) {
+function unreadable(schemes: readonly string[], { labels, needed = READABLE }: { labels: boolean; needed?: number }) {
     const failures: string[] = [];
     for (const textTheme of ["standard", "highcontrast"]) {
         settings.ui.textTheme = textTheme;
@@ -453,7 +455,7 @@ function unreadable(schemes: readonly string[], { labels }: { labels: boolean })
             changeColorScheme(scheme);
             flushSync();
             for (const { text, contrast, label, color } of readRow()) {
-                if (contrast < READABLE && (labels || !label))
+                if (contrast < needed && (labels || !label))
                     failures.push(`${scheme}, ${textTheme}: ${text} ${color} ${contrast.toFixed(2)}`);
             }
         }
@@ -476,7 +478,8 @@ it.each([
     ["in the bookmark list", "", "bookmarks"],
 ] as const)("reads the message %s under every color scheme", async (_name, theme, place) => {
     await render(theme, place);
-    expect(unreadable(colorSchemeList, { labels: false })).toEqual([]);
+    expect(unreadable(lightSchemes, { labels: false })).toEqual([]);
+    expect(unreadable(darkSchemes, { labels: false, needed: FAMILIAR })).toEqual([]);
 });
 
 it("keeps the colors that can be read on the page, and changes only the others", async () => {
@@ -486,14 +489,27 @@ it("keeps the colors that can be read on the page, and changes only the others",
         flushSync();
         return look("Plain", "italic", "“double”", "‘single’", "1/3").map((text) => text.replace(/ on .*/, ""));
     };
-    const readable = ["Plain: #fafafa", "italic: #8C8D93", "“double”: #FFB86C", "‘single’: #8BE9FD", "1/3: #a3a3a3"];
-    expect(shown("dark")).toEqual(readable);
-    const lightened = ["Plain: #fafafa", "italic: #909196", "“double”: #FFB86C", "‘single’: #8BE9FD", "1/3: #64748b"];
-    expect(shown("default")).toEqual(lightened);
+    const familiar = ["Plain: #fafafa", "italic: #8C8D93", "“double”: #FFB86C", "‘single’: #8BE9FD"];
+    expect(shown("dark")).toEqual([...familiar, "1/3: #a3a3a3"]);
+    // Not quite 4.5 there, but people know the tone.
+    expect(shown("default")).toEqual([...familiar, "1/3: #64748b"]);
+    const lightened = ["Plain: #fafafa", "italic: #a5a6ab", "“double”: #FFB86C", "‘single’: #8BE9FD", "1/3: #4d908e"];
+    expect(shown("nature")).toEqual(lightened);
     // The page's own variable stays: dialogs, the OOC panel and the rich copy read it on other surfaces.
     expect(document.documentElement.style.getPropertyValue("--FontColorItalic")).toBe("#8C8D93");
     expect(shown("light").at(-1)).toBe("1/3: #64748b");
 });
+
+it.each(["default", "dark", "monokai-black", "lite"])(
+    "shows the color that a plugin gives italics on the page under the color scheme %s",
+    async (scheme) => {
+        await render("");
+        changeColorScheme(scheme);
+        document.documentElement.style.setProperty("--FontColorItalic", "#ff00ff");
+        flushSync();
+        expect(look("italic")[0]).toContain("italic: #ff00ff");
+    },
+);
 
 it.each([
     ["draws a background of its own", '<div class="bg-black"><risutextbox></risutextbox></div>'],
@@ -509,12 +525,15 @@ it.each([
 it("reads the label of a message's button that is pointed at, under every color scheme", async () => {
     await render("");
     target.querySelector(".x-risu-button-default")!.setAttribute("data-hovered", "");
-    expect(unreadable(colorSchemeList, { labels: false })).toEqual([]);
+    expect(unreadable(lightSchemes, { labels: false })).toEqual([]);
+    expect(unreadable(darkSchemes, { labels: false, needed: FAMILIAR })).toEqual([]);
     // A color that the label can be read on stays, and so does one that a person's CSS chose.
-    changeColorScheme("dark");
-    flushSync();
-    const { textcolor, borderc } = colorSchemePresets.dark;
-    expect(look("press")).toEqual([`press: ${textcolor} on ${borderc}`]);
+    for (const name of ["dark", "default"]) {
+        changeColorScheme(name);
+        flushSync();
+        const { textcolor, borderc } = colorSchemePresets[name];
+        expect(look("press")).toEqual([`press: ${textcolor} on ${borderc}`]);
+    }
     settings.ui.customCSS = ":root { --risu-theme-borderc: #123456 !important; }";
     changeColorScheme("light");
     flushSync();
