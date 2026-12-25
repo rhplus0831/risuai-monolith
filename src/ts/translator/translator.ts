@@ -848,6 +848,10 @@ export async function translateHTML(
         cached = cacheKey !== null ? await readLLMCacheEntry(cacheKey) : null;
         signal?.throwIfAborted();
         if (cached === null) {
+            // A press during a reply requests nothing yet, so the redraw after the reply does it.
+            if (llmContext && !cacheOnly && !automatic) {
+                cutOffTranslations.delete(cutOffTranslationKey(cacheKey, llmContext));
+            }
             return html;
         }
     }

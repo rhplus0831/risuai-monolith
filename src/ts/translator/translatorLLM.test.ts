@@ -725,6 +725,28 @@ describe("the LLM translation", () => {
         await expect(draw(false, true)).resolves.toBe("Whole again");
     });
 
+    it("requests a text that was cut off once a running reply is there, when someone asked for it meanwhile", async () => {
+        settings.translatorPresets.selectedId = "one";
+        const draw = (automatic: boolean) =>
+            translateHTML("Asked", false, "", -1, false, null, undefined, false, undefined, automatic);
+        const cut = { type: "success", result: "Half a sen", endReason: "length" };
+        request.requestChatData.mockResolvedValueOnce(cut);
+        await expect(draw(true)).resolves.toBe("Asked");
+        for (const automatic of [true, false]) {
+            expect(request.requestChatData).toHaveBeenCalledOnce();
+            const release = sending();
+            try {
+                await expect(draw(automatic)).resolves.toBe("Asked");
+            } finally {
+                release();
+            }
+            expect(request.requestChatData).toHaveBeenCalledOnce();
+            if (!automatic) succeed("Whole");
+            await expect(draw(true)).resolves.toBe(automatic ? "Asked" : "Whole");
+        }
+        expect(request.requestChatData).toHaveBeenCalledTimes(2);
+    });
+
     it("returns the source and alerts when a reply contains only reasoning", async () => {
         settings.translatorPresets.selectedId = "one";
         const source = "<p>The gate is open.</p>";
