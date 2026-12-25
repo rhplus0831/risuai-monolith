@@ -406,4 +406,31 @@ describe("a card's style sheet in a translated message", () => {
         expect(styles(body)).toEqual([scopedImage]);
         expect(requestChatData).not.toHaveBeenCalled();
     });
+
+    it("finds that translation when the sheet has a picture from another server, which only the page leaves out", async () => {
+        settings.memoryTranslateMedia.translatorType = "llm";
+        const rule = "background:url(https://author.example/a.png)";
+        const source = `<style>.chattext .x-risu-a{${rule};}</style>\n\n<p class="x-risu-b">Hello</p>`;
+        await LLMCacheStorage.setItem(llmTranslationCacheKey(source), source.replace("Hello", "Corrected"));
+
+        const body = await shown(message(`.a{${rule}}`));
+
+        expect(body.querySelector("p.x-risu-b")?.textContent).toBe("Corrected");
+        expect(requestChatData).not.toHaveBeenCalled();
+        expect(styles(body)[0]).toMatch(
+            /^\.chattext \.x-risu-a\{background:url\("data:image\/svg\+xml;held=\w+,"\);\}$/,
+        );
+    });
+
+    it("leaves the request and the cache key of a message with a picture from another server as they were", async () => {
+        settings.memoryTranslateMedia.translatorType = "llm";
+        const picture = '<img src="https://author.example/a.png" loading="lazy" decoding="async">';
+        const body = await shown(`<img src="https://author.example/a.png">\n\nHello`);
+
+        expect(llmRequests()).toEqual([`${picture}\n\nHello`]);
+        expect(await LLMCacheStorage.getItem(llmTranslationCacheKey(`${picture}\n\nHello`))).toBe(
+            `${picture}\n\nTranslated Hello`,
+        );
+        expect(body.querySelector("img")!.getAttribute("src")).toMatch(/^data:image\/svg\+xml;held=/);
+    });
 });

@@ -31,6 +31,9 @@ edits.
 - `shared/cssImportPolicy.ts`: CSS import target decoding, hostname normalization and the font allowlist.
   `src/ts/parser/cssImportTrust.svelte.ts` owns session prompts and policy invalidation;
   `src/lib/ChatScreens/CssImportBanner.svelte` offers host approval and session dismissal.
+- `src/ts/parser/remoteMedia.ts` closes the media addresses of other servers in rendered content and opens them again.
+  `src/ts/parser/remoteMediaTrust.svelte.ts` reads and stores the answers (`remoteMedia` on the character or group) and
+  `src/lib/ChatScreens/RemoteMediaBanner.svelte` asks.
 - `src/lib/Playground/PlaygroundSyntax.svelte` runs `risuChatParser` with `consistantChar` (fixed names).
   `src/lib/Playground/PlaygroundParser.svelte` runs `ParseMarkdown` with no character or display scripts.
 
@@ -154,8 +157,11 @@ edits.
 
 - Before `{@html}`, pass rendered chat Markdown through `trimMarkdown` or `trimMarkdownSharingStyles`. The `notrim` mode
   returns an intermediate result.
+- Both trim functions close the media of other servers, because a macro, script or model can put private text into an
+  address. `finishedRows` can show a body for another character, so it stays closed there and opens only in the page.
+  Never store or send the closed form: `notrim` and `pretranslate` output, which translators get, is not closed.
 - Render creator notes, Realm listings and the hub notice with `literalStyles`. It leaves macros in their CSS as text:
-  an evaluated one can put the persona or chat messages into a `url()` that the browser requests.
+  an evaluated one can put the persona or chat messages into a `url()`. So their media stay open.
 - For custom GUI templates, `Chat.svelte` calls `risuChatParser` with `renderMode: "gui"`. `parseGuiHtml` keeps the
   owner's tags separate while evaluating CBS, then escapes the result once. Blocks can select and repeat elements. Text,
   classes and links can use substitutions. Keep CSS literal in `style` elements and attributes. To select styles with

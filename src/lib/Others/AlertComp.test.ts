@@ -127,6 +127,23 @@ it("refreshes the current Markdown dialog when its CSS import host is allowed or
     expect(renderedCss()).toBe(css);
 });
 
+it("loads pictures in a Markdown dialog from approved servers only", async () => {
+    const host = "dialog-pictures.example";
+    const sources = () =>
+        [...dialogPanel().querySelectorAll(".chattext img")].map((image) => image.getAttribute("src"));
+    open({ type: "markdown", msg: `<img src="https://${host}/a.png">` });
+    await showAlert();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sources()).toEqual([expect.stringMatching(/^data:image\/svg\+xml;held=/)]);
+    try {
+        allowCssImportHost(host);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(sources()).toEqual([`https://${host}/a.png`]);
+    } finally {
+        removeCssImportHost(host);
+    }
+});
+
 it.each([0, 1])("keeps version action %i at its original index when a label contains pipes", async (index) => {
     const text = language.characterVersions;
     const display = text.activateAsk("1.0||beta");

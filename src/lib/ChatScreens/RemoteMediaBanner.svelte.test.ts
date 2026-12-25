@@ -104,6 +104,19 @@ it("asks about one server again when its closed picture is tapped", () => {
     expect(asked()).toEqual([]);
 });
 
+it("offers a server that was left out before again when its picture is tapped", () => {
+    const { root } = show("card", "a.example", "b.example");
+    target.querySelectorAll("input")[1].click();
+    flushSync();
+    click(language.remoteMedia.load);
+    root.querySelectorAll("img")[1].click();
+    flushSync();
+    expect(asked()).toEqual(["b.example"]);
+    expect(target.querySelector("input")!.checked).toBe(true);
+    click(language.remoteMedia.load);
+    expect(answers()).toEqual({ allowed: ["a.example", "b.example"], refused: [] });
+});
+
 it("no longer asks about what left the screen, or what another device answered", () => {
     const row = show("card", "a.example");
     show("card", "b.example");

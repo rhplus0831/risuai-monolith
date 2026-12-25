@@ -8,6 +8,8 @@
     import { chatCoordinates, currentChatRef } from "src/ts/storage/chatStore.svelte";
     import { cssImportTrust } from "src/ts/parser/cssImportTrust.svelte";
     import { ParseMarkdown, risuChatParserForDisplay } from "src/ts/parser/parser.svelte";
+    import { holdsClosedMedia } from "src/ts/parser/remoteMedia";
+    import { mediaGate, openMedia } from "src/ts/parser/remoteMediaTrust.svelte";
     import { moduleBackgroundEmbedding, ReloadGUIPointer } from "src/ts/stores.svelte";
     import { isCbsPlainText } from "../../../shared/cbs/evaluator.ts";
     import type { customscript } from "../../../shared/database.ts";
@@ -22,6 +24,11 @@
         return card || $moduleBackgroundEmbedding ? (card || "") + "\n" + $moduleBackgroundEmbedding : "";
     });
     let html = $state("");
+    let root = $state<HTMLElement | null>(null);
+    const gate = $derived(holdsClosedMedia(html) ? mediaGate(currentChatRef()?.chaId) : undefined);
+    $effect(() => {
+        if (root && html && gate) return openMedia(root, gate);
+    });
 
     $effect.pre(() => {
         // Clear the last render before a change of chat, card, template or CSS permissions can paint.
@@ -69,8 +76,9 @@
 </script>
 
 {#if currentCharacter && background}
-    {#key $ReloadGUIPointer}
-        <div class="absolute top-0 left-0 w-full h-full">
+    <!-- With another answer the media go in closed again. -->
+    {#key `${$ReloadGUIPointer} ${gate?.key}`}
+        <div class="absolute top-0 left-0 w-full h-full" bind:this={root}>
             {@html html}
         </div>
     {/key}

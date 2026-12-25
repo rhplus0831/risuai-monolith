@@ -1051,6 +1051,21 @@ it("finishes rich copy after image decode failure and still embeds the next imag
     expect(alertStore.status()).toBeNull();
 });
 
+it("rich copy fetches pictures from allowed servers only, and leaves no trace of the others", async () => {
+    updateCharacter(ref.chaId, { remoteMedia: { allowed: ["a.example"], refused: [] } });
+    const pictures = '<img src="https://a.example/1.png"><img src="https://b.example/2.png">';
+    await render("off", { message: `${pictures}<p style="background:url(https://b.example/3.png)">body</p>` });
+    const fetchImage = vi.spyOn(globalApi, "fetchFileSrc").mockResolvedValue(new Response(null, { status: 404 }));
+    const { copied } = captureClipboard();
+    clickCopy();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(fetchImage.mock.calls.filter(([src]) => src !== "data:,").map(([src]) => src)).toEqual([
+        "https://a.example/1.png",
+    ]);
+    expect(copied.html).toContain("body");
+    expect(copied.html).not.toMatch(/held|b\.example/);
+});
+
 it.each(["body", "portrait", "persona"])("bounds %s image reads even when the fetch ignores abort", async (kind) => {
     if (kind !== "body") updateCharacter(ref.chaId, { image: "/portrait" });
     if (kind === "persona") {

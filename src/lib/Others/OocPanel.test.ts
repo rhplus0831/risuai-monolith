@@ -8,6 +8,7 @@ import { language } from "src/lang";
 import { discardEditorDraft, editorDrafts } from "src/ts/gui/editorDrafts.svelte";
 import type { OocSessionState, readOocSegments } from "src/ts/ooc/oocSession.svelte";
 import { openOocPanel, closeOocPanel } from "src/ts/ooc/oocPanel.svelte";
+import { mediaGate, waitForMedia } from "src/ts/parser/remoteMediaTrust.svelte";
 import { beginLocalSend } from "src/ts/process/localSends";
 import { pageDraftJournal } from "src/ts/storage/draftJournal";
 import { guardEditorDrafts } from "src/ts/storage/editorDraftGuard.svelte";
@@ -442,6 +443,19 @@ it("opens the current segment and expands earlier exchanges in their supplied or
     ).toEqual(["earlier-answered", "earlier-unanswered"]);
     expectBody(element("[data-ooc-question]", exchange("earlier-answered")), "Why did Mira leave the city?", "user");
     expectBody(element("[data-ooc-answer]", exchange("earlier-answered")), "She was looking for her sister.", "char");
+});
+
+it("opens media in its rows, and asks about their servers where the panel covers the chat", () => {
+    render();
+    const bodies = [...document.querySelectorAll<HTMLElement>("[data-chat-body]")];
+    expect(bodies.length).toBeGreaterThan(0);
+    expect(bodies.every((body) => body.dataset.opensMedia === "true")).toBe(true);
+    const question = () => document.querySelector(`[data-ooc-panel] [aria-label="${language.remoteMedia.ask}"]`);
+    expect(question()).toBeNull();
+    releases.push(waitForMedia(mediaGate(ref.chaId), new Map([["a.example", "https://a.example/a.png"]])));
+    flushSync();
+    expect(question()?.textContent).toContain("a.example");
+    expect(question()?.parentElement?.classList.contains("lg:hidden")).toBe(true);
 });
 
 it("renders live text through ChatBody in the newest answer row", () => {

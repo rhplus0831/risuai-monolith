@@ -1,6 +1,7 @@
 import { language } from "src/lang";
 import { alertClear, alertError, alertNormal, alertWait, type alertData } from "src/ts/alert";
 import { fetchFileSrc, getFileSrc } from "src/ts/globalApi.svelte";
+import { withoutClosedMedia } from "src/ts/parser/remoteMedia";
 import { escapeHtml } from "src/ts/parser/safeHtml";
 import { alertStore } from "src/ts/stores.svelte";
 
@@ -49,7 +50,7 @@ async function imageData(src: string, signal: AbortSignal, quality: number) {
 }
 
 async function formattedMessage(input: MessageCopy, text: string, signal: AbortSignal) {
-    const body = await input.render(text, signal);
+    const body = withoutClosedMedia(await input.render(text, signal));
     signal.throwIfAborted();
     const root = document.documentElement;
     const doc = new DOMParser().parseFromString(body, "text/html");

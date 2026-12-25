@@ -257,8 +257,13 @@ export function openRemoteCss(text: string, mayLoad: MayLoad, waiting: Map<strin
 export function closedMediaAt(target: EventTarget | null): Map<string, string> {
     if (!(target instanceof Element) || target.closest("a, button, label, [risu-btn], [risu-trigger]"))
         return new Map();
-    return openRemoteMedia(target.closest("picture, audio, video") ?? target, () => false);
+    const media = target.closest("picture, audio, video, svg") ?? target.closest("img, input");
+    return media ? openRemoteMedia(media, () => false) : new Map();
 }
 
 /** Whether HTML or CSS holds something closed. */
 export const holdsClosedMedia = (text: string) => text.includes("data:image/svg+xml;held");
+
+/** HTML for another program, which must not get the address behind something closed. */
+export const withoutClosedMedia = (html: string) =>
+    html.replace(/data:image\/svg\+xml;held[\w%=,.~!*'()-]*/g, "data:,");

@@ -118,8 +118,10 @@
     import { type ChatStyle, getChatStyleRegistry } from "../../ts/parser/chatStyles";
     import ChatRowStyles from "./ChatRowStyles.svelte";
     import { type CapturedTransform, captureTransform } from "../../ts/parser/transformClient";
-    import type { ChatRef } from "src/ts/storage/chatStore.svelte";
+    import { currentChatRef, type ChatRef } from "src/ts/storage/chatStore.svelte";
     import { getFileSrc, recoverDirectAssetElement } from "src/ts/globalApi.svelte";
+    import { holdsClosedMedia } from "src/ts/parser/remoteMedia";
+    import { mediaGate, openMedia } from "src/ts/parser/remoteMediaTrust.svelte";
 
     /**
      * A message row's body (`Chat.svelte`): `markParsing` translates and parses the display text, and the result
@@ -173,6 +175,8 @@
         /** Reports a completed render whose server display transform may have mixed chat states. */
         onMixedRender?: (capture: CapturedTransform) => void;
         bodyRoot?: HTMLElement | null;
+        /** The element whose closed media open here, for a caller without `bodyRoot`. */
+        mediaRoot?: HTMLElement | null;
         /** The row's message is streaming: the rendered path shows the original and translates once it ends. */
         streaming?: boolean;
         /**
@@ -223,6 +227,7 @@
         displayCbsReady = false,
         onMixedRender,
         bodyRoot,
+        mediaRoot,
         streaming = false,
         held = false,
         renderRawStreaming = false,
@@ -1126,6 +1131,17 @@
         }
     }
 
+    /** The answers that the shown body follows. A row without closed media reads none. */
+    const gate = () => (holdsClosedMedia(shown.html) ? mediaGate((chatRef ?? currentChatRef())?.chaId) : undefined);
+    /**
+     * What the body goes in anew for. Closed media go in closed with every answer, and with every other text too: an
+     * opened frame is not the node Svelte put in, so an update in place would leave it behind.
+     */
+    function insertion() {
+        const answers = gate();
+        return answers ? `${settledRun} ${answers.key} ${shown.html}` : settledRun;
+    }
+
     $effect(() => {
         if (shouldRenderRawStreaming) {
             return;
@@ -1133,6 +1149,10 @@
         markParsingResult;
         settledRun;
         checkImg();
+        const answers = gate();
+        if (!answers) return;
+        const root = mediaRoot ?? bodyRoot;
+        if (root) return openMedia(root, answers);
     });
 </script>
 
@@ -1144,5 +1164,6 @@
     {#if chatStyles}<ChatRowStyles
             styles={shown.styles}
             messageIndex={idx}
-        />{/if}{#key settledRun}{@html shown.html}{/key}
+            {chatRef}
+        />{/if}{#key insertion()}{@html shown.html}{/key}
 {/if}

@@ -48,6 +48,8 @@
 </script>
 
 <script lang="ts">
+    import { closedMediaAt } from "src/ts/parser/remoteMedia";
+    import { mediaGate } from "src/ts/parser/remoteMediaTrust.svelte";
     import { StreamingPrePass } from "src/ts/parser/streamingRender";
     import { isCbsPlainText } from "../../../shared/cbs/evaluator.ts";
     // Only a streaming row keeps the append-only pre-pass state; a finished row parses its text directly.
@@ -1212,13 +1214,13 @@
         onCloseInlineEditor?.();
     }
 
-    // Lua forms and interactive controls keep body clicks from opening the message editor.
+    // Lua forms, interactive controls and closed pictures keep body clicks from opening the message editor.
     function isInteractiveBodyTarget(target: EventTarget | null) {
         const element = target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
         const interactive = element?.closest(
             'form[risu-form], [risu-btn], [risu-trigger], input, textarea, select, button, label, a, [contenteditable]:not([contenteditable="false" i])',
         );
-        return !!interactive && !!bodyRoot?.contains(interactive);
+        return (!!interactive && !!bodyRoot?.contains(interactive)) || closedMediaAt(target).size > 0;
     }
 
     function toggleOriginalEdit() {
@@ -2519,7 +2521,9 @@
                           ? capitalize(getModelInfo(messageGenerationInfo.model).shortName)
                           : "AI",
                     render: (text, signal) =>
-                        ParseMarkdown(text, card, "normal", idx, getCbsCondition(), undefined, signal),
+                        ParseMarkdown(text, card, "normal", idx, getCbsCondition(), undefined, signal, {
+                            mayLoad: mediaGate(ref?.chaId).mayLoad,
+                        }),
                 });
                 if (result === "plain") setStatusMessage(language.copied);
             }}

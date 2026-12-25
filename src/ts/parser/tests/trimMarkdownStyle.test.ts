@@ -31,6 +31,7 @@ import {
     resetCssImportTrustState,
 } from "../cssImportTrust.svelte";
 import { settings } from "../../storage/settingsViews.svelte";
+import { openRemoteMedia } from "../remoteMedia";
 
 beforeEach(() => {
     vi.spyOn(performance, "now").mockReturnValue(0);
@@ -184,14 +185,19 @@ describe("sanitized embeds", () => {
         browserSettings.disableIframePageLoading = previous;
     });
 
+    /** The frames in trimmed HTML once the person agreed to load them. */
+    function frames(html: string) {
+        const body = parse(html);
+        expect(body.querySelector("iframe")).toBeNull();
+        openRemoteMedia(body, () => true);
+        return [...body.querySelectorAll("iframe")].map((frame) => frame.getAttribute("src"));
+    }
+
     it("keeps only YouTube embed iframes in both trim paths", () => {
         const input = `<iframe src="https://www.youtube.com/embed/example"></iframe>
             <iframe src="https://player.vimeo.com/video/1"></iframe>`;
         for (const trim of trimPaths) {
-            const frames = parse(trim(input)).querySelectorAll("iframe");
-            expect([...frames].map((frame) => frame.getAttribute("src"))).toEqual([
-                "https://www.youtube.com/embed/example",
-            ]);
+            expect(frames(trim(input))).toEqual(["https://www.youtube.com/embed/example"]);
         }
     });
 
@@ -199,8 +205,7 @@ describe("sanitized embeds", () => {
         const embed = "https://www.youtube.com/embed/example";
         const input = `<iframe src="https://www.youtube.com/watch?v=example"></iframe><iframe src="${embed}"></iframe>`;
         for (const trim of trimPaths) {
-            const frames = parse(trim(input)).querySelectorAll("iframe");
-            expect([...frames].map((frame) => frame.getAttribute("src"))).toEqual([embed]);
+            expect(frames(trim(input))).toEqual([embed]);
         }
     });
 });

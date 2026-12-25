@@ -31,6 +31,7 @@ import { chatFoldedStateMessageIndex, foldChatToMessage } from "src/ts/globalApi
 import { displaySettingsItems } from "src/ts/setting/displaySettingsData.svelte";
 import { captureTransform, rerenderMessage, serverProcessScript } from "src/ts/parser/transformClient";
 import * as parser from "src/ts/parser/parser.svelte";
+import { mediaQuestion } from "src/ts/parser/remoteMediaTrust.svelte";
 import * as popupEditorMode from "src/ts/gui/popupEditorMode";
 import * as serverAuth from "src/ts/storage/serverAuth";
 import * as diagnostics from "src/ts/diagnostics/collector";
@@ -678,6 +679,22 @@ describe("chat message interactions", () => {
         await settle();
         expect(runServerManualTrigger).toHaveBeenCalledTimes(1);
         expect(element.querySelector(".message-edit-area")).toBeNull();
+    });
+
+    it("asks about a tapped picture's server without opening the click-to-edit message editor", async () => {
+        settings.ui.clickToEdit = true;
+        updateCharacter(ref.chaId, { remoteMedia: { allowed: [], refused: ["a.example"] } });
+        const { element, instance } = renderChat('<p>text</p><img src="https://a.example/a.png">');
+        await settle(10);
+        await instance.whenRendered();
+        expect(mediaQuestion(ref.chaId)).toEqual([]);
+        click(element, ".chattext img");
+        await settle();
+        expect(mediaQuestion(ref.chaId)).toEqual([{ server: "a.example", href: "https://a.example/a.png" }]);
+        expect(element.querySelector(".message-edit-area")).toBeNull();
+        click(element, ".chattext p");
+        await settle();
+        expect(element.querySelector(".message-edit-area")).not.toBeNull();
     });
 
     it("leaves the scroll position to a jump and marks appended replies unread while it owns scrolling", async () => {

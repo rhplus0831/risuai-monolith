@@ -26,6 +26,8 @@ vi.mock("src/ts/characters", async () =>
 );
 vi.mock("../ChatScreens/Chat.svelte", () => ({ default: vi.fn() }));
 
+import { language } from "src/lang";
+import { mediaGate, waitForMedia } from "src/ts/parser/remoteMediaTrust.svelte";
 import * as chatStore from "src/ts/storage/chatStore.svelte";
 import { characterList } from "src/ts/storage/characterStore.svelte";
 import { selectCharacter } from "src/ts/storage/selection.svelte";
@@ -189,6 +191,15 @@ it.each([
     save();
     expect(stored().data.bookmarks).toEqual(row.left);
     expect(Object.keys(stored().data.bookmarkNames!)).toEqual(row.left);
+});
+
+it("asks about the servers of an opened bookmark inside the dialog, which covers the chat", () => {
+    const question = () => target.querySelector(`[aria-label="${language.remoteMedia.ask}"]`);
+    expect(question()).toBeNull();
+    const release = waitForMedia(mediaGate("c"), new Map([["a.example", "https://a.example/a.png"]]));
+    flushSync();
+    expect(question()?.textContent).toContain("a.example");
+    release();
 });
 
 it("removes a bookmark without a name at once", () => {

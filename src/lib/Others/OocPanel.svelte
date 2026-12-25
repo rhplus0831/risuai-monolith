@@ -50,6 +50,7 @@
     import OocToggleEditor from "../Setting/OocToggleEditor.svelte";
     import CheckInput from "../UI/GUI/CheckInput.svelte";
     import ChatBody from "../ChatScreens/ChatBody.svelte";
+    import RemoteMediaBanner from "../ChatScreens/RemoteMediaBanner.svelte";
 
     /**
      * The selected chat's OOC metadata thread. App keeps this component mounted after loading so
@@ -129,7 +130,7 @@
               }),
     );
 
-    type BodyState = { translated: boolean; translating: boolean; retranslate: boolean };
+    type BodyState = { translated: boolean; translating: boolean; retranslate: boolean; root?: HTMLElement | null };
     // Translation bindings survive text updates within the current open chat.
     const rowFlags = $derived.by(() => {
         rowScope;
@@ -254,12 +255,17 @@
 </script>
 
 {#snippet body(text: string, role: "user" | "char", bindings: BodyState, streaming = false)}
-    <div class="chattext prose max-w-none" class:prose-invert={$ColorSchemeTypeStore !== "light"}>
+    <div
+        class="chattext prose max-w-none"
+        class:prose-invert={$ColorSchemeTypeStore !== "light"}
+        bind:this={bindings.root}
+    >
         <ChatBody
             character={simpleCharacter}
             msgDisplay={text}
             {role}
             idx={-1}
+            mediaRoot={bindings.root}
             {streaming}
             bind:translated={bindings.translated}
             bind:translating={bindings.translating}
@@ -396,6 +402,8 @@
             <p class="p-3 text-xs text-textcolor2">{language.ooc.group}</p>
         {:else}
             {@const target = ref}
+            <!-- A narrow panel covers the chat, and the question above it. -->
+            <div class="shrink-0 lg:hidden"><RemoteMediaBanner chaId={target.chaId} /></div>
             <div class="min-h-0 flex-1 overflow-y-auto p-3">
                 {#each segments as segment (`${chatStatusKey(target)}\u0000${segment.id}`)}
                     <section class="mb-4" data-ooc-segment={segment.id} data-ooc-current={segment.current}>

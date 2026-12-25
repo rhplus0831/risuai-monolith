@@ -139,6 +139,7 @@
     import MainMenu from "../UI/MainMenu.svelte";
     import CssImportBanner from "./CssImportBanner.svelte";
     import RefusedDataBanner from "../UI/RefusedDataBanner.svelte";
+    import RemoteMediaBanner from "./RemoteMediaBanner.svelte";
     import ClosedChatScreen from "./ClosedChatScreen.svelte";
     import { selection } from "src/ts/storage/selection.svelte";
     import AssetInput from "./AssetInput.svelte";
@@ -2770,6 +2771,7 @@
                 style:--chat-screen-width="{settings.ui.chatScreenWidth ?? 900}px"
             >
                 <CssImportBanner />
+                <RemoteMediaBanner chaId={displayedChat.chaId} />
                 <RefusedDataBanner form="chat" chaId={displayedChat.chaId} chatId={displayedChat.chatId} />
             </div>
         {/if}

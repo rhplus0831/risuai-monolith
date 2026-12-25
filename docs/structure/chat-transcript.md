@@ -46,8 +46,9 @@
 - `src/lib/ChatScreens/TransitionImage.svelte`: cross-fades the selected character's portrait for `ChatScreen.svelte`
   and `ResizeBox.svelte`, not for rows. See `processSrc` for stale source handling.
 - `src/lib/ChatScreens/messageCopy.ts` starts a rich clipboard write on click (`copyMessage`). The item waits for
-  raw-stream history, Markdown and images. Failed images drop out. Cancel stops preparation. At ten seconds the HTML
-  falls back to escaped text if ready, otherwise the copy fails. Browsers without rich copy use `writeText`.
+  raw-stream history, Markdown and images. Images that fail or whose server is not allowed drop out. Cancel stops
+  preparation. At ten seconds the HTML falls back to escaped text if ready, otherwise the copy fails. Browsers without
+  rich copy use `writeText`.
 - `src/lib/ChatScreens/messageSelection.ts`: `trackMessageSelection` and `takeMessageSelection` retain selected body
   text through the message actions popup.
 

@@ -5,7 +5,8 @@
     let output = $state("");
     const onInput = async () => {
         try {
-            output = await ParseMarkdown(input);
+            // Shown as text, so it requests nothing.
+            output = await ParseMarkdown(input, null, "normal", -1, {}, undefined, undefined, { mayLoad: null });
         } catch (e) {
             output = `Error: ${e}`;
         }

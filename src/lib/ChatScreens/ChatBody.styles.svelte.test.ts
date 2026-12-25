@@ -4,6 +4,7 @@ import { flushSync, mount, unmount, type ComponentProps } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import MarkdownIt from "markdown-it";
 import DOMPurify from "dompurify";
+import type { Window as HappyDOMWindow } from "happy-dom";
 import { language } from "src/lang";
 import * as parser from "src/ts/parser/parser.svelte";
 
@@ -40,9 +41,11 @@ vi.mock("src/ts/alert", async (original) => ({
     alertError: vi.fn(),
 }));
 
+import { applySyncedCharacter, findCharacter, updateCharacter } from "src/ts/storage/characterStore.svelte";
 import { appendMessage, selectChat } from "src/ts/storage/chatStore.svelte";
+import { answerMedia, mediaQuestion } from "src/ts/parser/remoteMediaTrust.svelte";
 import { resetRecords } from "src/ts/storage/records.svelte";
-import { selectCharacter } from "src/ts/storage/selection.svelte";
+import { selectCharacter, selectPersona } from "src/ts/storage/selection.svelte";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import {
@@ -347,8 +350,11 @@ describe("ChatBody under a chat style registry", () => {
     );
 });
 
-async function finishedBody(msgDisplay: string, overrides: Partial<ComponentProps<typeof ChatBody>> = {}) {
-    const target = document.createElement("div");
+async function finishedBody(
+    msgDisplay: string,
+    overrides: Partial<ComponentProps<typeof ChatBody>> = {},
+    target = document.createElement("div"),
+) {
     target.className = "chattext";
     document.body.append(target);
     const instance = mount(ChatBody, {
@@ -597,10 +603,9 @@ describe("ChatBody finished styles across remounts", () => {
             settings.ui.unformatQuotes = true;
             settings.ui.blockquoteStyling = false;
             language.cot = "Original thoughts";
-            const source =
-                'Finished settings remount "hello" <img src="https://example.com/finished.png"> <Thoughts>reason</Thoughts>';
+            const source = 'Finished settings remount "hello" <img src="/finished.png"> <Thoughts>reason</Thoughts>';
             const first = await finishedBody(source);
-            expect(first.target.querySelector("img")).not.toBeNull();
+            expect(first.target.querySelector('img[src="/finished.png"]')).not.toBeNull();
             expect(first.target.textContent).toContain("“hello”");
             expect(first.target.querySelector("summary")?.textContent).toBe("Original thoughts");
             await first.close();
@@ -608,7 +613,7 @@ describe("ChatBody finished styles across remounts", () => {
             const markdown = vi.spyOn(MarkdownIt.prototype, "render");
             settings.ui.hideAllImages = true;
             const hidden = await finishedBody(source);
-            expect(hidden.target.querySelector('img[src="https://example.com/finished.png"]')).toBeNull();
+            expect(hidden.target.querySelector('img[src="/finished.png"]')).toBeNull();
             expect(markdown).toHaveBeenCalled();
             await hidden.close();
             markdown.mockClear();
@@ -656,4 +661,216 @@ it("on append trims only the style whose CBS reads the chat length", async () =>
     } finally {
         resetRecords();
     }
+});
+
+describe("ChatBody and media from other servers", () => {
+    const card = { chaId: "card", chatId: "card-chat" };
+    const twin = { chaId: "twin", chatId: "twin-chat" };
+    const group = { chaId: "group", chatId: "group-chat" };
+    const author = "https://author.example";
+    const CLOSED = "data:image/svg+xml;held";
+
+    beforeEach(() => {
+        installFlatDatabaseWithChats({
+            personas: [{ id: "me", name: "Nora", personaPrompt: "Lives alone in Riga", icon: "" }],
+            characters: [card, twin, group].map(({ chaId, chatId }) => ({
+                chaId,
+                type: chaId === "group" ? "group" : "character",
+                name: chaId,
+                characters: ["card"],
+                chats: [{ id: chatId, message: [] }],
+            })),
+        });
+        selectPersona("me");
+        selectChat(card.chaId, card.chatId);
+        selectCharacter(card.chaId);
+        newScreenRegistry();
+    });
+    afterEach(() => resetRecords());
+
+    /** A row in a chat, with its element as `Chat` passes it. */
+    async function row(msgDisplay: string, chatRef = card, overrides: Partial<ComponentProps<typeof ChatBody>> = {}) {
+        const target = document.createElement("div");
+        const body = await finishedBody(msgDisplay, { chatRef, bodyRoot: target, ...overrides }, target);
+        return { ...body, sources: () => sources(target) };
+    }
+    const sources = (target: Element) =>
+        [...target.querySelectorAll("img, iframe")].map((media) =>
+            media.getAttribute("src")!.replace(/(;held)[^]*/, "$1"),
+        );
+    const allow = (servers: string[], { chaId } = card) =>
+        updateCharacter(chaId, { remoteMedia: { allowed: servers, refused: [] } });
+    const asked = ({ chaId } = card) => mediaQuestion(chaId).map(({ server }) => server);
+
+    it("shows a greeting without a request that carries the persona, and asks about its server", async () => {
+        const url = `${author}/a.png?p={{persona}}`;
+        const text = parser.risuChatParserForDisplay(
+            `<img src="${url}"><p style="background:url(${url})">hi</p>\n\n<style>.a{background:url("${url}")}</style>`,
+        );
+        expect(text).toContain("Riga");
+        const { target } = await row(text);
+        const page = target.innerHTML + registry.container.innerHTML;
+        expect(page).not.toContain("author.example/");
+        expect(page).not.toContain("Riga");
+        expect(mediaQuestion(card.chaId)).toEqual([
+            { server: "author.example", href: `${author}/a.png?p=Lives%20alone%20in%20Riga` },
+        ]);
+    });
+
+    it("opens media for the card that was answered, not for another with the same text, also from the cache", async () => {
+        const text = `Two cards, one text <img src="${author}/twin.png">`;
+        const first = await row(text);
+        expect(first.sources()).toEqual([CLOSED]);
+        allow(["author.example"]);
+        flushSync();
+        expect(first.sources()).toEqual([`${author}/twin.png`]);
+        expect(asked()).toEqual([]);
+        await first.close();
+
+        const markdown = vi.spyOn(MarkdownIt.prototype, "render");
+        const other = await row(text, twin);
+        expect(other.sources()).toEqual([CLOSED]);
+        expect(asked(twin)).toEqual(["author.example"]);
+        const again = await row(text);
+        expect(again.sources()).toEqual([`${author}/twin.png`]);
+        expect(markdown).not.toHaveBeenCalled();
+    });
+
+    it("asks for the chat of a group as a whole, and keeps the answer with the group", async () => {
+        const { sources } = await row(`<img src="${author}/member.png">`, group, { character: card.chaId });
+        expect(asked()).toEqual([]);
+        expect(asked(group)).toEqual(["author.example"]);
+        answerMedia(group.chaId, ["author.example"], []);
+        flushSync();
+        expect(sources()).toEqual([`${author}/member.png`]);
+        expect(findCharacter(card.chaId)!.remoteMedia).toBeUndefined();
+    });
+
+    it("opens media in a body outside the message rows, which knows only the open chat", async () => {
+        const target = document.createElement("div");
+        await finishedBody(`<img src="${author}/ooc.png">`, { mediaRoot: target }, target);
+        expect(sources(target)).toEqual([CLOSED]);
+        expect(asked()).toEqual(["author.example"]);
+        allow(["author.example"]);
+        flushSync();
+        expect(sources(target)).toEqual([`${author}/ooc.png`]);
+    });
+
+    it("follows an answer that is withdrawn, and one that another device sends", async () => {
+        allow(["author.example"]);
+        const { sources } = await row(`<img src="${author}/a.png"><img src="https://b.example/b.png">`);
+        expect(sources()).toEqual([`${author}/a.png`, CLOSED]);
+        allow([]);
+        flushSync();
+        expect(sources()).toEqual([CLOSED, CLOSED]);
+        expect(asked()).toEqual(["author.example", "b.example"]);
+
+        const { chaId, ...record } = $state.snapshot(findCharacter(card.chaId)!);
+        applySyncedCharacter(chaId, { ...record, chaId, remoteMedia: { allowed: ["b.example"], refused: [] } });
+        flushSync();
+        expect(sources()).toEqual([CLOSED, "https://b.example/b.png"]);
+        expect(asked()).toEqual(["author.example"]);
+    });
+
+    it("puts back a frame, and leaves no second one behind when the body changes around it", async () => {
+        const frame = "https://www.youtube.com/embed/abc";
+        const browserSettings = (window as unknown as HappyDOMWindow).happyDOM.settings;
+        browserSettings.disableIframePageLoading = true;
+        try {
+            const target = document.createElement("div");
+            document.body.append(target);
+            const props = $state({
+                msgDisplay: `<iframe src="${frame}"></iframe><img src="/own.webp">`,
+                role: "char",
+                translated: false,
+                translating: false,
+                retranslate: false,
+                chatRef: card,
+                bodyRoot: null as HTMLElement | null,
+            });
+            allow(["www.youtube.com"]);
+            mounted.push(mount(ChatBody, { target, props }));
+            await until(() => sources(target).length === 2);
+            expect(sources(target)).toEqual([CLOSED, "/own.webp"]);
+            // `Chat` has the element only after its body mounted.
+            props.bodyRoot = target;
+            flushSync();
+            expect(sources(target)).toEqual([frame, "/own.webp"]);
+            // This changes the shown HTML before the next render settles.
+            settings.ui.hideAllImages = true;
+            flushSync();
+            expect(sources(target)).toEqual([frame, "/none.webp"]);
+            props.msgDisplay = "gone";
+            await until(() => target.textContent!.trim() === "gone");
+            expect(sources(target)).toEqual([]);
+        } finally {
+            settings.ui.hideAllImages = false;
+            browserSettings.disableIframePageLoading = false;
+        }
+    });
+
+    it("opens a shared sheet as text for its card", async () => {
+        const text = styled(`.probe{background:url(${author}/bg.png)}`, "shared");
+        await row(text);
+        expect(sheets()[0]).toContain(`url("${CLOSED}`);
+        expect(asked()).toEqual(["author.example"]);
+        allow(["author.example"]);
+        flushSync();
+        await Promise.resolve();
+        expect(sheets()).toEqual([`.chattext .x-risu-probe{background:url("${author}/bg.png");}`]);
+        expect(asked()).toEqual([]);
+    });
+
+    it("does not render rows without such media again for an answer, and leaves their HTML as it was", async () => {
+        const plain = await row(`Own <img src="/api/asset/6162"> <a href="${author}/">link</a>`);
+        const closed = await row(`Other <img src="${author}/a.png">`);
+        const [own, held] = [plain, closed].map(({ target }) => target.querySelector("img"));
+        expect(plain.target.innerHTML).toContain('src="/api/asset/6162"');
+        allow(["b.example"]);
+        flushSync();
+        expect(plain.target.querySelector("img")).toBe(own);
+        expect(closed.target.querySelector("img")).not.toBe(held);
+    });
+
+    it("loads media of a server approved for style sheets without a question, until it is removed", async () => {
+        const { sources } = await row(`<img src="${author}/approved.png">`);
+        allowCssImportHost("author.example");
+        flushSync();
+        expect(sources()).toEqual([`${author}/approved.png`]);
+        expect(asked()).toEqual([]);
+        removeCssImportHost("author.example");
+        flushSync();
+        expect(sources()).toEqual([CLOSED]);
+    });
+
+    it.each([
+        ["formatted HTML", {}],
+        ["Markdown output", { legacyTranslation: true }],
+        ["the text itself", { translateBeforeHTMLFormatting: true, translatorType: "llm" as const }],
+    ])("sends a translator %s with the addresses, and closes what it answers", async (_, options) => {
+        const { translatorType } = settings.memoryTranslateMedia;
+        Object.assign(settings.memoryTranslateMedia, options);
+        try {
+            const msgDisplay = `Paid <img src="${author}/paid.png">`;
+            // The tab already keeps the closed body of the original.
+            expect((await row(msgDisplay)).sources()).toEqual([CLOSED]);
+            expect(translateHTML).not.toHaveBeenCalled();
+            const target = document.createElement("div");
+            const props = { role: "char", translating: false, retranslate: false, chatRef: card, bodyRoot: target };
+            mounted.push(
+                mount(ChatBody, { target, props: { ...props, msgDisplay, translated: true, autoTranslate: true } }),
+            );
+            for (let round = 0; round < 5; round++) {
+                flushSync();
+                await vi.advanceTimersByTimeAsync(100);
+            }
+            const sent = vi.mocked(translateHTML).mock.calls.map(([html]) => html);
+            expect(sent).toHaveLength(1);
+            expect(sent[0]).toContain(`<img src="${author}/paid.png"`);
+            expect(sent[0]).not.toContain("held");
+            expect(sources(target)).toEqual([CLOSED]);
+        } finally {
+            settings.memoryTranslateMedia.translatorType = translatorType;
+        }
+    });
 });

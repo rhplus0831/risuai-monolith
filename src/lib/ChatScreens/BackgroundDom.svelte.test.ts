@@ -26,8 +26,10 @@ vi.mock("src/ts/alert", async (original) => ({
 }));
 
 import { allowCssImportHost, resetCssImportTrustState } from "src/ts/parser/cssImportTrust.svelte";
+import { mediaQuestion } from "src/ts/parser/remoteMediaTrust.svelte";
 import { serverProcessScript } from "src/ts/parser/transformClient";
 import { pluginHooks } from "src/ts/plugins/pluginHooks";
+import { updateCharacter } from "src/ts/storage/characterStore.svelte";
 import {
     appendMessage,
     currentChatRef,
@@ -221,6 +223,31 @@ describe("BackgroundDom refreshes", () => {
         releaseOld();
         await settle();
         expect(target.querySelector("span")?.textContent).toBe("-1");
+    });
+});
+
+describe("BackgroundDom and media from other servers", () => {
+    it("requests nothing until the person agreed to the server, and stops when the answer is withdrawn", async () => {
+        const url = "https://bg.example/a.webp";
+        installBackground(
+            `<img src="${url}?chat={{lastmessage}}"><p style="background:url(${url})">{{char}}</p><style>.a{background:url(${url})}</style>`,
+        );
+        mounted.push(mount(BackgroundDom, { target }));
+        await until(() => target.querySelector("p")?.textContent === "C1");
+        const open = () => target.innerHTML.split("https://bg.example/").length - 1;
+        expect(open()).toBe(0);
+        expect(mediaQuestion(ref.chaId)).toEqual([{ server: "bg.example", href: `${url}?chat=Hi` }]);
+
+        updateCharacter(ref.chaId, { remoteMedia: { allowed: ["bg.example"], refused: [] } });
+        await settle();
+        expect(target.querySelector("img")!.getAttribute("src")).toBe(`${url}?chat=Hi`);
+        expect(open()).toBe(3);
+        expect(mediaQuestion(ref.chaId)).toEqual([]);
+
+        updateCharacter(ref.chaId, { remoteMedia: { allowed: [], refused: ["bg.example"] } });
+        await settle();
+        expect(open()).toBe(0);
+        expect(serverProcessScript).toHaveBeenCalledTimes(1);
     });
 });
 

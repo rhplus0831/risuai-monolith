@@ -1222,7 +1222,9 @@ export async function readLLMCacheEntry(key: string): Promise<string | null> {
     try {
         let value = renderedFallback.get(key) ?? (await LLMCacheStorage.getItem<string>(key));
         if (value == null) {
-            const restored = replaceStyleBlocks(key, "translate", ({ raw }) => trimMarkdown(raw));
+            const restored = replaceStyleBlocks(key, "translate", ({ raw }) =>
+                trimMarkdown(raw, undefined, false, null),
+            );
             if (restored !== key) value = await LLMCacheStorage.getItem<string>(restored);
         }
         return value?.trim() ? value : null;

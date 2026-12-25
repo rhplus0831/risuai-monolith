@@ -170,6 +170,7 @@
     } from "src/ts/storage/chatStore.svelte";
     import { cssImportTrust } from "src/ts/parser/cssImportTrust.svelte";
     import { ParseMarkdown } from "src/ts/parser/parser.svelte";
+    import { mediaGate } from "src/ts/parser/remoteMediaTrust.svelte";
     import { defaultAutoSuggestPrompt } from "../../ts/storage/defaultPrompts.js";
     import { auxRequestRefusal, onWithheldChange } from "src/ts/plugins/devicePlugins";
 
@@ -689,7 +690,7 @@
     function renderSuggestion(text: string) {
         // Track policy changes before the parser awaits, so the resolved suggestion renders again.
         void cssImportTrust.cssImportPolicyVersion;
-        return ParseMarkdown(text);
+        return ParseMarkdown(text, null, "normal", -1, {}, undefined, undefined, { mayLoad: mediaGate().mayLoad });
     }
 </script>
 

@@ -1,6 +1,19 @@
 import type { Window as HappyDOMWindow } from "happy-dom";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { closeRemoteMedia, openRemoteCss, openRemoteMedia, type RemoteAddress } from "../remoteMedia";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { ParseMarkdown, trimMarkdownSharingStyles } from "../parser.svelte";
+import {
+    closeRemoteMedia,
+    openRemoteCss,
+    openRemoteMedia,
+    type RemoteAddress,
+    withoutClosedMedia,
+} from "../remoteMedia";
+
+vi.mock(import("../../globalApi.svelte"), async () =>
+    (await import("../../tests/globalApiMock")).createGlobalApiMock({ getFileSrc: () => Promise.resolve("") }),
+);
+// `stores.svelte` runs module effects over the selection and the chat; nothing under test reads it.
+vi.mock(import("../../stores.svelte"), async () => (await import("src/ts/tests/storesMock")).createStoresMock({}));
 
 // Every way a card's content makes a browser request a file from another server. The text `leak` stands for the
 // persona that a macro filled into the address; nothing may request it before the person agreed to `far.example`.
@@ -82,6 +95,27 @@ const relayed = {
     "the Realm relay in escapes": `<img src="/%68ub-proxy/leak">`,
     "the Realm relay behind a folder": `<img src="/api/..%2fhub-proxy/leak">`,
     "the Realm relay in a style": `<p style="background:url(/hub-proxy/leak)">x</p>`,
+};
+
+/** What the sanitizer keeps out of the page before anything is closed. */
+const dropped = {
+    "a plugin object": `<object data="${far}"></object>`,
+    "an embedded plugin": `<embed src="${far}">`,
+    "a linked style sheet": `<link rel="stylesheet" href="${far}">`,
+    "a preloaded image": `<link rel="preload" as="image" imagesrcset="${far}">`,
+    "a name to look up": `<link rel="dns-prefetch" href="//leak.far.example">`,
+    "a redirect": `<meta http-equiv="refresh" content="0;url=${far}">`,
+    "another base address": `<base href="${far}"><img src="a.png">`,
+    "a script": `<script src="${far}"></script>`,
+    "a page's background": `<body background="${far}">x</body>`,
+    "a frame": `<iframe src="${far}"></iframe>`,
+    "a frame's own document": `<iframe src="https://www.youtube.com/embed/x" srcdoc="<img src='${far}'>"></iframe>`,
+    "a link's report": `<a href="https://ok.example/" ping="${far}">x</a>`,
+    "a button's target": `<button formaction="${far}">x</button>`,
+    "an SVG copy": `<svg><use href="${far}#x"></use></svg>`,
+    "an SVG animation": `<svg><image><set attributeName="href" to="${far}"></set></image></svg>`,
+    "HTML inside an SVG": `<svg><foreignObject><img src="${far}"></foreignObject></svg>`,
+    "an SVG base address": `<svg xml:base="${far}/"><image href="a.png"></image></svg>`,
 };
 
 const parse = (html: string) => new DOMParser().parseFromString(html, "text/html").body;
@@ -194,6 +228,53 @@ describe("closed content", () => {
             expect(closed).not.toContain("image-set");
             expect(closed).toContain("url(/own.webp)");
         }
+    });
+});
+
+describe("rendered messages", () => {
+    /** A message as a row shows it: with its styles in place, and with them taken out for the screen's shared sheets. */
+    async function rendered(text: string) {
+        const { html, styles } = trimMarkdownSharingStyles(await ParseMarkdown(text, null, "notrim"));
+        return [await ParseMarkdown(text), html + styles.map(({ css }) => `<style>${css}</style>`).join("")];
+    }
+
+    it.each(Object.entries({ ...ways, ...relayed, ...dropped, Markdown: `![x](${far}) ![x][a]\n\n[a]: ${far}` }))(
+        "name no other server for %s",
+        async (_, text) => {
+            for (const closed of await rendered(text)) {
+                for (const root of [parse(closed), insert(closed)]) {
+                    for (const found of requested(root)) expect(found).not.toMatch(/leak|far|hub-proxy/i);
+                }
+            }
+        },
+    );
+
+    it.each([
+        `Tom & "Jerry" <b>x</b> &lt;img src=x&gt; a < b; the style, the background, the src`,
+        `![x](/api/asset/6162) <img src="picture.webp"><video src="blob:http://localhost:3000/3c8e"></video>`,
+        `<div><p>open <i>and <b>crossed</i> tags</b><table><td background="/own.webp">x`,
+        "```js\nconst src = `<img src='x'>`;\n```\n\n<!-- src --><svg><rect fill='url(#g)'/></svg>",
+        `<p style='font-family:"A"; content:"\\"'>x</p>\n\n<style>.a{background:url(/own.webp)}</style>`,
+    ])("without media of other servers stay as they are: %s", async (text) => {
+        const kept = await ParseMarkdown(text, null, "normal", -1, {}, undefined, undefined, { mayLoad: null });
+        expect(await ParseMarkdown(text)).toBe(kept);
+    });
+
+    it.each(["notrim", "pretranslate"] as const)(
+        "keep the addresses in the %s text a translator gets",
+        async (mode) => {
+            const html = await ParseMarkdown(`<img src="${far}"><p style="background:url(${far})">x</p>`, null, mode);
+            expect(html).toContain(`src="${far}"`);
+            expect(html).toContain(`style="background:url(${far})"`);
+            expect(html).not.toContain("held");
+        },
+    );
+
+    it("give another program nothing of a closed address", async () => {
+        const [closed] = await rendered(Object.values(ways).join("\n\n"));
+        const copied = withoutClosedMedia(closed);
+        expect(copied).not.toMatch(/held|leak|far\.example/);
+        expect(copied).toContain('src="data:,"');
     });
 });
 

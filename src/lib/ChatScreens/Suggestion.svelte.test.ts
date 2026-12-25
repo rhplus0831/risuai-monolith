@@ -64,6 +64,7 @@ import { pluginFixture } from "src/ts/plugins/tests/pluginsMock";
 import { replaceGenerations } from "src/ts/process/generationProgress.svelte";
 import { beginLocalSend } from "src/ts/process/localSends";
 import { requestChatData } from "src/ts/process/request/request";
+import { updateCharacter } from "src/ts/storage/characterStore.svelte";
 import * as chatStore from "src/ts/storage/chatStore.svelte";
 import { chatBinding } from "src/ts/storage/chatBinding.svelte";
 import { findChat, selectChat, setChatMeta, type ChatRef } from "src/ts/storage/chatStore.svelte";
@@ -328,6 +329,19 @@ describe("suggestion translation ownership", () => {
         settings.ui.allowedCssImportHosts = [];
         await until(() => !styleText().includes(imported) && styleText().includes(".x-risu-suggest-probe"));
         expect(styleText()).not.toContain(imported);
+    });
+
+    it("loads a suggestion's pictures from approved servers only, whatever the card may load", async () => {
+        vi.mocked(ParseMarkdown).mockImplementation(mocks.realParseMarkdown!);
+        updateCharacter("c", { remoteMedia: { allowed: ["card.example"], refused: [] } });
+        allowCssImportHost("approved.example");
+        const pictures = ["approved", "card"].map((name) => `<img alt="${name}" src="https://${name}.example/a.png">`);
+        setChatMeta(chatK, { suggestMessages: [pictures.join("")] });
+        open();
+        await vi.waitFor(() => expect(target.querySelectorAll("img")).toHaveLength(2));
+        const source = (name: string) => target.querySelector(`img[alt="${name}"]`)!.getAttribute("src");
+        expect(source("approved")).toBe("https://approved.example/a.png");
+        expect(source("card")).toMatch(/^data:image\/svg\+xml;held=/);
     });
 });
 

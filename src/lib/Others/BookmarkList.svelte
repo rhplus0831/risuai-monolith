@@ -6,6 +6,7 @@
     import { get } from "svelte/store";
     import { XIcon, TrashIcon, PencilIcon, BookOpenCheckIcon, BookLockIcon, ArrowRightIcon } from "@lucide/svelte";
     import Chat from "../ChatScreens/Chat.svelte";
+    import RemoteMediaBanner from "../ChatScreens/RemoteMediaBanner.svelte";
     import { getCharImage } from "src/ts/characters";
     import { getUserName, getUserIcon } from "src/ts/util";
     import { createSimpleCharacter, bookmarkListOpen } from "src/ts/stores.svelte";
@@ -200,6 +201,7 @@
             </div>
         </div>
 
+        {#if currentCharacter}<RemoteMediaBanner chaId={currentCharacter.chaId} />{/if}
         {#if bookmarkedMessages.length === 0}
             <p class="text-textcolor2">{language.noBookmarks}</p>
         {:else}

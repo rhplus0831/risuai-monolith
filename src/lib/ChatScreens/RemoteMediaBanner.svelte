@@ -11,12 +11,18 @@
 
     const question = $derived(mediaQuestion(chaId));
     const servers = $derived(question.map(({ server }) => server));
-    /** Starts over with another chat. A server that comes later is ticked like the rest. */
+    /** Starts over with another chat and after an answer. A server that comes later is ticked like the rest. */
     let unticked = $derived.by((): string[] => {
         void chaId;
         return [];
     });
     const ticked = $derived(servers.filter((server) => !unticked.includes(server)));
+
+    function answer(allowed: string[], quiet = false) {
+        const refused = servers.filter((server) => !allowed.includes(server));
+        answerMedia(chaId, allowed, refused, quiet);
+        unticked = [];
+    }
 
     function readable(address: string) {
         try {
@@ -53,22 +59,11 @@
             {/each}
         </ul>
         <div class="mt-3 flex gap-2">
-            <Button
-                size="sm"
-                className="min-h-11 flex-1"
-                disabled={ticked.length === 0}
-                onclick={() =>
-                    answerMedia(
-                        chaId,
-                        ticked,
-                        servers.filter((server) => unticked.includes(server)),
-                    )}>{language.remoteMedia.load}</Button
+            <Button size="sm" className="min-h-11 flex-1" disabled={ticked.length === 0} onclick={() => answer(ticked)}
+                >{language.remoteMedia.load}</Button
             >
-            <Button
-                size="sm"
-                styled="outlined"
-                className="min-h-11 flex-1"
-                onclick={() => answerMedia(chaId, [], servers, true)}>{language.remoteMedia.refuse}</Button
+            <Button size="sm" styled="outlined" className="min-h-11 flex-1" onclick={() => answer([], true)}
+                >{language.remoteMedia.refuse}</Button
             >
         </div>
     </div>

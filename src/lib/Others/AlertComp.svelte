@@ -60,6 +60,7 @@
 
     import { ParseMarkdown } from "../../ts/parser/parser.svelte";
     import { cssImportTrust } from "../../ts/parser/cssImportTrust.svelte";
+    import { mediaGate } from "../../ts/parser/remoteMediaTrust.svelte";
     import { ChevronRightIcon } from "@lucide/svelte";
     import { isCharacterHasAssets } from "src/ts/characterCards";
     import TextInput from "../UI/GUI/TextInput.svelte";
@@ -364,7 +365,7 @@
     function renderMarkdownNotice(text: string) {
         // Subscribe before the parser awaits so the open notice updates with the import policy.
         void cssImportTrust.cssImportPolicyVersion;
-        return ParseMarkdown(text);
+        return ParseMarkdown(text, null, "normal", -1, {}, undefined, undefined, { mayLoad: mediaGate().mayLoad });
     }
 
     async function loadTranslatedTrace() {

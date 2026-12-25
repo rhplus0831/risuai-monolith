@@ -7,6 +7,8 @@ import {
 } from "./cssImportTrust.svelte";
 import { assetLookupName, boundedDistance } from "./assetSearch";
 import type { ChatStyle } from "./chatStyles";
+import { closeRemoteMedia, type MayLoad } from "./remoteMedia";
+import { loadsUnasked } from "./remoteMediaTrust.svelte";
 import { parseGuiHtml, sanitizeExportHtml } from "./safeHtml";
 import { untrack } from "svelte";
 import { type AnyClientCharacter, characterList } from "../storage/characterStore.svelte";
@@ -1285,6 +1287,8 @@ export async function ParseMarkdown(
         prepared?: (prepared: PreparedMarkdown, format: () => Promise<string>) => Promise<string>;
         /** For another person's text: macros in its styles stay text, so no URL there carries the user's data. */
         literalStyles?: boolean;
+        /** Which media of other servers stay open, see `trimMarkdown`. */
+        mayLoad?: MayLoad | null;
     } = {},
 ) {
     const prepared = await prepareMarkdown(
@@ -1298,7 +1302,8 @@ export async function ParseMarkdown(
         options,
     );
     signal?.throwIfAborted();
-    const format = () => formatPreparedMarkdown(prepared, signal, options.metadata, options.literalStyles);
+    const { metadata, literalStyles, mayLoad } = options;
+    const format = () => formatPreparedMarkdown(prepared, signal, metadata, literalStyles, mayLoad);
     return options.prepared ? options.prepared(prepared, format) : format();
 }
 
@@ -1416,6 +1421,7 @@ async function formatPreparedMarkdown(
     signal?: AbortSignal,
     metadata?: MarkdownRenderMetadata,
     literalStyles = false,
+    mayLoad?: MayLoad | null,
 ) {
     signal?.throwIfAborted();
     const { mode, styleTarget } = prepared;
@@ -1444,7 +1450,7 @@ async function formatPreparedMarkdown(
     if (mode === "notrim") return data;
     // Serializing the translated HTML would escape a restored style's text, and a model would have to repeat it.
     if (mode === "pretranslate") return encodeStyle(DOMPurify.sanitize(data, trimPurifyConfig));
-    return trimMarkdown(data, metadata, literalStyles);
+    return trimMarkdown(data, metadata, literalStyles, mayLoad);
 }
 
 type StyleHistoryState = {
@@ -1694,8 +1700,15 @@ const trimPurifyConfig = {
  * `CbsLimitError` included) becomes `CSS ERROR: ...` text with `returnCSSError`, else nothing.
  * The CSS is set as the element's text, not fed back to the HTML parser during restoration.
  * Successful scoping reuses a bounded cache keyed by the exact CSS after CBS evaluation.
+ * Media of other servers are closed (`remoteMedia.ts`) except what `mayLoad` lets through. Null closes nothing: for
+ * text whose macros stay text, since its addresses carry nothing of the user's, and for HTML that no page shows.
  */
-export function trimMarkdown(data: string, metadata?: MarkdownRenderMetadata, literalStyles = false) {
+export function trimMarkdown(
+    data: string,
+    metadata?: MarkdownRenderMetadata,
+    literalStyles = false,
+    mayLoad: MayLoad | null = literalStyles ? null : loadsUnasked,
+) {
     noteRenderText(data, metadata);
     if (!data) {
         return "";
@@ -1703,7 +1716,8 @@ export function trimMarkdown(data: string, metadata?: MarkdownRenderMetadata, li
 
     // Plain messages keep the string path. Check the sanitized output too: only the
     // parsed tree decides which elements need scoping, never the encoder's spelling.
-    if (!/<(?:risu-)?style/i.test(data)) {
+    const mayHoldMedia = mayLoad && data.includes("<") && /src|poster|background|style|<svg/i.test(data);
+    if (!mayHoldMedia && !/<(?:risu-)?style/i.test(data)) {
         const sanitized = DOMPurify.sanitize(data, trimPurifyConfig);
         if (!/<(?:risu-)?style/i.test(sanitized)) {
             noteRenderText(sanitized, metadata);
@@ -1728,6 +1742,7 @@ export function trimMarkdown(data: string, metadata?: MarkdownRenderMetadata, li
     }
 
     restoreRenderStyles(root, metadata, literalStyles);
+    if (mayLoad) closeRemoteMedia(root, mayLoad);
     const html = root.innerHTML;
     noteRenderText(html, metadata);
     return html;
@@ -1794,6 +1809,7 @@ export function trimMarkdownSharingStyles(
     restoreRenderStyles(root, metadata);
     if (metadata) noteRenderText(root.innerHTML, metadata);
     prepare?.(root);
+    closeRemoteMedia(root, loadsUnasked);
     const styles: ChatStyle[] = [];
     for (const style of Array.from(root.querySelectorAll("style"))) {
         if (style.namespaceURI && style.namespaceURI !== HTML_NAMESPACE) continue;

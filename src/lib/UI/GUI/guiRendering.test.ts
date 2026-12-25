@@ -177,6 +177,21 @@ describe("GUI rendering without a browser session", () => {
         expect(css).toBe(`.chattext .x-risu-note{background:${url};}`);
     });
 
+    it("keeps the pictures of Markdown notes, with a macro in their address left as text", async () => {
+        installFlatDatabase({
+            characters: [],
+            personas: [{ id: "me", name: "Nora", personaPrompt: "Lives alone in Riga", icon: "", note: "" }],
+        });
+        const view = renderGui(MultiLangDisplay, {
+            value: `<img src="https://author.example/a.png?{{persona}}&amp;{{user}}">Notes`,
+            markdown: true,
+        });
+        await vi.waitFor(() => view.getBySelector(".prose img"));
+        expect(view.getBySelector(".prose img").getAttribute("src")).toBe(
+            "https://author.example/a.png?{{persona}}&{{user}}",
+        );
+    });
+
     it("renders Alert with its status tone, live-region role, title, body, and actions", () => {
         const warning = renderGui(Alert, {
             status: "warning",
