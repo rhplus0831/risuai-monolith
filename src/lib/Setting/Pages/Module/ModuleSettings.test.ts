@@ -7,7 +7,7 @@ import { alertConfirm, alertError, alertNormal, alertSelect } from "src/ts/alert
 import { language } from "src/lang";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
 import { settings } from "src/ts/storage/settingsViews.svelte";
-import type { loreBook } from "src/ts/storage/database.svelte";
+import type { loreBook, triggerscript } from "src/ts/storage/database.svelte";
 import { applyRaw } from "src/ts/storage/records.svelte";
 import { characterList } from "src/ts/storage/characterStore.svelte";
 import * as interchangeability from "src/ts/interchangeability";
@@ -152,6 +152,44 @@ it("takes an untouched new module away when the page unmounts", async () => {
     instance = null;
 
     expect(settings.modules).toHaveLength(0);
+});
+
+function openTriggerTab() {
+    [...target.querySelectorAll("button")]
+        .find((button) => button.textContent?.trim() === language.triggerScript)!
+        .click();
+    flushSync();
+    // The tab starts with the editor's header and one empty event.
+    expect(settings.modules[0].trigger).toHaveLength(2);
+}
+
+it("takes a new module away after a look at its trigger tab", async () => {
+    openCreateMode();
+    openTriggerTab();
+    expect(finalButton().textContent?.trim()).toBe(language.cancel);
+
+    await unmount(instance!);
+    instance = null;
+
+    expect(settings.modules).toHaveLength(0);
+});
+
+it.each<[string, (triggers: triggerscript[]) => unknown]>([
+    ["a named event", ([, event]) => (event.comment = "Rain starts")],
+    ["another event type", ([, event]) => (event.type = "start")],
+    ["a step", ([, event]) => event.effect.push({ type: "v2EndIndent", indent: 0 })],
+    ["a further event", (triggers) => triggers.push({ comment: "", type: "manual", conditions: [], effect: [] })],
+])("keeps a new module with %s in its trigger tab", async (_, write) => {
+    openCreateMode();
+    openTriggerTab();
+    write(settings.modules[0].trigger!);
+    flushSync();
+    expect(finalButton().textContent?.trim()).toBe(language.createModule);
+
+    await unmount(instance!);
+    instance = null;
+
+    expect(settings.modules).toHaveLength(1);
 });
 
 it("returns to the catalog when the new module is deleted meanwhile", async () => {

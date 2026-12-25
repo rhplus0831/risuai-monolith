@@ -75,10 +75,21 @@
         }
     });
 
-    // `ModuleMenu` alone writes `hideIcon: false` and empty lists, so neither counts as content.
+    // `ModuleMenu` alone writes `hideIcon: false`, empty lists and two starting triggers, so none counts as content.
     function hasContent(module: RisuModule) {
         return Object.entries(module).some(([key, value]) => {
             if (key === "id") return false;
+            if (key === "trigger" && module.trigger?.length === 2) {
+                const [header, event] = module.trigger;
+                return !!(
+                    header.comment ||
+                    header.effect.some((effect) => effect.type !== "v2Header" || effect.code) ||
+                    event.comment !== "New Event" ||
+                    event.type !== "manual" ||
+                    event.effect.length ||
+                    event.conditions.length
+                );
+            }
             if (typeof value === "string" || Array.isArray(value)) return value.length > 0;
             if (typeof value === "boolean") return value;
             return value != null;
