@@ -1043,6 +1043,18 @@ function wrapToolStream(
     url: string,
     arg: RequestDataArgumentExtended,
 ): ReadableStream<StreamResponseChunk> {
+    /** What the running exchange named last as its usage. Reported once: when it ends or breaks, or at a Stop. */
+    let named: string | undefined;
+    let stopped = false;
+    const reportStreamUsage = () => {
+        if (!named || stopped) return;
+        try {
+            const parsedUsage = parseGeminiUsageMetadata(JSON.parse(named));
+            if (parsedUsage) arg.ctx.reportUsage?.(parsedUsage);
+        } catch {}
+        named = undefined;
+    };
+
     return new ReadableStream<StreamResponseChunk>({
         async start(controller) {
             const db = arg.ctx.db;
@@ -1050,18 +1062,13 @@ function wrapToolStream(
             let prefix = "";
             let lastValue = initStreamState();
 
-            const reportStreamUsage = (state: Record<string, string>) => {
-                if (!state["__usageMetadata"]) return;
-                try {
-                    const parsedUsage = parseGeminiUsageMetadata(JSON.parse(state["__usageMetadata"]));
-                    if (parsedUsage) arg.ctx.reportUsage?.(parsedUsage);
-                } catch {}
-            };
-
             while (true) {
-                const { done, value } = await reader.read();
+                const { done, value } = await reader.read().catch((error) => {
+                    reportStreamUsage();
+                    throw error;
+                });
                 if (done) {
-                    reportStreamUsage(lastValue);
+                    reportStreamUsage();
                     if (response.toolCalls.length > 0) {
                         const callCodes = await appendToolTurn(
                             body.contents,
@@ -1148,6 +1155,7 @@ function wrapToolStream(
                     return controller.close();
                 }
 
+                named = value["__usageMetadata"];
                 if (arg.extractJson && (db.jsonSchemaEnabled || arg.schema)) {
                     const markers: string[] = [];
                     const text = value["0"].replace(/\{\{inlayeddata::[^}]+\}\}/g, (marker) => {
@@ -1183,6 +1191,10 @@ function wrapToolStream(
                     });
                 }
             }
+        },
+        cancel() {
+            reportStreamUsage();
+            stopped = true;
         },
     });
 }

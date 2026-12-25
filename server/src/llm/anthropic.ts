@@ -1195,6 +1195,10 @@ async function requestClaudeHTTP(
                     registerCache(usage);
                 }
             },
+            // A Stop or a broken connection: what Claude had named by then was paid for.
+            cancel() {
+                reportClaudeUsage(arg, usage);
+            },
         });
         // Body errors reach the readable side; cancellation reaches the upstream body.
         res.body!.pipeTo(stream.writable).catch(() => {});

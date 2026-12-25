@@ -1002,6 +1002,54 @@ describe("usage and cost of a reply made by several requests", () => {
         expect(await paid(chaId)).toEqual(figures(500, 0.05, 2));
     });
 
+    describe.each([
+        {
+            name: "Claude",
+            customAPIFormat: LLMFormat.Anthropic,
+            events: [
+                { type: "message_start", message: { usage: { input_tokens: 400, output_tokens: 1 } } },
+                { type: "content_block_delta", delta: { type: "text_delta", text: " And then" } },
+            ],
+        },
+        {
+            name: "Gemini",
+            customAPIFormat: LLMFormat.GoogleCloud,
+            events: [
+                {
+                    candidates: [{ content: { parts: [{ text: " And then" }] } }],
+                    usageMetadata: { promptTokenCount: 400, candidatesTokenCount: 1, totalTokenCount: 401 },
+                },
+            ],
+        },
+    ])("stopped while $name writes", ({ customAPIFormat, events }) => {
+        beforeEach(async () => {
+            const profile = (await single("modelProfiles")).data.find((entry: any) => entry.id === profileId);
+            onTestFinished(() => patchPreset("modelProfiles", profileId, { customAPIFormat: profile.customAPIFormat }));
+            await patchPreset("modelProfiles", profileId, { customAPIFormat });
+            providerState.respond = () => ({
+                sse: events.map((event) => `data: ${JSON.stringify(event)}\n\n`),
+                unfinished: true,
+            });
+        });
+
+        it("counts what the answer had used in a first reply", async () => {
+            const chaId = await seed({ messages: [{ role: "user", chatId: "u", data: "Question." }] });
+            const { terminal } = await job("send", chaId, {}, { abortAfterChunks: 1 });
+            expect(terminal).toMatchObject({ type: "error", reason: "aborted" });
+            expect(texts(await readChat(chaId)).at(-1)).toBe("char:And then");
+            expect((await lastInfo(chaId)).usage).toMatchObject({ inputTokens: 400, outputTokens: 1, calls: 1 });
+            const { items, totals } = (await api(`/api/prompt-snapshots/chat/${chaId}/k`)).body;
+            expect(items.map((item: any) => item.usage?.inputTokens)).toEqual([400]);
+            expect(totals.inputTokens).toBe(400);
+        });
+
+        it.each(["continue", "reroll"])("counts it beside what the reply held for a %s", async (kind) => {
+            const chaId = await seed();
+            await job(kind, chaId, kind === "reroll" ? { rerollMessageId: "r" } : {}, { abortAfterChunks: 1 });
+            expect((await paid(chaId)).usage).toMatchObject({ inputTokens: 500, outputTokens: 11, calls: 2 });
+        });
+    });
+
     it("counts what a reply had used when its tool calls reach the job's limit", async () => {
         await patchProviders({ useStreaming: false });
         const chaId = await seed(await withDice());

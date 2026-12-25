@@ -290,9 +290,8 @@
   (`providerFailureOptions`). Claude does so on every route, including the streaming handshake, batch submission and
   Bedrock (`claudeFailure`). There HTTP 529 or "overload" in the body sets `failByServerError`. Without `noRetry`, both
   outer loops then wait a second and, with `antiServerOverloads`, charge half a retry.
-- OpenAI Chat streaming reports usage once per exchange with the last cumulative value, because the request tracker sums
-  reports (`recordUsage`): at the stream's end or before a provider error event fails it. One aborted earlier reports
-  none.
+- A stream reports usage once per exchange, since the tracker sums reports (`recordUsage`): the last cumulative value at
+  its end, for OpenAI Chat also before a provider error. Claude and Gemini also report at a Stop or a broken connection.
 - Adapters retry tool follow-ups with `toolRetryDelay`, `reportRetry` and `abortSignal`, stopping on `noRetry`, abort or
   exhaustion. Buffered `requestHTTPResponsesAPI` then returns `noRetry`, while Gemini and, after a transient failure,
   Claude and OpenAI Chat alert and return the output so far. [Response checks](#response-checks) run separately after a

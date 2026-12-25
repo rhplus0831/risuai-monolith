@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { LLMFlags, LLMFormat, type LLMModel, LLMProvider, LLMTokenizer } from "../../../shared/llm.ts";
 import type {
     LlmRequestEvent,
@@ -598,6 +598,120 @@ describe("a job's MCP tools (runInJob)", () => {
         );
         expect(calls).toHaveLength(first ? 2 : 1);
         await registry.dispose();
+    });
+
+    describe("the tokens a provider names while its answer streams", () => {
+        const claude = {
+            preset: { aiModel: "claude-sonnet-4-5-20250929" },
+            named: (text: string, input: number) => [
+                { type: "message_start", message: { usage: { input_tokens: input, output_tokens: 1 } } },
+                { type: "content_block_delta", delta: { type: "text_delta", text } },
+            ],
+            end: [
+                { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1 } },
+                { type: "message_stop" },
+            ],
+        };
+        const gemini = {
+            preset: { aiModel: "gemini-2.5-flash" },
+            named: (text: string, input: number) => [
+                {
+                    candidates: [{ content: { parts: [{ text }] } }],
+                    usageMetadata: { promptTokenCount: input, candidatesTokenCount: 1, totalTokenCount: input + 1 },
+                },
+            ],
+            end: [{ candidates: [{ finishReason: "STOP" }] }],
+        };
+        const geminiCall = {
+            candidates: [{ content: { parts: [{ functionCall: { name: "echo", args: {} } }] } }],
+            usageMetadata: { promptTokenCount: 400, candidatesTokenCount: 1, totalTokenCount: 401 },
+        };
+        const lines = (events: object[]) => events.map((event) => JSON.stringify(event));
+        /** Streams a request until `Partial` arrives, and collects what its observer is told about the tokens. */
+        async function streaming(
+            { preset }: Pick<typeof claude, "preset">,
+            respond: Parameters<typeof harness>[1],
+            tools = noTools(),
+        ) {
+            const records = makeRecords({ preset, secrets: { google: { accessToken: "google-key" } } });
+            (records.providers as Record<string, unknown>).useStreaming = true;
+            const observed: number[] = [];
+            const observer: RequestObserver = {
+                begin() {},
+                firstByte() {},
+                finish() {},
+                usage: (_id, { inputTokens }) => void observed.push(inputTokens),
+            };
+            const { registry } = harness(records, respond, { observer });
+            onTestFinished(() => registry.dispose());
+            const stop = new AbortController();
+            const response = await registry.runInJob(spec(records, tools, true, stop.signal).spec);
+            const reader = (response as { result: ReadableStream<StreamResponseChunk> }).result.getReader();
+            const read = async (until: string) => {
+                for (;;) {
+                    const { done, value } = await reader.read();
+                    if (done || value["0"].includes(until)) return;
+                }
+            };
+            return { read, stop, observed, used: () => response.request?.usage?.() };
+        }
+
+        it.each([
+            { name: "Claude", format: claude },
+            { name: "Gemini", format: gemini },
+        ])("count once when $name is stopped, breaks off or ends", async ({ format }) => {
+            const once = { inputTokens: 400, outputTokens: 1, calls: 1 };
+            const held = heldSse(lines(format.named("Partial", 400)).join("\n\ndata: "));
+            const stopped = await streaming(format, held.respond);
+            await stopped.read("Partial");
+            stopped.stop.abort(new Error("stopped"));
+            expect(stopped.observed).toEqual([400]);
+            expect(stopped.used()).toMatchObject(once);
+
+            const breaking = heldSse(lines(format.named("Partial", 400)).join("\n\ndata: "));
+            const broken = await streaming(format, breaking.respond);
+            await broken.read("Partial");
+            (await breaking.firstChunk).fail(new Error("reset"));
+            await expect(broken.read("never")).rejects.toThrow("reset");
+            expect(broken.observed).toEqual([400]);
+            expect(broken.used()).toMatchObject(once);
+
+            const ended = await streaming(format, () => sse(lines([...format.named("Whole", 400), ...format.end])));
+            await ended.read("never");
+            ended.stop.abort(new Error("too late"));
+            expect(ended.observed).toEqual([400]);
+            expect(ended.used()).toMatchObject(once);
+        });
+
+        it("count for each exchange once when Gemini is stopped in the answer after a tool", async () => {
+            const held = heldSse(lines(gemini.named("Partial", 1_000)).join("\n\ndata: "));
+            const { tools } = jobTools();
+            const run = await streaming(
+                gemini,
+                (call, index) => (index === 0 ? sse(lines([geminiCall])) : held.respond(call)),
+                tools,
+            );
+            await run.read("Partial");
+            run.stop.abort(new Error("stopped"));
+            expect(run.observed).toEqual([1_400]);
+            expect(run.used()).toMatchObject({ inputTokens: 1_400, outputTokens: 2, calls: 2 });
+        });
+
+        it("count once when Gemini is stopped while its tool runs", async () => {
+            let started!: () => void;
+            const running = new Promise<void>((resolve) => (started = resolve));
+            const { tools } = jobTools({
+                call: () => {
+                    started();
+                    return new Promise(() => {});
+                },
+            });
+            const run = await streaming(gemini, () => sse(lines([geminiCall])), tools);
+            await running;
+            run.stop.abort(new Error("stopped"));
+            expect(run.observed).toEqual([400]);
+            expect(run.used()).toMatchObject({ inputTokens: 400, outputTokens: 1, calls: 1 });
+        });
     });
 
     it.each([

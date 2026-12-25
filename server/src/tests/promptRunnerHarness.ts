@@ -36,8 +36,11 @@ export type ProviderRecord = {
     headers: http.IncomingHttpHeaders;
     body: any;
 };
-/** A scripted answer: one JSON body, or whole SSE frames written at once (no timer, so no fake clock can hold it). */
-export type ProviderAnswer = { status?: number; json?: unknown; sse?: readonly string[] };
+/**
+ * A scripted answer: one JSON body, or whole SSE frames written at once (no timer, so no fake clock can hold it). An
+ * `unfinished` stream sends no more and stays open until the job is stopped.
+ */
+export type ProviderAnswer = { status?: number; json?: unknown; sse?: readonly string[]; unfinished?: boolean };
 /** A Claude Messages answer; without `usage` it reports a cache write and a cache read. */
 export const claudeAnswer = (
     text: string,
@@ -137,7 +140,8 @@ const provider = http.createServer(async (req, res) => {
         res.writeHead(scripted.status ?? 200, {
             "content-type": scripted.sse ? "text/event-stream" : "application/json",
         });
-        res.end(scripted.sse ? scripted.sse.join("") : JSON.stringify(scripted.json ?? {}));
+        res.write(scripted.sse ? scripted.sse.join("") : JSON.stringify(scripted.json ?? {}));
+        if (!scripted.unfinished) res.end();
         return;
     }
     // onRequest may choose this response; keep that choice fixed across subsequent chunk waits.
