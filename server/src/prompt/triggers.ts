@@ -1218,7 +1218,13 @@ export function createTriggerRuntime(host: TriggerHost, limits = DEFAULT_TRIGGER
                         if (result.type === "fail" || result.type === "multiline") {
                             setVar(parse(effect.outputVar), "null");
                         } else if (result.type === "streaming") {
-                            const text = await collectStreamingText(result.result);
+                            // An answer that breaks off is a failed request, too.
+                            let text = "null";
+                            try {
+                                text = await collectStreamingText(result.result);
+                            } catch (error) {
+                                rethrowFatal(error);
+                            }
                             services.fence(ctx);
                             setVar(parse(effect.outputVar), text);
                         } else {

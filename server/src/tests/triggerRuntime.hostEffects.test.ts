@@ -668,6 +668,34 @@ describe("chat, character, persona, and UI effects", () => {
         expect((await streaming.run())?.chat.scriptstate).toEqual({ $llm: "partial answer" });
     });
 
+    it("writes null and goes on when a streamed answer breaks off, as for a failed request, but ends with the run", async () => {
+        const asking = (onRead: () => void = () => {}) => {
+            const h = harness({
+                triggers: [
+                    trig([
+                        out("v2RunLLM", "llm", { ...v("p"), model: "model", streaming: true }),
+                        setVar("after", "=", "1"),
+                    ]),
+                ],
+            });
+            h.state.requestAnswer = {
+                type: "streaming",
+                result: new ReadableStream({
+                    pull(controller) {
+                        onRead();
+                        controller.error(new Error("connection reset"));
+                    },
+                }),
+            };
+            return h;
+        };
+        expect((await asking().run())?.chat.scriptstate).toEqual({ $llm: "null", $after: "1" });
+
+        const stopped = asking(() => stopped.controller.abort(new Error("stop")));
+        await expect(stopped.run()).rejects.toThrow();
+        expect(stopped.metaWrites).toEqual([]);
+    });
+
     it("adds system prompts, counts their tokens at the end, and stops prompt sending", async () => {
         const h = harness({
             triggers: [
