@@ -57,9 +57,9 @@ import { isJournalEligible } from "./journalEligibility";
  *   transaction's writes.
  *   An over-budget draft is skipped and reported while the surrounding cleanup still commits.
  *   Startup and adopted mutation keys are reserved until recovery installs them and calls
- *   `release`. A committed whole move to drafts or expiry also frees the reservation; a partial
- *   move atomically drafts only its named layers and leaves the remaining row reserved. Recovery ends
- *   with `yieldReserved`: a later write takes the key of a row still reserved and moves that row to a
+ *   `release`. A committed whole move to drafts also frees the reservation; a partial move atomically
+ *   drafts only its named layers and leaves the remaining row reserved. Recovery ends with
+ *   `yieldReserved`: a later write takes the key of a row still reserved and moves that row to a
  *   recovery draft in the same transaction. If the write is not admitted, the row stays as it was.
  * - Eligibility: every record text goes through `isJournalEligible`. An ineligible layer is not
  *   written and its older value is removed (the journal never holds an older text than the one the tab
@@ -74,9 +74,10 @@ import { isJournalEligible } from "./journalEligibility";
  *   nonnegative `size` is not counted. What leads a record layer back to its saved copy
  *   (`RecordBefore`) is left out of a row that fits only without it.
  * - Expiry: `JOURNAL_ENTRY_TTL_MS` after `createdAt`, which every change (the user's own composer edits
- *   and sends excepted), adoption, and conversion of an entry to a draft keeps. Reads for recovery leave
- *   expired rows out; `purgeExpired` deletes them and fences owned mutation keys through the version
- *   counter captured at the call.
+ *   and sends excepted) and adoption keep. Age never deletes a mutation entry: it may hold the only copy
+ *   of a change, so recovery files an older one as a draft instead of sending it. The time of a draft
+ *   starts when it is filed; `changedAt` keeps the entry's. Reads leave expired drafts and composer rows
+ *   out, and `purgeExpired` deletes them.
  * - Ownership (Web Locks): a tab's id lives in `sessionStorage` (`risu-journal-tab`) and the tab holds
  *   `risu-journal-owner:<tabId>` for the page's life (`start`). A refused lock (a duplicated tab copied
  *   the id) mints a new id. Rows of a tab whose owner lock can be taken under `risu-journal-recover`
@@ -236,8 +237,17 @@ export type MutationEntry = RowBase & {
     updatedAt: number;
 } & ScopedLayers;
 
-/** A recovery draft: work that is not replayed on its own, kept for the user (the entry's layers as they were). */
-type ResourceDraft = RowBase & { type: "draft"; id: string; epoch: string; target: string } & ScopedLayers;
+/**
+ * A recovery draft: work that is not replayed on its own, kept for the user (the entry's layers as they were).
+ * `changedAt` is when the change was made, if that was before the draft was filed. Older readers ignore it.
+ */
+type ResourceDraft = RowBase & {
+    type: "draft";
+    id: string;
+    epoch: string;
+    target: string;
+    changedAt?: number;
+} & ScopedLayers;
 
 export type ChatDraftRetry = { ops: ChatOp[]; skipped: string[]; skippedOps: ChatOp[]; memoryKept?: "filed" };
 type PartialChatDraft = Omit<Extract<ResourceDraft, { scope: "chat" }>, "format"> & {
@@ -302,6 +312,7 @@ export type ComposerRecovery = ComposerEntry & {
     value: ComposerSend;
     epoch?: never;
     layers?: never;
+    changedAt?: never;
 };
 export type DraftEntry = ResourceDraft | ComposerRecovery;
 export type JournalRow = MutationEntry | ResourceDraft | PartialChatDraft | ComposerEntry;
@@ -567,7 +578,7 @@ export type JournalRemoval = { epoch: string; scope: JournalScope; target: strin
 /** A mutation entry with its key, as recovery reads it. */
 export type KeyedEntry<T extends JournalRow> = T & { key: string };
 
-export type DraftInput = { epoch: string; target: string; createdAt?: number } & (
+export type DraftInput = { epoch: string; target: string; createdAt?: number; changedAt?: number } & (
     | { scope: "record"; layers: LayerWrites<"record"> }
     | { scope: "chat"; layers: LayerWrites<"chat"> }
     | { scope: "order"; layers: LayerWrites<"order"> }
@@ -627,18 +638,17 @@ export interface DraftJournal {
      *
      * Conflict drafts commit with cleanup, returning `{ committed, writes, drafts }`; `drafts` answers
      * each input draft at its own index. Capture-minted ids keep retries and restore snapshots on the
-     * same draft key. Source creation times are read before cleanup, including reserved sources
-     * without modifying them; an earlier draft keeps its time. Ineligible captures return
-     * `ineligible`; `tooLarge` or `budget` skips still commit cleanup. An uncloneable draft is reported
-     * as `journalFailed` `uncloneable`, answers `failed`, and stays out of the transaction: the cleanup,
-     * the writes and the other drafts still commit.
+     * same draft key, where an earlier draft keeps its time. Ineligible captures return `ineligible`;
+     * `tooLarge` or `budget` skips still commit cleanup. An uncloneable draft is reported as
+     * `journalFailed` `uncloneable`, answers `failed`, and stays out of the transaction: the cleanup, the
+     * writes and the other drafts still commit.
      */
     write(items: JournalWrite[], removals: JournalRemoval[], drafts: ConflictDraft[]): Promise<JournalWriteResult>;
-    /** This tab's unexpired mutations; recovery can also reserve rows added since startup. */
+    /** This tab's mutations of any age; recovery can also reserve rows added since startup. */
     readOwn(options?: { reserve?: boolean }): Promise<KeyedEntry<MutationEntry>[]>;
     /**
      * Re-keys closed tabs' rows, one transaction per tab under the recover lock (at most 5 s waiting
-     * for it). A destination already held here drafts the orphan; expired or ineligible rows are deleted.
+     * for it). A destination already held here drafts the orphan; ineligible rows are deleted.
      * A refused owner lock means the other tab is alive, even hidden or frozen, so its rows stay there.
      * Answers how many rows were adopted or made drafts.
      */
@@ -648,8 +658,8 @@ export interface DraftJournal {
     /**
      * Startup and adopted mutation keys are reserved; writes (until `yieldReserved`) and removals skip
      * the whole key, rechecking after the transaction's row read. Release reads chat/order layers and
-     * versions before freeing installed keys after commit; failure keeps them reserved. Expired rows
-     * are fenced/deleted. Empty answer on failure or off.
+     * versions before freeing installed keys after commit; failure keeps them reserved. Empty answer on
+     * failure or off.
      */
     release(items: JournalRelease[]): Promise<(StoredLayers<"chat"> | StoredLayers<"order"> | null)[]>;
     /** Stores a draft (reclaiming only expired drafts and composer rows); its id, or null when not stored. */
@@ -731,7 +741,7 @@ export interface DraftJournal {
     removeComposer(chatKey: string, condition?: { userMessageId?: string; expected?: ComposerMatch }): Promise<void>;
     /** Deletes the draft and hand-off of one chat, or of every chat of the character. */
     removeComposersOf(chaId: string, chatId?: string): Promise<void>;
-    /** Deletes this tab's expired entries and every expired draft and composer draft; answers how many. */
+    /** Deletes every expired draft and composer row, never a mutation entry; answers how many. */
     purgeExpired(): Promise<number>;
     /**
      * Ends the journal for this page: drains calls within the open deadline, aborts remaining
@@ -1507,8 +1517,7 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
                         const unknown = raw !== undefined && !stored;
                         // A row recovery left behind makes room for newer work, and a draft keeps what it held.
                         const takesOver = yielding && !unknown && reserved.has(key) && replacements.has(key);
-                        const displaced =
-                            takesOver && stored && layersEligible(stored) ? draftOf(stored, mintId()) : null;
+                        const displaced = takesOver && stored && layersEligible(stored) ? filedDraft(stored) : null;
                         const original = takesOver ? null : stored;
                         const replacedSize = (stored?.size ?? 0) - (displaced?.size ?? 0);
                         // Adoption may have reserved the key while the transaction waited. Unknown rows stay intact.
@@ -1691,11 +1700,10 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
             const own = tabId!;
             try {
                 return await withDatabase("readonly", async (store) => {
-                    const time = now();
                     const rows: KeyedEntry<MutationEntry>[] = [];
                     await eachCursor(store.index(INDEXES.tabId).openCursor(IDBKeyRange.only(own)), (cursor) => {
                         const row = checkJournalRow(cursor.value);
-                        if (row?.type === "mutation" && !isExpired(row.createdAt, time)) {
+                        if (row?.type === "mutation") {
                             if (reserve) reserved.add(String(cursor.primaryKey));
                             rows.push({ ...row, key: String(cursor.primaryKey) });
                         }
@@ -1709,9 +1717,9 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
         });
     }
 
-    /** A draft row of `entry`'s layers, keeping its `createdAt`. */
+    /** A draft row of `entry`'s layers, keeping its times. */
     function draftOf(
-        entry: ScopedLayers & { epoch: string; target: string; createdAt: number },
+        entry: ScopedLayers & { epoch: string; target: string; createdAt: number; changedAt?: number },
         id: string,
         { measure = true } = {},
     ): ResourceDraft {
@@ -1722,12 +1730,17 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
             epoch: entry.epoch,
             target: entry.target,
             createdAt: entry.createdAt,
+            ...(entry.changedAt === undefined ? {} : { changedAt: entry.changedAt }),
             size: 0,
         };
         const row = { ...base, scope: entry.scope, layers: entry.layers } as ResourceDraft;
         if (measure) row.size = sizeOf(row);
         return row;
     }
+
+    /** The draft a stored entry becomes. The list shows it from now on, so its time starts now, however old it is. */
+    const filedDraft = (row: MutationEntry) =>
+        draftOf({ ...row, createdAt: now(), changedAt: row.createdAt }, mintId());
 
     /** Re-keys `other`'s rows to this tab in one transaction; answers how many it took. */
     async function transfer(other: string): Promise<number> {
@@ -1746,7 +1759,7 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
                 let taken = 0;
                 const adoptedTargets: string[] = [];
                 for (const { key, row } of rows) {
-                    if (isExpired(row.createdAt, time) || !layersEligible(row)) {
+                    if (!layersEligible(row)) {
                         store.delete(key);
                         continue;
                     }
@@ -1757,8 +1770,8 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
                     const target = mutationKey(row.epoch, own, row.scope, row.target);
                     const occupied = (await requestValue(store.getKey(target))) !== undefined;
                     if (occupied) {
-                        const id = mintId();
-                        store.put(draftOf(row, id), draftKey(id));
+                        const draft = filedDraft(row);
+                        store.put(draft, draftKey(draft.id));
                     } else {
                         const adopted = { ...row, tabId: own, version, layers, updatedAt: time } as MutationEntry;
                         adopted.size = sizeOf(adopted);
@@ -1882,8 +1895,8 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
                                 answers.push(null);
                                 continue;
                             }
-                            const id = mintId();
-                            store.put(draftOf({ ...row, layers: selected } as MutationEntry, id), draftKey(id));
+                            const draft = filedDraft({ ...row, layers: selected } as MutationEntry);
+                            store.put(draft, draftKey(draft.id));
                             const remaining = Object.fromEntries(
                                 Object.entries(row.layers).filter(([name]) => layers && !layers.includes(name)),
                             );
@@ -1895,7 +1908,7 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
                                 store.delete(key);
                                 freed.push(key);
                             }
-                            answers.push(id);
+                            answers.push(draft.id);
                         }
                         return answers;
                     });
@@ -1910,21 +1923,14 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
     }
 
     function release(items: JournalRelease[]): Promise<(StoredLayers<"chat"> | StoredLayers<"order"> | null)[]> {
-        const version = counter;
         const keys = items.map((item) => mutationKey(item.epoch, tabId!, item.scope, item.target));
         return tracked([], async () => {
             try {
-                const layers = await withDatabase("readwrite", async (store) => {
+                const layers = await withDatabase("readonly", async (store) => {
                     const answers: (StoredLayers<"chat"> | StoredLayers<"order"> | null)[] = [];
                     for (const key of keys) {
                         const row = checkJournalRow(await requestValue(store.get(key)));
-                        if (row?.type === "mutation") {
-                            if (isExpired(row.createdAt, now())) {
-                                raiseFence(key, version);
-                                store.delete(key);
-                                answers.push(null);
-                            } else answers.push(row.scope === "record" ? null : row.layers);
-                        } else answers.push(null);
+                        answers.push(row?.type === "mutation" && row.scope !== "record" ? row.layers : null);
                     }
                     return answers;
                 });
@@ -1961,7 +1967,13 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
         const id = mintId();
         const scoped = { scope: input.scope, layers } as ScopedLayers;
         const row = draftOf(
-            { ...scoped, epoch: input.epoch, target: input.target, createdAt: input.createdAt ?? now() },
+            {
+                ...scoped,
+                epoch: input.epoch,
+                target: input.target,
+                createdAt: input.createdAt ?? now(),
+                changedAt: input.changedAt,
+            },
             id,
         );
         if (!layersEligible(row)) {
@@ -2767,41 +2779,21 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
     }
 
     function purgeExpired(): Promise<number> {
-        const version = counter;
         return tracked(0, async () => {
-            const own = tabId!;
             try {
-                const expired = await withDatabase("readwrite", async (store) => {
+                return await withDatabase("readwrite", async (store) => {
                     const time = now();
-                    const expired: string[] = [];
-                    const collect = (request: IDBRequest<IDBCursorWithValue | null>, owned: boolean) =>
-                        eachCursor(request, (cursor) => {
+                    let expired = 0;
+                    for (const prefix of [DRAFT_PREFIX, COMPOSER_PREFIX]) {
+                        await eachCursor(store.openCursor(IDBKeyRange.bound(prefix, `${prefix}\uffff`)), (cursor) => {
                             const row = checkJournalRow(cursor.value);
-                            if (
-                                row &&
-                                isExpired(row.createdAt, time) &&
-                                (!owned || (row.type === "mutation" && row.tabId === own))
-                            ) {
-                                const key = String(cursor.primaryKey);
-                                if (row.type === "mutation" && row.tabId === own) {
-                                    raiseFence(key, version);
-                                }
-                                expired.push(key);
-                            }
+                            if (!row || !isExpired(row.createdAt, time)) return;
+                            cursor.delete();
+                            expired++;
                         });
-                    await collect(store.index(INDEXES.tabId).openCursor(IDBKeyRange.only(own)), true);
-                    await collect(store.openCursor(IDBKeyRange.bound(DRAFT_PREFIX, `${DRAFT_PREFIX}\uffff`)), false);
-                    await collect(
-                        store.openCursor(IDBKeyRange.bound(COMPOSER_PREFIX, `${COMPOSER_PREFIX}\uffff`)),
-                        false,
-                    );
-                    for (const key of expired) {
-                        store.delete(key);
                     }
                     return expired;
                 });
-                for (const key of expired) reserved.delete(key);
-                return expired.length;
             } catch (error) {
                 reportFailure(error, "write");
                 return 0;

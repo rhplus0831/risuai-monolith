@@ -214,7 +214,7 @@ export const recoveryDrafts = {
         if (await alertConfirm(language.recoveryDrafts.discardConfirm(name))) await recoveryDrafts.remove(entry.id);
     },
     async export(entry: DraftEntry) {
-        const date = new Date(entry.createdAt).toISOString().replaceAll(":", "-");
+        const date = new Date(entry.changedAt ?? entry.createdAt).toISOString().replaceAll(":", "-");
         await downloadFile(`recovered-change-${date}.json`, JSON.stringify({ drafts: [entry] }, null, 2));
     },
 };

@@ -168,6 +168,7 @@ async function remainder(
         createdAt: source.createdAt,
         target: `c\0${chatId}`,
     });
+    expect(kept.changedAt).toBe(source.changedAt);
     if (kept.scope !== "chat") throw new Error("Missing chat remainder");
     expect(Object.keys(kept.layers)).toEqual(["pending"]);
     expect(kept.layers.pending!.value).toEqual({
@@ -1149,6 +1150,7 @@ describe("recovery drafts", () => {
                 op,
             ]);
             input.createdAt = Date.now() - 60_000;
+            input.changedAt = Date.now() - 3 * 86_400_000;
             input.layers.pending!.createSnapshot = plain(h.fake.chat("c", "k")!.data);
             const entry = await put(input);
 
@@ -1481,6 +1483,15 @@ describe("recovery drafts", () => {
         expect(io.normal.mock.calls[0][0]).not.toContain(language.recoveryDrafts.applied);
         expect(h.fake.batchCount()).toBe(0);
         expect(await journal.listDrafts()).toEqual(source);
+        expect(drafts.recoveryDrafts.entries).toEqual([entry]);
+    });
+
+    it("keeps the copy of a chat that names no edit while the server has another one", async () => {
+        const input = chatInput([]);
+        input.layers.pending!.createSnapshot = { ...plain(h.fake.chat("c", "k")!.data), note: "Only here" };
+        const entry = await put(input);
+        expect(await recovery.applyRecoveryDraft(entry)).toEqual({ skipped: ["create"], kept: true, applied: false });
+        expect(h.fake.batchCount()).toBe(0);
         expect(drafts.recoveryDrafts.entries).toEqual([entry]);
     });
 
@@ -2242,6 +2253,19 @@ describe("recovery drafts", () => {
         expect(await journal.listDrafts()).toEqual([]);
         await drafts.recoveryDrafts.refresh();
         expect(drafts.recoveryDrafts.entries.some((draft) => draft.id === entry.id)).toBe(false);
+    });
+
+    it("shows and exports the time of a change that was filed later, with the lifetime since its filing", async () => {
+        const changedAt = Date.now() - 3 * 86_400_000;
+        await put({ ...recordInput(), changedAt });
+        await render();
+        expect(row().querySelector("time")!.getAttribute("datetime")).toBe(new Date(changedAt).toISOString());
+        expect(row().querySelector("time")!.textContent).toBe(new Date(changedAt).toLocaleString());
+        expect(row().textContent).toContain(language.recoveryDrafts.expiresIn(48, 0));
+        button(language.export, row()).click();
+        await settle();
+        const date = new Date(changedAt).toISOString().replaceAll(":", "-");
+        expect(io.download.mock.calls[0][0]).toBe(`recovered-change-${date}.json`);
     });
 
     it("expires an outstanding Apply after another tab discards the last draft", async () => {

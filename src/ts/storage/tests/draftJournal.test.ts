@@ -1504,7 +1504,7 @@ describe("budgets and expiry", () => {
         expect(results).toContain("skipped");
     });
 
-    it("leaves expired entries out of readOwn and listDrafts; purgeExpired deletes this tab's expired entries, expired drafts, and expired composer drafts, not another tab's rows or unreadable rows", async () => {
+    it("leaves expired drafts out of listDrafts; purgeExpired deletes them and expired composer drafts, not an entry of any age, another tab's rows or unreadable rows", async () => {
         const h = harness();
         const tab = await started(h);
         await writeEntries(tab.journal, [characterWrite(tab.journal.nextVersion(), { latest: latest("old") })]);
@@ -1547,37 +1547,49 @@ describe("budgets and expiry", () => {
         await writeEntries(tab.journal, [
             characterWrite(tab.journal.nextVersion(), { latest: latest("fresh") }, recordTarget("characters", "fresh")),
         ]);
-        expect((await tab.journal.readOwn()).map((row) => row.target)).toEqual([recordTarget("characters", "fresh")]);
+        const own = [CHARACTER, recordTarget("characters", "fresh")];
+        expect((await tab.journal.readOwn()).map((row) => row.target)).toEqual(own);
         expect(await tab.journal.listDrafts()).toEqual([]);
-        expect(await tab.journal.purgeExpired()).toBe(3);
+        expect(await tab.journal.purgeExpired()).toBe(2);
         expect(Object.keys(await rows(h.factory)).sort()).toEqual(
-            [mutationKey(EPOCH, "id-1", "record", recordTarget("characters", "fresh")), "opaque", "other"].sort(),
+            [...own.map((target) => mutationKey(EPOCH, "id-1", "record", target)), "opaque", "other"].sort(),
         );
         expect(tab.events).toEqual([]);
     });
 
-    it("a purge fences the expired entries it deletes through the versions issued before it: a delayed write of such a version is stale and does not renew the entry; a new version makes a new entry", async () => {
+    it("releases an entry of any age like a new one, and keeps the draft it becomes for the whole time from its filing", async () => {
         const h = harness();
-        const tab = await started(h);
-        const v1 = tab.journal.nextVersion();
-        const item = characterWrite(v1, { latest: latest("expired intent") });
-        await writeEntries(tab.journal, [item]);
-        h.clock.now = T0 + JOURNAL_ENTRY_TTL_MS;
-        const v2 = tab.journal.nextVersion();
-        const purging = tab.journal.purgeExpired();
-        const delayed = writeEntries(tab.journal, [item]);
-        expect(await purging).toBe(1);
-        expect(await delayed).toEqual(["stale"]);
-        expect(await writeEntries(tab.journal, [characterWrite(v2, { latest: latest("still delayed") })])).toEqual([
-            "stale",
+        const old = await started(h);
+        const [moved, displaced] = ["moved", "displaced"].map((id) => recordTarget("characters", id));
+        for (const target of [CHARACTER, moved, displaced])
+            await writeEntries(old.journal, [
+                characterWrite(old.journal.nextVersion(), { latest: latest(target) }, target),
+            ]);
+        await old.journal.close();
+        const filedAt = T0 + 3 * JOURNAL_ENTRY_TTL_MS;
+        h.clock.now = filedAt;
+        const { journal } = await started(h, { storage: () => old.storage });
+        const row = { epoch: EPOCH, scope: "record" as const };
+        await journal.release([{ ...row, target: CHARACTER }]);
+        await journal.moveToDrafts([{ ...row, target: moved, version: journal.nextVersion() }]);
+        journal.yieldReserved();
+        const newer = characterWrite(journal.nextVersion(), { latest: latest("newer") }, displaced);
+        expect(await writeEntries(journal, [newer])).toEqual(["written"]);
+
+        const entries = (await journal.readOwn()).map(({ target, createdAt }) => [target, createdAt]);
+        expect(entries.sort()).toEqual([
+            [CHARACTER, T0],
+            [displaced, filedAt],
         ]);
-        expect(await tab.journal.readOwn()).toEqual([]);
-        expect(await rows(h.factory)).toEqual({});
-        const v3 = tab.journal.nextVersion();
-        expect(await writeEntries(tab.journal, [characterWrite(v3, { latest: latest("new intent") })])).toEqual([
-            "written",
+        h.clock.now = filedAt + JOURNAL_ENTRY_TTL_MS - 1;
+        expect(await journal.purgeExpired()).toBe(0);
+        const filed = { createdAt: filedAt, changedAt: T0 };
+        expect(await journal.listDrafts()).toMatchObject([
+            { target: moved, ...filed, layers: { latest: { value: latest(moved) } } },
+            { target: displaced, ...filed, layers: { latest: { value: latest(displaced) } } },
         ]);
-        expect((await tab.journal.readOwn()).map((row) => row.createdAt)).toEqual([T0 + JOURNAL_ENTRY_TTL_MS]);
+        h.clock.now = filedAt + JOURNAL_ENTRY_TTL_MS;
+        expect(await journal.purgeExpired()).toBe(2);
     });
 });
 
@@ -1717,7 +1729,7 @@ describe("adopting orphans", () => {
         expect(h.locks.held().sort()).toEqual([ownerLockName("id-2"), ownerLockName("id-3")]);
     });
 
-    it("an orphan colliding with an entry this tab already holds becomes a recovery draft keeping its `createdAt`, never overwriting this tab's entry, and counts as taken", async () => {
+    it("an orphan colliding with an entry this tab already holds becomes a recovery draft filed now, never overwriting this tab's entry, and counts as taken", async () => {
         const h = harness();
         await deadOwner(h, ["dead's text"]);
         h.clock.now = T0 + HOUR;
@@ -1752,21 +1764,19 @@ describe("adopting orphans", () => {
         ).toEqual([[recordTarget("characters", "c0"), "mine"]]);
         const drafts = await tab.journal.listDrafts();
         expect(
-            drafts
-                .map((d) => [d.target, d.createdAt, d.epoch, d.scope === "record" && d.layers.latest?.value.text])
-                .sort(),
+            drafts.map((d) => [d.target, d.epoch, d.scope === "record" && d.layers.latest?.value.text]).sort(),
         ).toEqual([
-            [recordTarget("characters", "c0"), T0, EPOCH, "dead's text"],
-            [recordTarget("characters", "c9"), T0, EPOCH, "behind an unreadable row"],
+            [recordTarget("characters", "c0"), EPOCH, "dead's text"],
+            [recordTarget("characters", "c9"), EPOCH, "behind an unreadable row"],
         ]);
+        for (const filed of drafts) expect(filed).toMatchObject({ createdAt: T0 + HOUR, changedAt: T0 });
         expect(Object.keys(await rows(h.factory)).filter((k) => k.includes("\0id-1\0"))).toEqual([]);
         expect(tab.events).toEqual([{ kind: "sync", phase: "journalRecovered", reason: "orphan", entries: 2 }]);
     });
 
-    it("deletes a dead tab's expired rows and rows holding a credential instead of adopting them, and leaves its unreadable rows where they are", async () => {
+    it("adopts a dead tab's rows of any age in one of two tabs that start at once, deletes rows holding a credential, and leaves its unreadable rows where they are", async () => {
         const h = harness();
-        const dead = await deadOwner(h, ["expired"]);
-        void dead;
+        await deadOwner(h, ["days old"]);
         await rawPut(h.factory, mutationKey(EPOCH, "id-1", "record", PROVIDERS), {
             format: 1,
             type: "mutation",
@@ -1781,13 +1791,14 @@ describe("adopting orphans", () => {
             layers: { latest: { version: 2, value: latest(WITH_HEADER) } },
         });
         await rawPut(h.factory, "unreadable-of-id-1", { ...UNKNOWN_FORMAT_ROW, tabId: "id-1" });
-        h.clock.now = T0 + JOURNAL_ENTRY_TTL_MS;
-        const tab = await started(h);
+        h.clock.now = T0 + 3 * JOURNAL_ENTRY_TTL_MS;
+        const [tab, other] = [await started(h), await started(h)];
         expect(tab.events).toEqual([{ kind: "sync", phase: "journalSkipped", reason: "format", entries: 1 }]);
-        expect(await tab.journal.adoptOrphans()).toBe(0);
-        expect(tab.events).toHaveLength(1);
-        expect(await tab.journal.readOwn()).toEqual([]);
-        expect(Object.keys(await rows(h.factory))).toEqual(["unreadable-of-id-1"]);
+        const taken = await Promise.all([tab.journal.adoptOrphans(), other.journal.adoptOrphans()]);
+        expect(taken.sort()).toEqual([0, 1]);
+        const adopted = [...(await tab.journal.readOwn()), ...(await other.journal.readOwn())];
+        expect(adopted).toMatchObject([{ createdAt: T0, layers: { latest: { value: latest("days old") } } }]);
+        expect(Object.keys(await rows(h.factory)).sort()).toEqual([adopted[0].key, "unreadable-of-id-1"].sort());
         expect(JSON.stringify(await rows(h.factory))).not.toContain(SECRET);
     });
 

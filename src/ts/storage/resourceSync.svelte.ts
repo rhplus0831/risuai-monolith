@@ -4462,7 +4462,7 @@ function storedFields(data: unknown): Record<string, unknown> | null {
 
 const isStamp = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
 /** The `statics` counts (`incrementStatic`). */
-const STATIC_COUNTS = new Set(["imports", "messages"]);
+export const STATIC_COUNTS: ReadonlySet<string> = new Set(["imports", "messages"]);
 /**
  * Best-effort statics counts add this client's increments to the server's count. Other fields keep
  * the existing equal/absent-field rule; a substantive remote change of one still conflicts. A value

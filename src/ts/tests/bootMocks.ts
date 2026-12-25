@@ -70,6 +70,7 @@ const factories: BootFactories = {
             adoptRecoveredChat: vi.fn<BootModules["resourceSync"]["adoptRecoveredChat"]>(),
             hasChatJournal: vi.fn<BootModules["resourceSync"]["hasChatJournal"]>(() => false),
             MAX_BATCH_OPERATIONS: 5000,
+            STATIC_COUNTS: new Set(),
             sameJson: vi.fn<BootModules["resourceSync"]["sameJson"]>(),
             stopResourceSync: vi.fn<BootModules["resourceSync"]["stopResourceSync"]>(),
             onRemoteRecordApplied: vi.fn<BootModules["resourceSync"]["onRemoteRecordApplied"]>(),

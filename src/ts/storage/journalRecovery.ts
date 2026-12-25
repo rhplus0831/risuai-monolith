@@ -89,6 +89,7 @@ import { expectationOf } from "./chatExpectation";
 import {
     CHAT_LIST_FIELDS,
     chatTarget,
+    isExpired,
     JOURNAL_ENTRY_TTL_MS,
     JOURNAL_FORMAT,
     pageDraftJournal,
@@ -129,6 +130,7 @@ import {
     heldRecordSnapshot,
     refreshStaleChat,
     sameJson,
+    STATIC_COUNTS,
     watchRecoverySave,
 } from "./resourceSync.svelte";
 import { reconcileSelection, settings } from "./settingsViews.svelte";
@@ -138,6 +140,11 @@ import { reconcileSelection, settings } from "./settingsViews.svelte";
  * Only safe current-epoch intent replays; ambiguous or other-epoch rows become drafts, while
  * ineligible content is removed without copying it. Record decisions establish surviving parents
  * before chat/order decisions. A row's decision and draft move precede its installation.
+ *
+ * A row older than `JOURNAL_ENTRY_TTL_MS` is never sent, since other devices can have moved on for
+ * days. The server may hold its work all the same, when only the answer to its save was lost: a row
+ * whose changes are there (`recordHolds`, `chatHolds`, `orderHolds`) is settled, any other becomes a
+ * draft.
  *
  * One 5 s deadline covers src/ts/storage/draftJournal.ts startup, orphan adoption, expiry purge,
  * reads, classification, draft moves and handoff. Installation is synchronous: characters, other
@@ -152,10 +159,10 @@ import { reconcileSelection, settings } from "./settingsViews.svelte";
  *
  * Mutation rows handed back to saving remain reserved until synchronous installation and adapter
  * adoption succeed, then release frees them. Failed installations retain their reservations.
- * Committed whole-row moves to drafts and expiry cleanup also free reservations; partial moves
- * retain reservations for remaining layers. A whole chat/order move that produces no draft aborts
- * recovery. Expired reservations are purged even when readOwn omits them. Apply is explicit, through
- * normal writers; another epoch's draft remains exportable but cannot be applied.
+ * Committed whole-row moves to drafts also free reservations; partial moves retain reservations for
+ * remaining layers. A whole chat/order row that cannot move aborts recovery, unless no boot sends it any
+ * more: then it stays reserved, as a record's does, and the others go on. Apply is explicit,
+ * through normal writers; another epoch's draft remains exportable but cannot be applied.
  */
 
 type RecordEntry = Extract<MutationEntry, { scope: "record" }>;
@@ -585,6 +592,195 @@ export function decideChatOpsRecovery(
     return landed ? "satisfied" : notApplied && !movedOn ? "replay" : "draft";
 }
 
+/** An object's fields, or a list's entries by id. Null for a list that does not tell its entries apart. */
+function partsOf(value: unknown, idOf: (entry: unknown) => unknown): Map<unknown, unknown> | null {
+    if (isPlainObject(value)) return new Map(Object.entries(value));
+    if (!Array.isArray(value)) return null;
+    const parts = new Map(value.map((entry) => [idOf(entry), entry]));
+    const named = [...parts.keys()].every((id) => typeof id === "string" && id !== "");
+    return named && parts.size === value.length ? parts : null;
+}
+
+/**
+ * Whether `held` has all that changed from `from` to `to` as `to` has it, by field and by entry at any depth.
+ * What cannot be told apart, or has no value to compare with (ABSENT), counts only while `held` is the same:
+ * a row counted as saved is gone for good, one that is listed for nothing is only discarded.
+ */
+function holdsChange(
+    from: unknown,
+    to: unknown,
+    held: unknown,
+    idOf = (entry: unknown) => (isPlainObject(entry) ? entry.id : undefined),
+): boolean {
+    if (equal(to, held) || (from !== ABSENT && equal(from, to))) return true;
+    const isList = Array.isArray(to);
+    const sides = [from ?? (isList ? [] : {}), to, held];
+    if (sides.some((side) => Array.isArray(side) !== isList)) return false;
+    const [before, after, now] = sides.map((side) => partsOf(side, idOf));
+    if (!before || !after || !now) return false;
+    const shared = (parts: Map<unknown, unknown>, other: Map<unknown, unknown>) =>
+        [...parts.keys()].filter((id) => other.has(id));
+    // Where entries were added or moved, their order counts too.
+    const ordered = isList && !equal([...after.keys()], shared(before, after));
+    if (ordered && !equal(shared(after, now), shared(now, after))) return false;
+    return [...new Set([...before.keys(), ...after.keys()])].every((id) =>
+        holdsChange(before.get(id), after.get(id), now.get(id)),
+    );
+}
+
+/** Operations whose result a chat shows. A deletion, a whole copy or a generation's own write is always listed. */
+const SHOWN_OPS: ReadonlySet<string> = new Set<ChatOp["op"]>([
+    "create",
+    "append",
+    "remove",
+    "setText",
+    "patchMessage",
+    "setTranslation",
+    "selectCandidate",
+    "patchLore",
+    "meta",
+]);
+
+/**
+ * Whether the chat holds what `items` leave behind: made once more, they would change nothing. It stands in for
+ * sending the work again, where the server would know its group id. Where an item does not tell what it changed,
+ * only the same value counts (`holdsChange`).
+ */
+function chatHolds(chat: DeepReadonly<Chat>, items: JournalChatOp[]): boolean {
+    const { message: messages, ...held } = chat;
+    const fields: Record<string, unknown> = copyJson(held);
+    const rows = new Map<string, unknown>(messages.map((row) => [row.chatId!, row]));
+    const removed = new Set<string>();
+    const put = (target: Record<string, unknown>, field: string, value: unknown) => {
+        if (heldHash(heldField(field, target[field])) !== heldHash(heldField(field, value))) target[field] = value;
+    };
+    // An edit of a message that is gone is not held, unless the same work removes the message later.
+    const rowOf = (id: string) => {
+        const row: Record<string, unknown> = { chatId: id, ...(rows.get(id) as object | undefined) };
+        rows.set(id, row);
+        return row;
+    };
+    // The server counts the rerolls of a message by itself. Fields that others added to it since do not matter.
+    const add = (added: Message[]) => {
+        for (const { candidatesRevision: _counter, ...message } of added) {
+            const row = rowOf(message.chatId!);
+            for (const [field, value] of Object.entries(message)) put(row, field, value);
+        }
+    };
+    for (const { op, before } of items) {
+        if (!validRecoveryOp(op, chat.id!)) return false;
+        switch (op.op) {
+            case "create": {
+                const { message, ...created } = op.chat;
+                for (const [field, value] of Object.entries(created)) put(fields, field, value);
+                add(message);
+                break;
+            }
+            case "append":
+                // The chat does not tell whether a message that was put back was moved.
+                if (op.messages.some(({ chatId }) => removed.has(chatId!))) return false;
+                add(op.messages);
+                break;
+            case "remove":
+                for (const id of op.ids) {
+                    rows.delete(id);
+                    removed.add(id);
+                }
+                break;
+            case "setText":
+            case "patchMessage": {
+                // Another reroll than the one shown can have the same text by chance.
+                const edit = before ? { ...op, ...expectationOf(op, before) } : op;
+                if (rows.has(op.id) && editsOtherReroll(edit, rows.get(op.id) as Message, false)) return false;
+                const row = rowOf(op.id);
+                if (op.op === "setText") put(row, "data", op.text);
+                else {
+                    for (const field of op.unset ?? []) put(row, field, undefined);
+                    for (const [field, value] of Object.entries(op.set ?? {})) put(row, field, value);
+                }
+                break;
+            }
+            case "setTranslation":
+                put(rowOf(op.id), "translation", op.translation);
+                break;
+            case "selectCandidate": {
+                const row = rowOf(op.messageId) as Partial<Message>;
+                const index = row.candidates?.findIndex(({ id }) => id === op.candidateId) ?? -1;
+                if (index === -1) return false;
+                if ((row.selected ?? 0) !== index) row.selected = index;
+                break;
+            }
+            case "patchLore": {
+                const list = (fields[op.field] ?? []) as unknown[];
+                const names = loreEntryNames(op.field, list);
+                // An entry without an id goes by its content: a removed one can be there as another device changed it.
+                const mayRemain = op.remove?.some((name) => name.startsWith("#") && !names.includes(name));
+                if (mayRemain && names.some((name) => !op.order.includes(name) && !op.remove!.includes(name)))
+                    return false;
+                put(fields, op.field, patchedLore(op, list));
+                break;
+            }
+            case "meta": {
+                for (const [id, pinned] of Object.entries(op.memoPins ?? {})) {
+                    const memo = (fields.memos as Record<string, Record<string, unknown>> | undefined)?.[id];
+                    if (!memo) return false;
+                    put(memo, "pinned", pinned || undefined);
+                }
+                const prior = before && "value" in before && isPlainObject(before.value) ? before.value : undefined;
+                for (const field of [...Object.keys(op.set ?? {}), ...(op.unset ?? [])]) {
+                    const value = op.set?.[field];
+                    if (!holdsChange(prior ? prior[field] : ABSENT, value, fields[field], CHAT_LIST_FIELDS[field]))
+                        put(fields, field, value);
+                }
+                for (const field of Object.keys({ ...op.merge, ...op.mergeUnset })) {
+                    const map = isPlainObject(fields[field]) ? { ...fields[field] } : {};
+                    for (const id of op.mergeUnset?.[field] ?? []) delete map[id];
+                    // An empty entry is not a missing one: a chat variable that is missing has its default.
+                    Object.assign(map, op.merge?.[field]);
+                    if (isPlainObject(fields[field]) || Object.keys(map).length > 0) fields[field] = map;
+                }
+                for (const field of Object.keys({ ...op.listAdd, ...op.listRemove }))
+                    put(fields, field, patchIdList(fields[field], op.listAdd?.[field], op.listRemove?.[field]));
+                break;
+            }
+            default:
+                return false;
+        }
+    }
+    return (
+        equal(fields, held) &&
+        rows.size === messages.length &&
+        messages.every((row) => rows.get(row.chatId!) === row || equal(rows.get(row.chatId!), row))
+    );
+}
+
+/**
+ * The decision for a chat's row that is not sent: settled while the chat holds its work, else a draft. A chat that
+ * only its copy (`createSnapshot`) tells of has edits in it that no operation names, so it has to be that copy.
+ */
+export function decideUnsentChatRecovery(
+    layers: StoredLayers<"chat">,
+    server: RecoveryChatState,
+    parent: boolean,
+): ChatDecision {
+    const { resend, refused, pending } = layers;
+    const items = chatItems(layers);
+    const snapshot = pending?.value.createSnapshot;
+    if (
+        !parent ||
+        !server ||
+        // Nothing tells which of the two came first, or what a refused creation or deletion held.
+        (resend && refused) ||
+        refused?.value.create ||
+        refused?.value.delete ||
+        (!snapshot && (items.length === 0 || !items.every(({ op }) => SHOWN_OPS.has(op?.op))))
+    )
+        return { action: "draft" };
+    if (!server.data) return { action: "load" };
+    const holds = snapshot ? equal(snapshot, server.data) : chatHolds(server.data, items);
+    return { action: holds ? "satisfied" : "draft" };
+}
+
 /**
  * Classifies a chat against the boot revision, requesting a whole read for by-id predicates.
  * Existing-chat resends retain exact ops, base and groupId for server retry; dependent pending work
@@ -739,6 +935,18 @@ export function decideOrderRecovery(
     return final.baseRevision === server.revision ? replay : draft;
 }
 
+/** Whether the server lists all chats of an order's row in that order. Others between them were made since. */
+function orderHolds(layers: StoredLayers<"order">, held: string[]): boolean {
+    const wanted = (layers.latest ?? layers.sent ?? layers.refused)?.value.ids;
+    return (
+        ids(wanted) &&
+        equal(
+            wanted,
+            held.filter((id) => wanted.includes(id)),
+        )
+    );
+}
+
 const singletonKinds = new Set<string>([
     ...Object.values(SECTION_KIND),
     ...Object.values(COLLECTION_KIND),
@@ -787,7 +995,7 @@ function recordAddress(target: string): { kind: string; id: string } | null {
     return { kind, id };
 }
 
-function prepare(entry: RecordEntry): Installation | null {
+function prepare(entry: RecordEntry, old: boolean): Installation | null {
     const address = recordAddress(entry.target);
     if (!address) return null;
     const { kind, id } = address;
@@ -802,7 +1010,9 @@ function prepare(entry: RecordEntry): Installation | null {
         }
     }
     const server = heldRecordSnapshot(kind, id);
-    const decision = decideRecordRecovery(entry.layers, server);
+    const decision: Decision = old
+        ? { action: recordHolds(entry, server) ? "satisfied" : "draft" }
+        : decideRecordRecovery(entry.layers, server);
     if (decision.action === "draft") return null;
     const text = decision.action === "replay" ? decision.text : server?.text;
     const value = text != null ? checkedValue(kind, id, text) : undefined;
@@ -842,7 +1052,7 @@ function install(item: Installation) {
 type RecordDraft = Extract<DraftEntry, { scope: "record" }>;
 type ChatDraft = Extract<DraftEntry, { scope: "chat" }>;
 
-function draftRecord(entry: RecordDraft) {
+function draftRecord(entry: Pick<RecordDraft, "target" | "layers">) {
     const address = recordAddress(entry.target);
     if (!address) throw new Error(language.recoveryDrafts.invalid);
     const { kind, id } = address;
@@ -911,6 +1121,26 @@ function mergeDraft({ kind, id, intent, sent, text, value }: ReturnType<typeof d
     return { ...mergeRecordDraft(kind, base, current, value, lost), current };
 }
 
+/**
+ * Whether the server's record holds what a row changed (`holdsChange`): against the saved copy its edits were made
+ * on, and what was sent before the newest text too. That text can set a value back, which the copy does not show.
+ */
+function recordHolds(entry: RecordEntry, server: ServerRecord): boolean {
+    const { sent, latest, refused } = entry.layers;
+    // Newer text does not tell what a refused one held.
+    if (refused && (sent || latest)) return false;
+    const { kind, id, intent, value } = draftRecord(entry);
+    if (value === undefined || !server) return value === undefined && !server;
+    const held: unknown = JSON.parse(server.text);
+    if (kind === COLLECTION_KIND.statics && isPlainObject(value) && isPlainObject(held)) {
+        // Every send raises a count, so that of a saved send is soon passed by those of other devices.
+        for (const name of STATIC_COUNTS) if (Number(value[name]) <= Number(held[name])) value[name] = held[name];
+    }
+    const earlier = [draftBase(kind, id, intent)];
+    if (sent && latest) earlier.push(sent.value.text === null ? ABSENT : JSON.parse(sent.value.text));
+    return earlier.every((from) => holdsChange(from, value, held));
+}
+
 /** Language keys of card fields that are labelled under another name. */
 const FIELD_LABEL_KEYS: Readonly<Record<string, string>> = {
     desc: "description",
@@ -977,6 +1207,13 @@ const draftBefores = new WeakMap<ChatOp, JournalBefore>();
 const withBefores = (layer?: { value: { ops: ChatOp[]; befores?: JournalBefores } }): JournalChatOp[] =>
     (layer?.value.ops ?? []).map((op, index) => ({ op, before: layer?.value.befores?.[index] ?? undefined }));
 
+/** A chat's ops of all layers, in the order they were made. */
+const chatItems = ({ resend, refused, pending }: StoredLayers<"chat">): JournalChatOp[] => [
+    ...withBefores(resend),
+    ...withBefores(refused),
+    ...(pending ? pending.value.ops : []),
+];
+
 /**
  * A pending createSnapshot already contains every queued edit; applying those queued operations
  * again would duplicate work.
@@ -984,11 +1221,7 @@ const withBefores = (layer?: { value: { ops: ChatOp[]; befores?: JournalBefores 
 function draftChat(entry: ChatDraft) {
     const [chaId, chatId, extra] = entry.target.split("\u0000");
     if (!chaId || !chatId || extra !== undefined) throw new Error(language.recoveryDrafts.invalid);
-    const items = [
-        ...withBefores(entry.layers.resend),
-        ...withBefores(entry.layers.refused),
-        ...(entry.layers.pending ? entry.layers.pending.value.ops : []),
-    ];
+    const items = chatItems(entry.layers);
     const ops = items.map((item) => item.op);
     for (const { op, before } of items) if (before) draftBefores.set(op, before);
     let snapshot = entry.layers.pending?.value.createSnapshot;
@@ -1540,13 +1773,13 @@ function onlyHypaV3Data(ops: ChatOp[]): boolean {
 }
 
 /**
- * Keeps refused memory before flushing, with the source's expiry. Durable drafts make retries
+ * Keeps refused memory before flushing, with the times of `entry`. Durable drafts make retries
  * idempotent even after reload; the source itself cannot stand in for a draft that outlives removal.
  * A recreated destination retry files missing tail memory too: an earlier filing may have failed
  * while the create went on to save. It does not replay the tail over later edits.
  */
 async function keepRecoveryMemory(
-    entry: Pick<ChatDraft, "id" | "epoch" | "createdAt">,
+    entry: Pick<ChatDraft, "id" | "epoch" | "createdAt" | "changedAt">,
     ref: ChatRef,
     hypaV3Data: unknown,
     retry = false,
@@ -1575,6 +1808,7 @@ async function keepRecoveryMemory(
             epoch: entry.epoch,
             target,
             createdAt: entry.createdAt,
+            changedAt: entry.changedAt,
             layers: { pending },
         });
         if (id === null) throw new Error(language.recoveryDrafts.memoryDraftFailed);
@@ -1767,6 +2001,8 @@ async function writeRecoveryDraft(
                 appliedRef = { chaId: ref.chaId, chatId: chat.id };
                 ({ skipped, skippedOps, refusedHypaV3Data, otherReroll } = applyChatOps(appliedRef, tail));
             } else {
+                // A copy whose edits no operation names is all there is of them.
+                if (!retry && snapshot && ops.length === 0) return { skipped: ["create"], kept: true, applied: false };
                 const owner = chatOwnerToken(ref.chaId);
                 release = pinChat(ref);
                 await loadChatForApply(ref, flush);
@@ -1908,6 +2144,7 @@ async function writeRecoveryDraft(
                         scope: "chat",
                         epoch: entry.epoch,
                         createdAt: entry.createdAt,
+                        changedAt: entry.changedAt,
                         target: `${appliedChatRef.chaId}\u0000${appliedChatRef.chatId}`,
                         layers: {
                             pending: {
@@ -2001,6 +2238,7 @@ export async function recoverJournal(
         read?: ReadonlyMap<string, DeepReadonly<Chat> | undefined>,
     ) => {
         const epoch = getResourceEpoch();
+        const isOld = (entry: MutationEntry) => isExpired(entry.createdAt, now());
         const moves: DraftMove[] = [];
         const installations: Installation[] = [];
         const chatOwners = new Set<string>();
@@ -2013,7 +2251,7 @@ export async function recoverJournal(
             let item: Installation | null = null;
             if (entry.epoch === epoch && entry.scope === "record") {
                 try {
-                    item = prepare(entry);
+                    item = prepare(entry, isOld(entry));
                 } catch {
                     // One malformed row becomes a draft; it never blocks another target's recovery.
                 }
@@ -2079,7 +2317,9 @@ export async function recoverJournal(
             ) {
                 const decide = (server: RecoveryChatState): ChatDecision => {
                     try {
-                        return decideChatRecovery(entry.layers, server, context);
+                        return isOld(entry)
+                            ? decideUnsentChatRecovery(entry.layers, server, context.parent)
+                            : decideChatRecovery(entry.layers, server, context);
                     } catch {
                         return { action: "draft" };
                     }
@@ -2118,7 +2358,7 @@ export async function recoverJournal(
                         existingDrafts ??= await journal.listDrafts();
                         check();
                         await keepRecoveryMemory(
-                            { id: "", epoch: entry.epoch, createdAt: entry.createdAt },
+                            { id: "", epoch: entry.epoch, createdAt: now(), changedAt: entry.createdAt },
                             ref,
                             value,
                             false,
@@ -2183,14 +2423,12 @@ export async function recoverJournal(
                 deletes.rows.push(entry);
                 continue;
             }
-            const decision: OrderDecision = active
-                ? decideOrderRecovery(
-                      entry.layers,
-                      server,
-                      membership.get(entry.target) ?? [],
-                      membership.has(entry.target) && recoveryId(entry.target),
-                  )
-                : { action: "draft" };
+            const parent = membership.has(entry.target) && recoveryId(entry.target);
+            const decision: OrderDecision = isOld(entry)
+                ? { action: parent && orderHolds(entry.layers, server.ids) ? "satisfied" : "draft" }
+                : active
+                  ? decideOrderRecovery(entry.layers, server, membership.get(entry.target) ?? [], parent)
+                  : { action: "draft" };
             if (decision.action === "draft")
                 moves.push({ epoch, scope: "order", target: entry.target, version: entry.version });
             else recoveredOrders.push({ entry, decision });
@@ -2198,25 +2436,17 @@ export async function recoverJournal(
         check();
         const moved = moves.length ? await journal.moveToDrafts(moves) : [];
         check();
-        if (moves.some((move, index) => move.scope !== "record" && !move.layers && !moved[index])) {
+        const rowOf = (move: DraftMove) =>
+            rows.find((row) => row.scope === move.scope && row.epoch === move.epoch && row.target === move.target)!;
+        // What could not move is still reserved for another boot. Null also means that ineligible content was removed.
+        const failed = moves.filter(
+            (move, index) => !move.layers && !moved[index] && journal.reserved.has(rowOf(move).key),
+        );
+        // Nothing else waits for a record, or for work that no boot sends any more.
+        if (failed.some((move) => move.scope !== "record" && move.epoch === epoch && !isOld(rowOf(move))))
             throw new Error("Chat recovery could not preserve its drafts");
-        }
-        if (moves.some((move, index) => move.scope === "record" && !moved[index])) {
-            // Null also means an ineligible row was deleted. Only surviving sources failed their
-            // conversion; their startup/adoption reservations must remain held for another boot.
-            const remaining = await journal.readOwn();
-            check();
-            const failed = moves.filter(
-                (move, index) =>
-                    move.scope === "record" &&
-                    !moved[index] &&
-                    remaining.some(
-                        (row) => row.scope === move.scope && row.epoch === move.epoch && row.target === move.target,
-                    ),
-            );
-            if (failed.length > 0)
-                recordClientEvent({ kind: "sync", phase: "journalFailed", reason: "write", entries: failed.length });
-        }
+        if (failed.length > 0)
+            recordClientEvent({ kind: "sync", phase: "journalFailed", reason: "write", entries: failed.length });
         // Adoption may itself have drafted a collision, even when this tab has no mutation rows.
         const drafts = read ? undefined : await journal.listDrafts();
         check();
@@ -2277,11 +2507,12 @@ export async function recoverJournal(
             try {
                 if (failedParents.has(entry.target) || !findCharacter(entry.target))
                     throw new Error("Recovered parent was not installed");
-                const vector = (entry.layers.latest ?? entry.layers.sent)!.value.ids;
-                const current = memberIds(entry.target);
-                if (vector.length !== current.length || !vector.every((id) => current.includes(id)))
-                    throw new Error("Recovered chat membership was not installed");
-                if (decision.action === "replay") installRecoveredOrder(entry.target, decision.ids);
+                if (decision.action === "replay") {
+                    const current = memberIds(entry.target);
+                    if (decision.ids.length !== current.length || !decision.ids.every((id) => current.includes(id)))
+                        throw new Error("Recovered chat membership was not installed");
+                    installRecoveredOrder(entry.target, decision.ids);
+                }
                 adoptRecoveredChat(entry, entry.layers);
                 released.push(entry);
                 recovered += 1;

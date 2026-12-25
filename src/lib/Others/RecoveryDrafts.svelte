@@ -183,6 +183,7 @@
         <ul class="flex flex-col gap-3">
             {#each recoveryDrafts.entries as entry (entry.id)}
                 {@const details = recoveryDraftDetails(entry)}
+                {@const changed = new Date(entry.changedAt ?? entry.createdAt)}
                 <li class="border border-borderc rounded p-3 flex flex-col gap-2">
                     <h3 class="font-semibold">{details.name}</h3>
                     {#if details.deletion}
@@ -196,8 +197,8 @@
                                 entry.value.files.join(", ")}
                         </p>
                     {/if}
-                    <time class="text-xs text-textcolor2" datetime={new Date(entry.createdAt).toISOString()}
-                        >{new Date(entry.createdAt).toLocaleString()}</time
+                    <time class="text-xs text-textcolor2" datetime={changed.toISOString()}
+                        >{changed.toLocaleString()}</time
                     >
                     <p class="text-xs text-textcolor2">{expiry(entry)}</p>
                     {#if details.reason}<p class="text-xs text-textcolor2 whitespace-pre-line">{details.reason}</p>{/if}

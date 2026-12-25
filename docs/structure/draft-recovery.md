@@ -14,7 +14,8 @@
   `DraftJournal`, `JournalBefore`, `JournalChatOp`, `checkComposerValue`.
 - `src/ts/storage/journalEligibility.ts`: content admission boundary; `isJournalEligible`, `JOURNAL_EXCLUDED_KINDS`.
 - `src/ts/storage/journalRecovery.ts`: boot classification and explicit Apply; `recoverJournal`, `decideRecordRecovery`,
-  `decideChatRecovery`, `decideChatOpsRecovery`, `decideOrderRecovery`, `recoveryDraftDetails`, `applyRecoveryDraft`.
+  `decideChatRecovery`, `decideUnsentChatRecovery`, `decideChatOpsRecovery`, `decideOrderRecovery`,
+  `recoveryDraftDetails`, `applyRecoveryDraft`.
 - `src/ts/storage/chatStore.svelte.ts`: chat and order journal projections and installation; `chatJournal`,
   `captureChatConflict`, `beforeValues`, `installRecoveredChat`, `installRecoveredOrder`, `onChatRemoved`,
   `captureRecoveryChatWrites`.
@@ -141,8 +142,8 @@
   `discardRefused` omits the chosen discard while capturing collateral losses. A chat held only as a window keeps its op
   layers without a `createSnapshot`, as a recovered resend does ([selection](chat-store.md#selection)).
 - A merge that gives up a value left as a [lost write](resource-sync.md#record-merge) sent it queues the same draft.
-- A conflict draft lasts `JOURNAL_ENTRY_TTL_MS` from the conflict, however long its change had waited for the server.
-  Other drafts keep the age of their journal row.
+- A draft lasts `JOURNAL_ENTRY_TTL_MS` from the conflict or from the boot that files it, however long its change had
+  waited for the server. A filed row's `changedAt` keeps the time of its change.
 - `flushJournal` writes conflict drafts in the transaction that removes replaced layers. Read `queueConflictDraft` and
   `flushJournal` for failure and retry behavior, including the stable ids shared with restore snapshots.
 - A draft that cannot be cloned fails alone (`journalFailed` `uncloneable`, answer `failed`). The cleanup, writes and
@@ -165,12 +166,19 @@
 - Replayed and satisfied rows hand their stored epoch, layers and versions to `adoptRecoveredRecord` or
   `adoptRecoveredChat`. Their comments explain the first flush after sync starts and the effect of an intervening
   reload. An installation that throws reports `journalSkipped` `format` and retains the row for another boot. A failed
-  move to drafts reports differently, as the next bullet describes.
-- `recoverJournal` adopts orphaned rows, purges expired entries and reserves this tab's rows before classification. If a
-  record cannot move to drafts and its source survives, it stays reserved and reports `journalFailed` with reason
-  `write`. So does a chat whose newer pending work could not move to its draft. The other entries are still recovered. A
-  failed whole chat or order move stops installation. On failure or the shared 5 s deadline, boot continues and a
-  healthy journal stays open for this page's writes.
+  move to drafts reports differently (below).
+- `recoverJournal` adopts orphaned rows, purges expired drafts and reserves this tab's rows before classification. On
+  failure or the shared 5 s deadline, boot continues and a healthy journal stays open for this page's writes.
+- A record that cannot move to drafts, for want of room for example, stays reserved and reports `journalFailed` with
+  reason `write`. So does a chat whose newer pending work could not move to its draft, and a chat or order row that boot
+  would not send any more (too old, or another epoch). The other entries are still recovered. Any other whole chat or
+  order row that cannot move stops installation.
+- A row's age never deletes it, but a row older than `JOURNAL_ENTRY_TTL_MS` is never sent. `recordHolds`, `chatHolds`
+  and `orderHolds` look for its changes in the server's copy, because only the answer to its save may have been lost. A
+  row whose changes are there is settled, any other becomes a draft. So does a saved value that another device changed
+  again, which the copy cannot tell from an unsaved one.
+- A settled row is gone for good, so these comparisons never guess. Where a row does not tell what its edit changed (a
+  list or a record without its `before`, a `createSnapshot`), only an equal copy counts.
 - Once recovery has ended (`yieldReserved`), newer work for a target whose row is still reserved takes the row's key and
   moves the row to a recovery draft in the same transaction. The other reserved rows wait for the next boot.
 - A row that needs its chat's whole text is settled after everything else was installed, each chat on its own. Boot
@@ -211,7 +219,8 @@
 - `recoveryDrafts` mirrors `listDrafts` and includes page-only displaced composer sends when storage is unavailable. Its
   module header and `remove` comment define filtering, expiry and failed-delete behavior. `recoveryDraftDetails` names
   drafts, determines Apply availability and marks a character `deletion`, which the row and its Apply question state.
-  Export keeps the draft and reads its original intent even after a partial Apply.
+  Export keeps the draft and reads its original intent even after a partial Apply. The date shown is `changedAt`, or
+  `createdAt` without one; the time left counts from `createdAt`.
 - A hidden page files each changed editor draft (`putEditorText`) as a displaced send with `editor` set. `listDrafts`
   offers it once that page is gone, to copy or discard. A text saved, cancelled, emptied or discarded in its page takes
   its row along.
@@ -271,7 +280,7 @@
   keeps the draft for a fresh Apply on the revision the conflict reload installed. `applyChatOps` and
   `applyRecoveryDraft` specify which skipped content is kept in an ops-only draft. The dialog uses `kept` to show
   `recoveryDrafts.skippedKept`. A whole-chat replacement with no by-id write against an existing chat writes nothing and
-  keeps the draft; `applied: false` drops the dialog's applied line.
+  keeps the draft, and so does a `createSnapshot` without ops; `applied: false` drops the dialog's applied line.
 - If removing the source fails after a confirmed save, `appliedNotRemoved` tells the user to discard it. If filing
   skipped content fails, `appliedNotFiled` names the items only the source still holds and asks to export it first.
   Either way Apply is disabled for the page (`recoveryDrafts.markApplied` keeps the reason); after reload, a record
@@ -307,8 +316,8 @@
 - Journal failures never fail a save. See the `draftJournal.ts` header for transaction and failure rules.
 - [`isJournalEligible`](#eligibility) gates every incoming layer; a refusal excludes the layer wholesale rather than
   stripping fields. Layer roles determine intent, while versions only fence writes and removals within a page.
-  [Boot recovery](#boot-recovery) replays only safe work from the same epoch; other eligible work becomes a draft, never
-  a direct replay.
+  [Boot recovery](#boot-recovery) replays only safe work from the same epoch and the last two days; other eligible work
+  becomes a draft, never a direct replay.
 - Recovery never seeds the server baseline with local intent: `persisted` and the boot cache's captured texts stay
   unchanged.
 

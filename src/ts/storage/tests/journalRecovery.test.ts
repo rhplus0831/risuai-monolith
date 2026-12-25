@@ -3,13 +3,14 @@ import { takeRecordFields } from "./takeRecordFields";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { createFakeLockManager } from "./fakeLockManager";
 import { writeEntries } from "./journalWrites";
-import type { Chat } from "../../../../shared/database.ts";
-import type { ChatOp } from "../../../../shared/chats.ts";
+import type { Chat, loreBook, Message } from "../../../../shared/database.ts";
+import { loreContentName, type ChatOp } from "../../../../shared/chats.ts";
 import { sealHypaV3Data } from "../../../../shared/structuredMemory.ts";
 import {
     decideChatOpsRecovery,
     decideChatRecovery,
     decideRecordRecovery,
+    decideUnsentChatRecovery,
     replayedHypaV3Data,
 } from "../journalRecovery";
 import type { JournalChatOp, LayerWrites, RecordLayerValues, StoredLayers } from "../draftJournal";
@@ -284,6 +285,331 @@ describe("pending by-id recovery revisions", () => {
     });
 });
 
+describe("chat work older than two days", () => {
+    const message = (chatId: string, data: string, rest: Partial<Message> = {}): Message => ({
+        chatId,
+        role: "user",
+        data,
+        ...rest,
+    });
+    const lore = (id: string, content: string) => ({ id, key: id, comment: id, content }) as loreBook;
+    // An entry of an older version goes by its content.
+    const unnamed = (content: string) => ({ key: "k", comment: "Old entry", content }) as loreBook;
+    const override = (id: string, off: boolean) => ({ entry: lore(id, ""), off });
+    const memo = (text: string, rest = {}) => ({ text, createdAt: 1, updatedAt: 1, ...rest });
+    const chat = (rest: Partial<Chat> = {}): Chat => ({
+        id: "chat",
+        name: "Chat",
+        note: "",
+        localLore: [],
+        message: [message("a", "First"), message("b", "Second")],
+        ...rest,
+    });
+    const translation = { text: "Translated", sourceHash: "hash", targetLanguage: "ko", translatedAt: 1 };
+    const rerolls = { candidates: [{ id: "one" }, { id: "two" }] } as Partial<Message>;
+    const decide = (layers: StoredLayers<"chat">, data: Chat | undefined, parent = true) =>
+        decideUnsentChatRecovery(layers, { revision: "later", data }, parent).action;
+    const pending = (ops: JournalChatOp[], rest = {}): StoredLayers<"chat"> => ({
+        pending: layer({ baseRevision: "base", groupId: "pending", ops, ...rest }),
+    });
+
+    // `held` also has what other devices changed since. None of the chats in `lacking` has the change.
+    it.each<{ name: string; item: JournalChatOp; held: Partial<Chat>; lacking: Partial<Chat>[] }>([
+        {
+            name: "an edited text",
+            item: { op: { op: "setText", id: "a", text: "Mine" }, before: { value: "First" } },
+            held: { message: [message("a", "Mine"), message("b", "Theirs"), message("c", "Later")], note: "Theirs" },
+            lacking: [{}, { message: [message("a", "Theirs")] }, { message: [message("b", "Mine")] }],
+        },
+        {
+            name: "a deleted message",
+            item: { op: { op: "remove", ids: ["a"] } },
+            held: { message: [message("b", "Theirs")] },
+            lacking: [{}],
+        },
+        {
+            name: "several deleted messages",
+            item: { op: { op: "remove", ids: ["a", "b"] } },
+            held: { message: [message("c", "Later")] },
+            lacking: [{}, { message: [message("b", "Second")] }],
+        },
+        {
+            name: "an added message",
+            item: { op: { op: "append", anchor: { after: "a" }, messages: [message("new", "Mine")] } },
+            held: {
+                message: [message("a", "Theirs"), message("new", "Mine", { translation }), message("b", "Second")],
+            },
+            lacking: [{}, { message: [message("a", "First"), message("new", "Edited"), message("b", "Second")] }],
+        },
+        {
+            name: "a message field",
+            item: { op: { op: "patchMessage", id: "a", set: { disabled: true } } },
+            held: { message: [message("a", "Theirs", { disabled: true })] },
+            lacking: [{}, { message: [message("b", "Second", { disabled: true })] }],
+        },
+        {
+            name: "a cleared message field",
+            item: { op: { op: "patchMessage", id: "a", unset: ["disabled"] } },
+            held: { message: [message("a", "Theirs")] },
+            lacking: [{ message: [message("a", "First", { disabled: true })] }],
+        },
+        {
+            name: "a translation",
+            item: { op: { op: "setTranslation", id: "a", translation } },
+            held: { message: [message("a", "First", { translation })] },
+            lacking: [{}, { message: [message("a", "First", { translation: { ...translation, text: "Theirs" } })] }],
+        },
+        {
+            name: "another reroll",
+            item: {
+                op: { op: "selectCandidate", messageId: "b", candidateId: "two", expect: { candidatesRevision: 1 } },
+            },
+            held: { message: [message("b", "Two", { ...rerolls, selected: 1 }), message("c", "Later")] },
+            lacking: [{ message: [message("b", "One", rerolls)] }, { message: [message("b", "Two")] }],
+        },
+        {
+            name: "a chat field",
+            item: { op: { op: "meta", set: { note: "Mine" } } },
+            held: { note: "Mine", name: "Theirs" },
+            lacking: [{}, { note: "Theirs" }],
+        },
+        {
+            name: "a cleared chat field",
+            item: { op: { op: "meta", unset: ["folderId"] } },
+            held: { name: "Theirs" },
+            lacking: [{ folderId: "folder" }],
+        },
+        {
+            name: "variables",
+            item: { op: { op: "meta", merge: { scriptstate: { $a: "1" } }, mergeUnset: { scriptstate: ["$b"] } } },
+            held: { scriptstate: { $a: "1", $c: "theirs" } },
+            lacking: [{}, { scriptstate: { $a: "0" } }, { scriptstate: { $a: "1", $b: "0" } }],
+        },
+        {
+            // A missing one has its default instead.
+            name: "an emptied chat variable",
+            item: { op: { op: "meta", merge: { scriptstate: { $a: "" } } } },
+            held: { scriptstate: { $a: "", $c: "theirs" } },
+            lacking: [{}, { scriptstate: { $c: "theirs" } }, { scriptstate: { $a: null } } as unknown as Partial<Chat>],
+        },
+        {
+            name: "a bookmark",
+            item: { op: { op: "meta", listAdd: { bookmarks: ["a"] }, merge: { bookmarkNames: { a: "Mine" } } } },
+            held: { bookmarks: ["b", "a"], bookmarkNames: { a: "Mine", b: "Theirs" } },
+            lacking: [{}, { bookmarks: ["b"], bookmarkNames: { a: "Mine" } }, { bookmarks: ["a"] }],
+        },
+        {
+            name: "a removed bookmark",
+            item: { op: { op: "meta", listRemove: { bookmarks: ["a"] }, mergeUnset: { bookmarkNames: ["a"] } } },
+            held: { bookmarks: ["b"] },
+            lacking: [{ bookmarks: ["a", "b"] }, { bookmarks: ["b"], bookmarkNames: { a: "Mine" } }],
+        },
+        {
+            name: "a pinned memo",
+            item: { op: { op: "meta", memoPins: { plot: true } } },
+            held: { memos: { plot: memo("Theirs", { pinned: true }) } },
+            lacking: [{ memos: { plot: memo("Plot") } }, { memos: { other: memo("Other", { pinned: true }) } }, {}],
+        },
+        {
+            name: "an unpinned memo",
+            item: { op: { op: "meta", memoPins: { plot: false } } },
+            held: { memos: { plot: memo("Theirs") } },
+            lacking: [{ memos: { plot: memo("Plot", { pinned: true }) } }],
+        },
+        {
+            name: "a lore list",
+            item: {
+                op: { op: "meta", set: { localLore: [lore("x", "Mine"), lore("new", "Mine")] } },
+                before: { value: { localLore: [lore("x", "Old"), lore("gone", "Old")] } },
+            },
+            held: { localLore: [lore("x", "Mine"), lore("new", "Mine"), lore("other", "Theirs")] },
+            lacking: [
+                { localLore: [lore("x", "Theirs"), lore("new", "Mine")] },
+                { localLore: [lore("x", "Mine")] },
+                { localLore: [lore("x", "Mine"), lore("new", "Mine"), lore("gone", "Old")] },
+            ],
+        },
+        {
+            name: "a lore list that does not tell what it replaced",
+            item: { op: { op: "meta", set: { localLore: [lore("x", "Mine")] }, unset: ["loreOverrides"] } },
+            held: { localLore: [lore("x", "Mine")], name: "Theirs" },
+            lacking: [
+                { localLore: [lore("x", "Mine"), lore("gone", "Old")] },
+                {
+                    localLore: [lore("x", "Mine")],
+                    loreOverrides: [{ entry: lore("theirs", "Theirs"), off: true }],
+                } as Partial<Chat>,
+            ],
+        },
+        {
+            name: "a list of bookmarks that does not tell what it replaced",
+            item: { op: { op: "meta", set: { bookmarks: ["a"] } } },
+            held: { bookmarks: ["a"] },
+            lacking: [{ bookmarks: ["a", "gone"] }, { bookmarks: ["b", "a"] }],
+        },
+        {
+            name: "moved bookmarks",
+            item: { op: { op: "meta", set: { bookmarks: ["b", "a"] } }, before: { value: { bookmarks: ["a", "b"] } } },
+            held: { bookmarks: ["b", "c", "a"] },
+            lacking: [{ bookmarks: ["a", "b"] }],
+        },
+        {
+            name: "a moved and switched lore override",
+            item: {
+                op: { op: "meta", set: { loreOverrides: [override("b", true), override("a", true)] } },
+                before: { value: { loreOverrides: [override("a", true), override("b", false)] } },
+            },
+            held: { loreOverrides: [override("b", true), override("c", true), override("a", false)] },
+            lacking: [
+                { loreOverrides: [override("a", true), override("b", true)] },
+                { loreOverrides: [override("b", false), override("a", true)] },
+            ],
+        },
+        {
+            name: "a removed lore entry without an id",
+            item: {
+                op: { op: "meta", set: { localLore: [] } },
+                before: { value: { localLore: [unnamed("Old")] } },
+            },
+            held: { note: "Theirs" },
+            lacking: [{ localLore: [unnamed("Old")] }, { localLore: [unnamed("Theirs")] }],
+        },
+        {
+            name: "a removed lore entry that only its content named",
+            item: {
+                op: {
+                    op: "patchLore",
+                    field: "localLore",
+                    order: ["x"],
+                    remove: [loreContentName(unnamed("Old"), new Set())],
+                },
+            },
+            held: { localLore: [lore("x", "Theirs")] },
+            lacking: [
+                { localLore: [unnamed("Old"), lore("x", "Theirs")] },
+                { localLore: [unnamed("Theirs"), lore("x", "Theirs")] },
+            ],
+        },
+        {
+            name: "lore entries",
+            item: {
+                op: {
+                    op: "patchLore",
+                    field: "localLore",
+                    order: ["x", "new"],
+                    set: { x: lore("x", "Mine"), new: lore("new", "Mine") },
+                    remove: ["gone"],
+                },
+            },
+            held: { localLore: [lore("other", "Theirs"), lore("x", "Mine"), lore("new", "Mine")] },
+            lacking: [
+                {},
+                { localLore: [lore("x", "Theirs"), lore("new", "Mine")] },
+                { localLore: [lore("x", "Mine"), lore("new", "Mine"), lore("gone", "Old")] },
+            ],
+        },
+        {
+            name: "a new chat",
+            // The server counts the rerolls of a message by itself.
+            item: {
+                op: {
+                    op: "create",
+                    chat: chat({
+                        message: [message("a", "Greeting", { ...rerolls, selected: 0, candidatesRevision: 4 })],
+                    }),
+                },
+            },
+            held: {
+                message: [
+                    message("a", "Greeting", { ...rerolls, selected: 0, candidatesRevision: 1 }),
+                    message("c", "Later"),
+                ],
+                scriptstate: { $a: "theirs" },
+            },
+            lacking: [
+                { message: [message("c", "Another chat")] },
+                { message: [message("a", "Edited", { ...rerolls, selected: 0 })] },
+                { message: [message("a", "Greeting", { ...rerolls, selected: 0 })], note: "Theirs" },
+            ],
+        },
+    ])("settles $name only while the chat holds it", ({ item, held, lacking }) => {
+        const observed = chat(held);
+        const snapshot = structuredClone(observed);
+        expect(decide(pending([item]), observed)).toBe("satisfied");
+        expect(observed).toEqual(snapshot);
+        for (const rest of lacking) expect(decide(pending([item]), chat(rest)), JSON.stringify(rest)).toBe("draft");
+    });
+
+    it("compares what all layers leave behind together", () => {
+        const text = (id: string, data: string): ChatOp => ({ op: "setText", id, text: data });
+        const refused = {
+            ops: [text("a", "Sent"), text("b", "Sent")],
+            create: false,
+            delete: false,
+            reason: "refused",
+        };
+        const layers: StoredLayers<"chat"> = { refused: layer(refused), ...pending([{ op: text("a", "Newest") }]) };
+        expect(decide(layers, chat({ message: [message("a", "Newest"), message("b", "Sent")] }))).toBe("satisfied");
+        expect(decide(layers, chat({ message: [message("a", "Sent"), message("b", "Sent")] }))).toBe("draft");
+        expect(decide(layers, chat({ message: [message("a", "Newest"), message("b", "Second")] }))).toBe("draft");
+
+        const added = pending([
+            { op: { op: "append", anchor: { end: true }, messages: [message("new", "Typed"), message("gone", "")] } },
+            { op: text("new", "Typed on") },
+            { op: { op: "setText", id: "a", text: "Edited", expectCandidateId: "one" } },
+            { op: { op: "patchMessage", id: "a", set: { data: "Patched" } }, before: { value: { data: "Edited" } } },
+            { op: { op: "remove", ids: ["gone"] } },
+            { op: { op: "remove", ids: ["a"] } },
+        ]);
+        expect(decide(added, chat({ message: [message("new", "Typed on")] }))).toBe("satisfied");
+        expect(decide(added, chat({ message: [message("new", "Typed")] }))).toBe("draft");
+    });
+
+    it("counts a new chat that only its copy tells of as saved while the chat is that copy", () => {
+        const messages = [message("a", "Greeting"), message("b", "Typed")];
+        const createSnapshot = chat({ note: "Mine", message: messages });
+        const layers = pending([], { baseRevision: null, createSnapshot });
+        expect(decide(layers, undefined)).toBe("load");
+        expect(decide(layers, structuredClone(createSnapshot))).toBe("satisfied");
+        for (const other of [
+            chat({ message: messages }),
+            chat({ note: "Mine", message: [messages[0], message("b", "Old")] }),
+            chat({ note: "Mine", message: [...messages, message("c", "Deleted here")] }),
+            chat({ note: "Mine", message: [...messages].reverse() }),
+            chat({ note: "Mine", message: messages, folderId: "folder" }),
+        ])
+            expect(decide(layers, other)).toBe("draft");
+        expect(decideUnsentChatRecovery(layers, null, true)).toEqual({ action: "draft" });
+    });
+
+    it("lists work the chat cannot tell of", () => {
+        const layers = pending([{ op: { op: "setText", id: "a", text: "First" } }]);
+        expect(decide(layers, undefined)).toBe("load");
+        expect(decide(layers, chat())).toBe("satisfied");
+        expect(decide(layers, chat(), false)).toBe("draft");
+        expect(decide(pending([{ op: { op: "setText", id: "a" } as ChatOp }]), chat())).toBe("draft");
+        // No chat is read for these.
+        for (const op of [{ op: "delete" }, { op: "replace", chat: chat() }] satisfies ChatOp[])
+            expect(decide(pending([{ op }]), undefined), op.op).toBe("draft");
+        expect(decide(pending([]), undefined)).toBe("draft");
+        const resend = { baseRevision: "base", groupId: "sent", seq: 1, inDoubt: true, ops: [] };
+        const refused = { ops: [], create: false, delete: false, reason: "refused" };
+        expect(decide({ ...layers, resend: layer(resend), refused: layer(refused) }, undefined)).toBe("draft");
+        for (const flag of ["create", "delete"])
+            expect(decide({ ...layers, refused: layer({ ...refused, [flag]: true }) }, undefined), flag).toBe("draft");
+
+        // A message put back in another place, and a text that is another reroll's by chance.
+        const moved = pending([
+            { op: { op: "remove", ids: ["a"] } },
+            { op: { op: "append", anchor: { end: true }, messages: [message("a", "First")] } },
+        ]);
+        expect(decide(moved, chat())).toBe("draft");
+        const edited = pending([{ op: { op: "setText", id: "a", text: "Same", expectCandidateId: "one" } }]);
+        const shown = (selected: number) => chat({ message: [message("a", "Same", { ...rerolls, selected })] });
+        expect([decide(edited, shown(0)), decide(edited, shown(1))]).toEqual(["satisfied", "draft"]);
+    });
+});
+
 describe("replayed HypaV3 memory", () => {
     it("lists each real unsealed hypaV3Data a replay may lose under Structured Memory", () => {
         const real = { summaries: [{ text: "Kept", chatMemos: [], isImportant: false }] };
@@ -418,7 +744,8 @@ describe("boot recovery from held summaries", () => {
         ).toEqual(["written"]);
         const { recoverJournal } = await import("../journalRecovery");
         const listDrafts = vi.spyOn(journal, "listDrafts");
-        await recoverJournal({ journal, now: () => now });
+        const later = now + 47 * 3_600_000;
+        await recoverJournal({ journal, now: () => later });
         expect(journal.enabled).toBe(true);
         expect(listDrafts).toHaveBeenCalledTimes(draft ? 2 : 1);
         const drafts = await journal.listDrafts();
@@ -428,7 +755,8 @@ describe("boot recovery from held summaries", () => {
                 epoch,
                 target: "c\0chat",
                 scope: "chat",
-                createdAt: now,
+                createdAt: later,
+                changedAt: now,
                 layers: { pending: { value: { ops: [{ op: memory }] } } },
             });
         const chats = await import("../chatStore.svelte");

@@ -1469,7 +1469,7 @@ describe("boot recovery of chat work", () => {
                 await flush();
                 expect(server.texts("c", "chat")[0]).toBe(change === "edited here" ? "typed again" : "before");
                 expect(page.recoveryDrafts.entries).toMatchObject([
-                    { scope: "chat", target: waiting.target, createdAt: waiting.createdAt, layers: waiting.layers },
+                    { scope: "chat", target: waiting.target, changedAt: waiting.createdAt, layers: waiting.layers },
                 ]);
                 expect(await page.journal.listDrafts()).toHaveLength(1);
                 expect(await page.journal.readOwn()).toEqual([]);
@@ -1601,8 +1601,8 @@ describe("boot recovery of chat work", () => {
             expect(JSON.stringify(row("c\0chat").layers)).toContain("typed since");
             expect(row("c\0other")).toEqual(row("c\0other", old));
             const displaced = ["ui\0main", "c\0chat"].map((target) => {
-                const { layers, createdAt } = row(target, old);
-                return expect.objectContaining({ target, layers, createdAt });
+                const { layers, createdAt: changedAt } = row(target, old);
+                return expect.objectContaining({ target, layers, changedAt });
             });
             expect(await page.journal.listDrafts()).toEqual(expect.arrayContaining(displaced));
             expect(page.recoveryDrafts.entries).toHaveLength(2);
