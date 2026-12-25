@@ -42,6 +42,8 @@ interface DraftEntry {
     reply: string | null;
     source: string;
     generated?: boolean;
+    /** That generation is a reroll, as far as this tab has seen: the text stays with the reply it replaces. */
+    rerolling?: boolean;
     selection?: PartialSelection;
     retention?: { holders: number; lastWrite: number };
     /** The text as the page's unsaved editor drafts hold it. */
@@ -111,15 +113,36 @@ function followContinue(entry: DraftEntry) {
     const reply = messageEditorReplyKey(ref, messageId);
     const locked = isMessageLocked(ref, messageId);
     if (entry.reply === reply) {
-        if (locked) entry.generated = true;
-        else entry.source = message.data;
+        if (locked) {
+            entry.generated = true;
+            // A reroll empties the reply before it writes, a continue leaves the text there.
+            if (!message.data) entry.rerolling = true;
+        } else if (!entry.rerolling || message.data === source) {
+            // A failed reroll puts the old text back. Its own stream can leave the new one here until the next read.
+            entry.source = message.data;
+            entry.rerolling = false;
+        }
         return;
     }
     // A reply without slots becomes the first one when the message gains them.
-    const [ownSlot]: [string | null] = JSON.parse(entry.reply ?? "[null]");
-    if ((ownSlot ?? message.candidates?.[0]?.id) !== message.candidates?.[message.selected ?? 0]?.id) return;
+    const [ownSlot, generation]: (string | null)[] = JSON.parse(entry.reply ?? "[null]");
+    const slots = message.candidates ?? [];
+    if ((ownSlot ?? slots[0]?.id) !== slots[message.selected ?? 0]?.id) {
+        const own = slots.findIndex(({ id, generationInfo }) =>
+            ownSlot ? id === ownSlot : generationInfo?.generationId === generation,
+        );
+        if (own >= 0) entry.rerolling = false;
+        // Without its slot the reroll could look like a continue, and the paragraph has followed it.
+        if (own > 0 && !ownSlot && partial)
+            assignReply(entry, replyKey(slots[0].id, slots[0].generationInfo?.generationId));
+        return;
+    }
+    // A reroll has no slot when both replies are too large to keep.
+    if (entry.rerolling) return;
     const start = source.trim();
     const extended = start !== "" && message.data !== source && message.data.startsWith(start);
+    // A continue has its own id under the lock only with the old text in front.
+    if (!extended && locked) entry.rerolling = true;
     // An output script can rewrite the earlier text too.
     if (!extended && (locked || !(ownSlot || entry.generated))) return;
     const next = partial || message.role !== "char" ? kind : messageKind(reply);

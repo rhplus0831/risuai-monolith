@@ -655,6 +655,113 @@ describe("original message draft", () => {
             flushSync();
             expect(ui.textarea()?.value).toBe("Typed text");
         });
+
+        const reroll = { generationId: "reroll" };
+        /** The first write of a reroll: it empties the reply under its lock, before the new text has an id of its own. */
+        const startReroll = () => serverWrites((reply) => Object.assign(reply, { data: "" }), reroll.generationId);
+        const streamReroll = (data: string) =>
+            serverWrites((reply) => Object.assign(reply, { data, generationInfo: reroll }), reroll.generationId);
+        /** The new reply is shown with the old one beside it, unless both together are too large to keep. */
+        const finishReroll = (data: string, kept = true) =>
+            serverWrites((reply) => {
+                Object.assign(reply, { data, generationInfo: reroll });
+                if (kept) {
+                    const candidates = [firstReply, { id: "third-reply", data, generationInfo: reroll }];
+                    Object.assign(reply, { candidates, selected: 1 });
+                }
+            });
+        /** What the window on the reply's only paragraph opens with. Text typed into it is kept, as Escape does. */
+        function openParagraph(typed?: string) {
+            const { data } = findChat(ref)!.message[0];
+            const session = openPartialEditorDraft(ref, "a", null, data, { start: 0, end: data.length });
+            const { text } = session.draft;
+            if (typed) session.setText(typed);
+            if (session.draft.text === session.draft.base) session.close();
+            else session.release();
+            flushSync();
+            return text;
+        }
+
+        describe.each([
+            {
+                run: "went on while this device slept",
+                text: "Third",
+                reroll() {
+                    startReroll();
+                    streamReroll("Th");
+                    // Back online, this tab learns that the lock is gone before it reads the reply.
+                    serverWrites(() => {});
+                },
+            },
+            { run: "began with the old text", text: "Original, but", reroll: () => streamReroll("Original, bu") },
+        ])("a reroll that $run", ({ text, reroll }) => {
+            it("leaves a paragraph's kept text with the old reply", () => {
+                bootDraftChat();
+                serverWrites((reply) => Object.assign(reply, standalone));
+                openParagraph("Typed text");
+                reroll();
+                finishReroll(text);
+                expect(openParagraph()).toBe(text);
+                selectCandidate(ref, "a", firstReply.id);
+                flushSync();
+                expect(openParagraph()).toBe("Typed text");
+            });
+
+            it("leaves the text of the reply's editor with the old reply", () => {
+                const ui = editReply(standalone);
+                reroll();
+                finishReroll(text);
+                expect(ui.textarea()).toBeNull();
+                selectCandidate(ref, "a", firstReply.id);
+                flushSync();
+                expect(ui.textarea()?.value).toBe("Typed text");
+                expect(ui.target.textContent).not.toContain(language.messageEditorChangedElsewhere);
+            });
+        });
+
+        it.each([
+            {
+                run: "ran on another device",
+                reroll() {
+                    startReroll();
+                    streamReroll("Th");
+                },
+            },
+            {
+                run: "was locked before this device read it",
+                reroll() {
+                    // The change feed announces the lock ahead of the read, which then misses the emptied reply.
+                    serverWrites(() => {}, reroll.generationId);
+                    streamReroll("Th");
+                },
+            },
+            {
+                run: "lost its connection to this device",
+                reroll() {
+                    // The own stream writes the new text under the old generation id, where it stays until the next read.
+                    const job = { jobId: "own-job", messageId: "a", generationId: "own-reroll" };
+                    applyServerGeneration(ref, { ...job, text: "", seq: 0 });
+                    flushSync();
+                    applyServerGeneration(ref, { ...job, text: "Third", seq: 1 });
+                    endServerJob(job.jobId);
+                    flushSync();
+                },
+            },
+        ])("keeps the typed text off a new reply that $run and could not keep the old one", ({ reroll: run }) => {
+            const ui = editReply(standalone);
+            run();
+            finishReroll("Third", false);
+            expect(ui.textarea()).toBeNull();
+        });
+
+        it("keeps the typed text open through a failed reroll and the continue after it", () => {
+            const ui = editReply(standalone);
+            startReroll();
+            serverWrites((reply) => Object.assign(reply, { data: "Original" }));
+            expect(ui.textarea()?.value).toBe("Typed text");
+            finishContinue("Original, continued");
+            expect(ui.textarea()?.value).toBe("Typed text");
+        });
     });
 
     it("keeps a user message draft across a generation id change and row remount", async () => {
