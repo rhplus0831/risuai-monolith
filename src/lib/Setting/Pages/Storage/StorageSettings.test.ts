@@ -52,6 +52,8 @@ vi.mock("src/ts/alert", async () =>
 
 import { changeLanguage, language } from "src/lang";
 import { changeSelect } from "src/lib/UI/tests/changeSelect";
+import { createEditorDraft, discardEditorDraft } from "src/ts/gui/editorDrafts.svelte";
+import { pageDraftJournal } from "src/ts/storage/draftJournal";
 import { ResourceEpochMismatchError, ResourceRequestError } from "src/ts/storage/resourceClient";
 import StorageSettings from "../StorageSettings.svelte";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
@@ -984,6 +986,25 @@ describe("StorageSettings", () => {
         expect(deps.alertNormalWait).toHaveBeenCalledExactlyOnceWith(language.storage.restoreConflict);
         expect(deps.alertNormalWait).not.toHaveBeenCalledWith(language.storage.restored);
         expect(reload).toHaveBeenCalledTimes(2);
+    });
+
+    it("stores unsaved text of an open editor before a restore reloads the page", async () => {
+        const steps: string[] = [];
+        vi.spyOn(pageDraftJournal(), "putEditorText").mockImplementation(async (_id, _editor, text) => {
+            steps.push(`stored ${text}`);
+            return "written";
+        });
+        vi.spyOn(location, "reload").mockImplementation(() => void steps.push("reload"));
+        const id = createEditorDraft({ label: "Note", base: "", value: "typed text" });
+        try {
+            await open();
+            deps.restoreBackup.mockResolvedValueOnce("restored-epoch");
+            await clickSnapshotAction(language.storage.restore, "Live B");
+            await settle();
+            expect(steps).toEqual(["stored typed text", "reload"]);
+        } finally {
+            discardEditorDraft(id);
+        }
     });
 
     it("keeps live snapshots visible when the report read fails", async () => {

@@ -11,6 +11,7 @@ import {
     ResourceRequestError,
 } from "../storage/resourceClient";
 import { waitForResourceFlush } from "../storage/resourceFlushWait";
+import { reloadAfterRestore } from "../storage/editorDraftGuard.svelte";
 import { flushResources, refusedItems } from "../storage/resourceSync.svelte";
 import { findCharacter } from "../storage/characterStore.svelte";
 import { chatEntry } from "../storage/chatStore.svelte";
@@ -523,7 +524,7 @@ export function LoadLocalBackup() {
             } catch (error) {
                 if (error instanceof ResourceEpochMismatchError) {
                     // The server data changed since this tab loaded it; reload and try again.
-                    location.reload();
+                    await reloadAfterRestore();
                     return;
                 }
                 console.error(error);
@@ -534,7 +535,7 @@ export function LoadLocalBackup() {
                 type: "wait",
                 msg: `Success, Refreshing your app.\n\n${language.backupKeysCleared}`,
             });
-            location.reload();
+            await reloadAfterRestore();
         };
 
         input.click();

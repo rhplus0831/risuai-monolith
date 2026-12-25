@@ -66,11 +66,14 @@ async function boot() {
 }
 const closing: (() => Promise<void>)[] = [];
 
-const warns = () => {
-    flushSync();
+const browserAsks = () => {
     const event = new Event("beforeunload", { cancelable: true });
     window.dispatchEvent(event);
     return event.defaultPrevented;
+};
+const warns = () => {
+    flushSync();
+    return browserAsks();
 };
 
 beforeAll(() => warmMutationGraph(() => import("../messageEditorDrafts.svelte")), 60_000);
@@ -200,6 +203,45 @@ describe("text typed into an editor inside the chat", () => {
             ["Part of a message · K", "Typed paragraph"],
             ["Translation · K", "Typed cached translation"],
         ]);
+    });
+});
+
+describe("a restore of this page's own that reloads it", () => {
+    /** Reloads as a restore does; whether the browser would ask at that moment. */
+    async function reload() {
+        const { reloadAfterRestore } = await import("../editorDraftGuard.svelte");
+        const asked: boolean[] = [];
+        vi.mocked(location.reload).mockImplementation(() => void asked.push(browserAsks()));
+        return { asked, reloaded: reloadAfterRestore() };
+    }
+
+    it("needs no question by the browser, and the text is listed after the next start", async () => {
+        const page = await boot();
+        open.message(page.editors).draft.text = "Typed text";
+        expect(warns()).toBe(true);
+        const { asked, reloaded } = await reload();
+        await reloaded;
+        expect(asked).toEqual([false]);
+        await page.close();
+        expect(await (await boot()).listed()).toEqual([["Message · K", "Typed text"]]);
+    });
+
+    it("lets the browser ask when the text could not be stored within a second", async () => {
+        const page = await boot();
+        open.message(page.editors).draft.text = "Typed text";
+        flushSync();
+        vi.spyOn(page.journal, "putEditorText").mockReturnValue(new Promise(() => {}));
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        try {
+            const { asked, reloaded } = await reload();
+            await vi.advanceTimersByTimeAsync(999);
+            expect(asked).toEqual([]);
+            await vi.advanceTimersByTimeAsync(1);
+            await reloaded;
+            expect(asked).toEqual([true]);
+        } finally {
+            vi.useRealTimers();
+        }
     });
 });
 

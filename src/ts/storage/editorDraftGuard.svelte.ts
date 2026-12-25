@@ -63,6 +63,16 @@ function storeIfHidden() {
     if (document.visibilityState === "hidden") void storeEditorDrafts();
 }
 
+/**
+ * Reloads a page whose own restore replaced the server data, or found it replaced. Unsaved text is filed first, for up
+ * to a second, so the browser asks only about one that could not be.
+ */
+export async function reloadAfterRestore() {
+    const texts = storeEditorDrafts();
+    if (texts) await Promise.race([texts, new Promise((resolve) => setTimeout(resolve, 1000))]);
+    location.reload();
+}
+
 /** `hold` is the adapter's `holdUnloadWarning`. Returns the end of the watch. */
 export function guardEditorDrafts(hold: () => () => void): () => void {
     const stop = $effect.root(() => {

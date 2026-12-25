@@ -8,6 +8,7 @@ import {
     startStorageScanCompact,
     sweepAssets,
 } from "src/ts/storage/assetLifecycleClient";
+import { reloadAfterRestore } from "src/ts/storage/editorDraftGuard.svelte";
 import {
     listBackups,
     takeSnapshot,
@@ -311,7 +312,7 @@ export class StorageController {
                 if (!this.disposed) this.error = this.message(cause);
             }
             await alertNormalWait(notice);
-            location.reload();
+            await reloadAfterRestore();
         });
     };
 

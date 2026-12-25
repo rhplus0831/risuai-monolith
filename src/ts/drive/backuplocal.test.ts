@@ -228,7 +228,9 @@ import {
     setMutationAdmission,
     setResourceEpoch,
 } from "../storage/resourceClient";
+import { createEditorDraft, discardEditorDraft } from "../gui/editorDrafts.svelte";
 import { selectChat } from "../storage/chatStore.svelte";
+import { pageDraftJournal } from "../storage/draftJournal";
 import {
     selectCharacter,
     selectModelPreset,
@@ -1090,6 +1092,46 @@ describe("LoadLocalBackup", () => {
         await load(versionTwoFile());
         expect(alerts.alertError).not.toHaveBeenCalled();
         expect((location as any).reload).toHaveBeenCalled();
+    });
+});
+
+describe("LoadLocalBackup with unsaved text in an open editor", () => {
+    const refused = () => Response.json({ error: "EpochMismatch", epoch: "epoch-2" }, { status: 412 });
+    it.each([
+        { reload: "after a restore", file: versionTwoFile, arrange: () => {} },
+        { reload: "when the server data changed", file: versionTwoFile, arrange: () => setResourceEpoch("stale") },
+        {
+            reload: "after a RisuAI import",
+            file: upstreamFile,
+            arrange: () => Object.assign(upstream, { prepare: () => ndjson([prepared]), commit: () => committed() }),
+        },
+        {
+            reload: "when the server data changed before a RisuAI import",
+            file: upstreamFile,
+            arrange: () => Object.assign(upstream, { prepare: refused }),
+        },
+        {
+            reload: "when the server data changed during a RisuAI import",
+            file: upstreamFile,
+            arrange: () => Object.assign(upstream, { prepare: () => ndjson([prepared]), commit: refused }),
+        },
+    ])("stores it before the reload $reload", async ({ file, arrange }) => {
+        arrange();
+        const steps: string[] = [];
+        vi.spyOn(pageDraftJournal(), "putEditorText").mockImplementation(async (_id, _editor, text) => {
+            await new Promise((resolve) => setTimeout(resolve));
+            // The row of the case before goes with the first write.
+            if (text !== null) steps.push(`stored ${text}`);
+            return "written";
+        });
+        vi.mocked(location.reload).mockImplementation(() => void steps.push("reload"));
+        const id = createEditorDraft({ label: "Note", base: "", value: "typed text" });
+        try {
+            await load(file());
+            expect(steps).toEqual(["stored typed text", "reload"]);
+        } finally {
+            discardEditorDraft(id);
+        }
     });
 });
 

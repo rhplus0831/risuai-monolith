@@ -75,9 +75,10 @@
 - For native `.bin` restores, `restoreErrorText` asks the user to reload and check after a dispatched request loses its
   answer, its success body is unreadable, or a gateway status arrives without a server JSON error. The server can
   install after the tab stops waiting. A 413 without a server JSON error gets a proxy upload notice.
-- Snapshot `restore` shows success or epoch conflict and reloads even if the snapshot list refresh fails. Other tabs
-  reload through [restore halt](live-updates.md#restore-halt). The Storage snapshot section's `storage.draftsBackupNote`
-  explains why server backups exclude [browser drafts](draft-recovery.md).
+- Snapshot `restore` shows success or epoch conflict and reloads even if the snapshot list refresh fails. The tab that
+  restores or imports reloads through `reloadAfterRestore`, which first files unsaved editor text in the browser. Other
+  tabs reload through [restore halt](live-updates.md#restore-halt). The Storage snapshot section's
+  `storage.draftsBackupNote` explains why server backups exclude [browser drafts](draft-recovery.md).
 
 ### Compatible backup dialogs and selection
 
