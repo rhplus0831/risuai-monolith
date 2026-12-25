@@ -434,6 +434,37 @@ describe("recovery drafts", () => {
         },
     );
 
+    it("lists the oldest change first and, of the same moment, what the others need", async () => {
+        const now = Date.now();
+        const row = (id: string, input: DraftInput, changedAt?: number) => {
+            const layers = Object.entries(input.layers ?? {}).map(([name, value]) => [name, { version: 1, value }]);
+            return { ...input, type: "draft", id, createdAt: now, changedAt, layers: Object.fromEntries(layers) };
+        };
+        const edit: ChatOp = { op: "setText", id: "a", text: "Typed" };
+        const { pending } = chatInput([edit]).layers;
+        const resend = { baseRevision: null, groupId: "sent", ops: [edit], seq: 1, inDoubt: true };
+        drafts.recoveryDrafts.replace(
+            [
+                row("order", inputFor("order"), now - 1000),
+                row("typed after the request", { ...chatInput([]), layers: { pending } }, now - 1000),
+                row("refused a moment ago", recordInput()),
+                row("sent", { ...chatInput([]), layers: { resend } }, now - 1000),
+                row("setting", recordInput(), now - 1000),
+                row("days ago", chatInput([edit]), now - FOUR_DAYS_MS),
+            ] as unknown as DraftEntry[],
+            epoch(),
+        );
+        await render();
+        expect(drafts.recoveryDrafts.entries.map(({ id }) => id)).toEqual([
+            "days ago",
+            "setting",
+            "sent",
+            "typed after the request",
+            "order",
+            "refused a moment ago",
+        ]);
+    });
+
     it("keeps a version made elsewhere when an older draft of the whole character is applied", async () => {
         const first = mergeCardElsewhere("d");
         await receive("characters", "c");

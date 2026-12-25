@@ -220,8 +220,10 @@
 - `recoveryDrafts` mirrors `listDrafts` and includes page-only displaced composer sends when storage is unavailable. Its
   module header and `remove` comment define filtering, expiry and failed-delete behavior. `recoveryDraftDetails` names
   drafts, determines Apply availability and marks a character `deletion`, which the row and its Apply question state.
-  Export keeps the draft and reads its original intent even after a partial Apply. The date shown is `changedAt`, or
-  `createdAt` without one; the time left counts from `createdAt`.
+  Export keeps the draft and reads its original intent even after a partial Apply.
+- The date shown is `changedAt`, or `createdAt` without one; the time left counts from `createdAt`. The oldest change
+  stands first (`inOrder` in `src/ts/storage/recoveryDrafts.svelte.ts`), so applying from top to bottom repeats the
+  changes in their order.
 - A hidden page files each changed editor draft (`putEditorText`) as a displaced send with `editor` set. `listDrafts`
   offers it once that page is gone, to copy or discard. A text saved, cancelled, emptied or discarded in its page takes
   its row along.

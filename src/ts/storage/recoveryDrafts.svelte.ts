@@ -46,6 +46,16 @@ const entries = $derived(
     drafts.map((entry) => ({ ...entry, otherEpoch: entry.scope !== "composer" && entry.epoch !== epoch })),
 );
 
+/**
+ * Oldest change first, so that applying from top to bottom repeats the changes in their order. Of the same moment, what
+ * the others need comes first: a character, its chats and, of a chat's row filed in two parts, the part already sent.
+ */
+function inOrder(a: DraftEntry, b: DraftEntry): number {
+    const place = ({ scope, layers }: DraftEntry) =>
+        scope === "record" ? 0 : scope === "order" ? 3 : scope === "chat" && (layers.resend || layers.refused) ? 1 : 2;
+    return (a.changedAt ?? a.createdAt) - (b.changedAt ?? b.createdAt) || place(a) - place(b);
+}
+
 /** Mirror evidence starts a detached read; it cannot retire durable intent or its attachment claims. */
 async function retireConfirmedComposerDraft(entry: ComposerRecovery, signal: AbortSignal): Promise<void> {
     const [chaId, chatId] = entry.chatKey.split("\u0000");
@@ -148,7 +158,7 @@ export const recoveryDrafts = {
     replace(rows: DraftEntry[], currentEpoch: string) {
         refreshVersion += 1;
         epoch = currentEpoch;
-        drafts = rows.filter(
+        const eligible = rows.filter(
             (entry) =>
                 entry.scope !== "record" ||
                 Object.values(entry.layers).every((layer) =>
@@ -159,6 +169,7 @@ export const recoveryDrafts = {
                     }),
                 ),
         );
+        drafts = eligible.sort(inOrder);
         expire();
     },
     async refresh() {
