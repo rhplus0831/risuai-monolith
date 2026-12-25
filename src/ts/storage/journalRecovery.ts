@@ -1103,7 +1103,7 @@ function draftBase(kind: string, id: string, intent: ReturnType<typeof draftReco
 /** A record draft merged into the record as this tab holds it now (`mergeRecordDraft`), if there is one. */
 function mergeDraft({ kind, id, intent, sent, text, value }: ReturnType<typeof draftRecord>) {
     const held = text === null ? undefined : currentRecordText(kind, id);
-    if (held === undefined) return { data: value, overruled: [], current: undefined };
+    if (held === undefined) return { data: value, overruled: [], current: undefined, maybeDeleted: [] };
     const current: unknown = JSON.parse(held);
     const base = draftBase(kind, id, intent);
     const saved = heldRecordSnapshot(kind, id);
@@ -1122,7 +1122,10 @@ function mergeDraft({ kind, id, intent, sent, text, value }: ReturnType<typeof d
             }
         }
     }
-    return { ...mergeRecordDraft(kind, base, current, value, lost), current };
+    const merged = mergeRecordDraft(kind, base, current, value, lost);
+    // Without a base an entry the draft lacks can have been added since, so the merge keeps it.
+    const kept = base === ABSENT ? itemsOf(merged.data).filter((item) => !itemOf(value, item?.id)) : [];
+    return { ...merged, current, maybeDeleted: kept.map(({ name }) => name || language.unnamedCharacter) };
 }
 
 /**
@@ -1155,11 +1158,14 @@ const FIELD_LABEL_KEYS: Readonly<Record<string, string>> = {
     depth_prompt: "depthPrompt",
 };
 
-/** The item of a list, or of a list that carries its selection, with `id`. */
-function itemOf(record: unknown, id: string): { name?: string } | undefined {
+/** The items of a list, or of a list that carries its selection. */
+function itemsOf(record: unknown): { id?: string; name?: string }[] {
     const list = isPlainObject(record) ? record.items : record;
-    return Array.isArray(list) ? list.find((item) => item?.id === id) : undefined;
+    return Array.isArray(list) ? list : [];
 }
+
+/** The item of such a list with `id`. */
+const itemOf = (record: unknown, id?: string) => itemsOf(record).find((item) => item?.id === id);
 
 /** A readable name of a list entry without an id of its own: a character, a module, a script, a shortcut. */
 function entryName(entry: unknown): string {
@@ -1880,6 +1886,8 @@ type ApplyResult = {
     otherReroll?: true;
     superseded?: true;
     applied?: false;
+    /** Entries that a record draft lacks without telling whether they were deleted. They stay. */
+    maybeDeleted?: string[];
 };
 export type RecoveryApplyAttempt = {
     expiresAt: number;
@@ -1955,6 +1963,7 @@ async function writeRecoveryDraft(
     let skipped: string[] = [];
     let skippedOps: ChatOp[] = [];
     let otherReroll: true | undefined;
+    let maybeDeleted: string[] = [];
     let appliedChatRef: ChatRef | undefined;
     let memoryKept = retry?.memoryKept;
     let release: (() => void) | undefined;
@@ -1962,7 +1971,9 @@ async function writeRecoveryDraft(
         if (entry.scope === "record") {
             const draft = draftRecord(entry);
             const { kind, id, text } = draft;
-            const { data, overruled } = mergeDraft(draft);
+            const merged = mergeDraft(draft);
+            const { data, overruled } = merged;
+            maybeDeleted = merged.maybeDeleted;
             // Something else changed since the question: nothing is written before it was named.
             if (overruled.some((unit) => !confirmed.includes(unit))) return { skipped: [], superseded: true };
             keys.add(`${kind}/${id}`);
@@ -2193,6 +2204,7 @@ async function writeRecoveryDraft(
                 ...(memoryKept ? { memoryKept } : {}),
                 ...(skippedOps.length > 0 ? { kept: true } : {}),
                 otherReroll,
+                ...(maybeDeleted.length > 0 ? { maybeDeleted } : {}),
             };
         };
         return await attempt.confirm();

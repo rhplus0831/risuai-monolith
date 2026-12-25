@@ -1338,6 +1338,19 @@ describe("boot recovery of work left hours or days ago", () => {
         },
     );
 
+    it("lists a model that was deleted again after its save with a header had no answer, and Apply names it as kept", async () => {
+        const entry = await headerEntry(
+            ({ settings }) => settings.customModels.push({ ...settings.customModels[0], ...model("Third", HEADER) }),
+            ({ settings }) => settings.customModels.pop(),
+            1,
+        );
+        const { applyRecoveryDraft } = await import("./storage/journalRecovery");
+        expect(await applyRecoveryDraft(entry)).toEqual({ skipped: [], maybeDeleted: ["Third"] });
+        expect(server.record("customModels", "main")!.data).toMatchObject(
+            ["First", "Second", "Third"].map((id) => ({ id })),
+        );
+    });
+
     it.each([
         ["never sent", true],
         ["saved without an answer", false],

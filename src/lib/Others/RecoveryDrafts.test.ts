@@ -757,6 +757,9 @@ describe("recovery drafts", () => {
         // A draft of an older version cannot tell its edit from the rest: what differs is named.
         expect(question.includes("Module a")).toBe(kind === "without");
         expect(question).not.toContain("Module c");
+        // Nor can it tell an item that was added since from one that was deleted.
+        const kept = kind === "without" ? [language.recoveryDrafts.maybeDeleted(["Module c"])] : [];
+        expect(io.normal).toHaveBeenCalledExactlyOnceWith([language.recoveryDrafts.applied, ...kept].join("\n\n"));
     });
 
     it("names the entries a list without ids loses to a draft, and counts the ones past the tenth", async () => {

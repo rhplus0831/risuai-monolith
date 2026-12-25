@@ -2734,6 +2734,8 @@ export const languageKorean = {
         progressFailed: "남은 복구 항목을 저장하지 못했습니다. 원래 초안은 그대로 보관했습니다.",
         discardConfirm: (name: string) => `복구 초안 “${name}”을(를) 버릴까요?\n\n이 작업은 되돌릴 수 없습니다.`,
         applied: "복구된 변경 사항을 적용했습니다.",
+        maybeDeleted: (names: string[]) =>
+            `이 초안에는 어떤 항목이 삭제되었는지 남아 있지 않아 다음 항목을 그대로 두었습니다. 더 이상 필요하지 않다면 직접 삭제해 주세요.\n- ${names.join("\n- ")}`,
         memoryFiled:
             "이 채팅은 구조화 메모리를 사용하므로 복구된 HypaV3 메모리를 적용하지 않고 별도 초안으로 보관했습니다. 내보내거나 HypaV3로 전환한 뒤 적용해 주세요.",
         memoryKept:

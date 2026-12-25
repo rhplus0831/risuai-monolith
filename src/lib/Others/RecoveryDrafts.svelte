@@ -19,12 +19,17 @@
      * alerts so its confirmations stay visible. While it is open no key reaches the
      * app's shortcuts, even with focus moved outside it, except while an alert or the terminal notice is up. The
      * question before Apply names what the draft replaces although it changed since. Apply
-     * reports the operations `applyRecoveryDraft` (`src/ts/storage/journalRecovery.ts`) skipped and
-     * whether skipped content or refused memory was kept as a recovery draft.
+     * reports the operations `applyRecoveryDraft` (`src/ts/storage/journalRecovery.ts`) skipped,
+     * whether skipped content or refused memory was kept as a recovery draft, and the entries it left
+     * in place because the draft does not tell whether they were deleted.
      */
 
-    /** The names a question lists before it only counts the rest. */
+    /** The names a dialog lists before it only counts the rest. */
     const MAX_NAMED = 10;
+    const shortened = (names: string[]) =>
+        names.length > MAX_NAMED
+            ? [...names.slice(0, MAX_NAMED), language.recoveryDrafts.replacedMore(names.length - MAX_NAMED)]
+            : names;
 
     let busy = $state(false);
     let copied = $state<string>();
@@ -102,20 +107,15 @@
             if (!recoveryApplyAttempts.get(entry.id)?.confirm) {
                 const { units, names } = await recoveryDraftReplacements(entry);
                 replaced = units;
-                const listed = names.slice(0, MAX_NAMED);
-                if (names.length > MAX_NAMED)
-                    listed.push(language.recoveryDrafts.replacedMore(names.length - MAX_NAMED));
                 const question = deletion
                     ? language.recoveryDrafts.applyDeletionConfirm(name)
-                    : listed.length > 0
-                      ? language.recoveryDrafts.applyReplaceConfirm(name, listed)
+                    : names.length > 0
+                      ? language.recoveryDrafts.applyReplaceConfirm(name, shortened(names))
                       : language.recoveryDrafts.applyConfirm(name);
                 if (!(await alertConfirm(question))) return;
             }
-            const { skipped, memoryKept, kept, otherReroll, superseded, applied } = await applyRecoveryDraft(
-                entry,
-                replaced,
-            );
+            const { skipped, memoryKept, kept, otherReroll, maybeDeleted, superseded, applied } =
+                await applyRecoveryDraft(entry, replaced);
             if (superseded) {
                 alertError(language.recoveryDrafts.superseded);
                 return;
@@ -129,6 +129,7 @@
             }
             if (kept) notice += `\n\n${language.recoveryDrafts.skippedKept}`;
             if (otherReroll) notice += `\n\n${language.recoveryDrafts.skippedReroll}`;
+            if (maybeDeleted) notice += `\n\n${language.recoveryDrafts.maybeDeleted(shortened(maybeDeleted))}`;
             alertNormal(notice);
         });
     }

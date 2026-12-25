@@ -2222,6 +2222,8 @@ export const languageEnglish = {
         progressFailed: "Could not save remaining draft changes. The original draft was kept.",
         discardConfirm: (name: string) => `Discard recovery draft “${name}”?\n\nThis cannot be undone.`,
         applied: "Recovered changes applied.",
+        maybeDeleted: (names: string[]) =>
+            `This draft does not show which entries were deleted, so these were kept. Delete them yourself if you no longer need them:\n- ${names.join("\n- ")}`,
         memoryFiled:
             "Skipped recovered HypaV3 memory because this chat uses Structured Memory. Saved it as a separate draft—export it, or switch to HypaV3 to apply.",
         memoryKept:

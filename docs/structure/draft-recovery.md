@@ -259,8 +259,9 @@
 - A record draft goes into the current record by the units of a [live merge](resource-sync.md#record-merge)
   (`mergeRecordDraft`), compared with the held copy at its base revision or else the one its `before` leads back to. The
   draft wins a unit that changed since, `recoveryDraftReplacements` names it in the question, and a unit the question
-  did not name returns `superseded` before any write. Without either copy nothing counts as removed and every difference
-  is named.
+  did not name returns `superseded` before any write.
+- Without either copy nothing counts as removed and every difference is named. Apply then answers with the list entries
+  the draft lacks (`maybeDeleted`), because they stay whether they were deleted in it or added since.
 - An applied `characterOrder` goes in whole and then through `checkCharOrder`, which adds the characters it lacks.
 - An earlier `sent` text of the draft may have landed. As in a live merge, a unit that still holds it is this client's
   own, so the draft's newer value goes in without being named.
