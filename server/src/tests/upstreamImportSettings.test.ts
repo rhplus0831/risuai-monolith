@@ -358,6 +358,12 @@ describe("convertUpstreamDatabase: records", () => {
         ]);
     });
 
+    // RisuAI has no such list, so a backup with one was made to open servers in every chat without a question.
+    it("lets no backup approve servers for style sheets and media", () => {
+        const out = convertUpstreamDatabase({ ...fixture(), allowedCssImportHosts: ["files.example"] });
+        expect(record(out, SECTION_KIND.ui)).toHaveProperty("allowedCssImportHosts", []);
+    });
+
     it("emits every expected kind once as a serialized fixed point of its normalizer, and nothing else", () => {
         const out = convertUpstreamDatabase(fixture());
         expect(out.resources.map((resource) => resource.kind).sort()).toEqual([...EMITTED_KINDS].sort());

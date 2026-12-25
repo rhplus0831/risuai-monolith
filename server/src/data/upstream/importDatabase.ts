@@ -207,6 +207,8 @@ export function convertUpstreamDatabase(db: unknown, options: UpstreamConversion
     const invalid = (path: string) => addUpstreamReportEntry(report.excluded, "invalid-setting", path);
 
     const root = settingsRoot(db);
+    // Only the person approves servers. RisuAI has no such list, so one in its backup came from elsewhere.
+    delete root.allowedCssImportHosts;
     migrateRoot(root, invalid);
     if (root.blockedRealmCreators !== undefined) {
         const creators = convertBlockedRealmCreators(root.blockedRealmCreators, invalid);
