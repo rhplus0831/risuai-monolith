@@ -920,6 +920,20 @@ describe("texts a person edits while a script waits for an answer", () => {
         expect(texts).toEqual(edited);
     });
 
+    const luaRead = (read: string) => ({
+        type: "triggerlua",
+        code: `function wait(id) setChatVar(id, "persona", ${read}) end`,
+    });
+    it.each([
+        ["{{persona}} in an effect", setVar("persona", "=", "{{persona}}")],
+        ["{{persona}} in Lua", luaRead(`cbs("{{persona}}")`)],
+        ["Lua's getPersonaDescription", luaRead("getPersonaDescription(id)")],
+    ])("reads the prompt of the chat's own persona as stored, and counts it as read, with %s", async (_with, read) => {
+        const append = ef("v2SetPersonaDesc", v("{{getvar::persona}} [mark]"));
+        expect(await runWithEdit([read, ask, append])).toEqual(edited);
+        expect(await runWithEdit([ask, read, append])).toEqual({ ...edited, persona: "edited [mark]" });
+    });
+
     it("keeps the edit of a description a Lua script kept across its wait", async () => {
         const code = `
             wait = async(function(id)

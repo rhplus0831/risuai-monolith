@@ -98,9 +98,9 @@ export type JobCbsOptions = {
  * `clientCbsHost`, with `risuChatParserScoped`'s preset and persona) answers for the same data. Chat
  * variables read the chat's `scriptstate` with the `defaultVariables`/`templateDefaultVariables`
  * fallback and write through the job; globals read the chat's `GLGlobalVariables` override; the
- * persona is the job's frozen effective one for its chat; modules resolve as the client's
- * `getModules`. The viewport and language are the tab's (`context.client`). Both hosts report
- * `isMobile` as false. Message objects omit candidate and
+ * persona is the job's frozen effective one for its chat (`createLuaBindings` gives scripts its prompt
+ * as stored); modules resolve as the client's `getModules`. The viewport and language are the tab's
+ * (`context.client`). Both hosts report `isMobile` as false. Message objects omit candidate and
  * checkpoint payloads; an assembling reroll also omits its carrier. Views are cached by stored
  * chat identity and hidden carrier, so repeated macros do not traverse message lists again.
  *

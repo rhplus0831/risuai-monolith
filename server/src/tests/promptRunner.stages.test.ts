@@ -889,6 +889,35 @@ describe("a card edited while its reply is written", () => {
         });
     });
 
+    it.each([
+        ["an edit saved meanwhile", "New persona", "New persona [output]"],
+        ["the start trigger's own change", null, "Old persona [start] [output]"],
+    ])("builds an output trigger's {{persona}} on %s, and keeps the macro elsewhere", async (_on, edit, stored) => {
+        await prepareLoreBudgetJob();
+        const persona = (await readPersonaPrompt()) ?? "";
+        onTestFinished(() => editPersonaPrompt(persona));
+        await editPersonaPrompt("Old persona");
+        const mark = (type: string) => trig(type, [ef("v2SetPersonaDesc", v(`{{persona}} [${type}]`))]);
+        const chaId = await seedCharacter({
+            name: "Ann",
+            extra: { desc: "Knows {{persona}}" },
+            triggerscript: [mark("start"), mark("output")],
+            customscript: [{ comment: "sign", in: "Reply", out: "Reply to {{persona}}", type: "editoutput" }],
+        });
+        editDuringRequest(async () => {
+            expect(await readPersonaPrompt()).toBe("Old persona [start]");
+            if (edit) await editPersonaPrompt(edit);
+        });
+        expect(await runPromptJob("send", chaId, { input: "I am {{persona}}" })).toMatchObject({ type: "done" });
+        expect(await readPersonaPrompt()).toBe(stored);
+        // The prompt, the message and the regex script keep the persona of the send's start.
+        const sent = JSON.stringify(bodies.at(-1).messages);
+        expect(sent).toContain("Knows Old persona");
+        expect(sent).toContain("I am Old persona");
+        expect(sent).not.toContain("[start]");
+        expect(texts(await readChat(chaId)).at(-1)).toBe("char:Reply to Old persona.");
+    });
+
     it("keeps what the start trigger wrote, and an auto-continue round starts from the card as saved", async () => {
         await prepareLoreBudgetJob();
         await patchProviders({ autoContinueChat: true });

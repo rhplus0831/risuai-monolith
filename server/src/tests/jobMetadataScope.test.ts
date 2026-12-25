@@ -22,6 +22,7 @@ import {
 } from "../jobs/jobScope.ts";
 import { createJobRunState, createRunSetup } from "../jobs/runSetup.ts";
 import { loadRequestDb, RequestTargetGoneError } from "../llm/settings.ts";
+import { createJobMemoryHost } from "../prompt/runner.ts";
 import { deleteChatThroughTrash } from "./chatDeletion.ts";
 import { applyOwnWrite } from "./ownWrite.ts";
 
@@ -113,7 +114,7 @@ function setup() {
         onClientMessage: () => () => {},
         write: (build) => applyOwnWrite(store, build(), { epoch: store.epoch(), jobToken: "job" }),
     };
-    const run = (scope = load()) =>
+    const run = (scope = load(), options: Parameters<typeof createRunSetup>[5] = {}) =>
         createRunSetup(
             job,
             {
@@ -131,6 +132,7 @@ function setup() {
             createJobRunState(job),
             scope,
             { runCharacterId: "s", engineCharacterId: "c" },
+            options,
         );
     return {
         store,
@@ -445,6 +447,35 @@ describe("metadata job scope", () => {
         h.patchCharacter("s", { name: "Other tab" });
         expect(name()).toBe("Other tab");
         expect(get).toHaveBeenCalledTimes(1);
+    });
+
+    it("a script reads the persona prompt another tab saved, once per save; prompts, renders and alternatives keep the job's", () => {
+        const h = setup();
+        const personas = h.kinds.get("personas")!;
+        const save = (personaPrompt: string) => {
+            const { data, revision } = h.store.get(personas, "main")!;
+            const list = data as { id: string }[];
+            const next = list.map((entry) => (entry.id === h.context.personaId ? { ...entry, personaPrompt } : entry));
+            h.store.put(personas, "main", next, revision);
+        };
+        save("before");
+        const scope = h.load();
+        const live = h.run(scope);
+        const parsed = (run: typeof live) => run.bindings.services.parse("{{persona}}", null);
+        expect(parsed(live)).toBe("before");
+        save("after");
+        const get = vi.spyOn(h.store, "get");
+        expect([parsed(live), parsed(live)]).toEqual(["after", "after"]);
+        expect(live.bindings.host.sync!.getPersonaDescription(["id"], live.nativeCtx)).toBe("after");
+        expect(get).toHaveBeenCalledTimes(1);
+
+        expect(live.bindings.evaluator.risuChatParser("{{persona}}")).toBe("before");
+        const chatRef = { chaId: "c", chatId: "k" };
+        const memory = createJobMemoryHost({ deps: {} as never, setup: live, chatRef, embeddingEnv: {} as never });
+        expect(memory.parse("{{persona}}")).toBe("before");
+        expect(memory.parseChatML("<|im_start|>user\n{{persona}}<|im_end|>")).toMatchObject([{ content: "before" }]);
+        expect(parsed(h.run(scope, { frozen: true }))).toBe("before");
+        expect(parsed(h.run(cloneDetachedScope(scope)))).toBe("before");
     });
 
     it("the command path reuses its stored character and sees a trigger another tab changed", async () => {

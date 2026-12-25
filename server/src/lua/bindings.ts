@@ -279,7 +279,7 @@ export type LuaBindingServices = {
      * a refused write latches `LuaJobFatalError`.
      */
     patchCharacter(patch: Record<string, unknown>, ctx: HostContext, lore?: GlobalLoreChange): boolean;
-    /** The stored `personaPrompt` of the persona `personaId`; undefined when detached or it is gone. */
+    /** The stored `personaPrompt` of the persona `personaId`; undefined when detached, in a render, or it is gone. */
     personaPrompt(personaId: string): string | undefined;
     /** Sets `personaPrompt` of the persona `personaId`; false when it is gone or was edited since the run read it. */
     patchPersonaPrompt(personaId: string, value: string, ctx: HostContext): boolean;
@@ -326,8 +326,9 @@ export type LuaBindingServices = {
      */
     activateLore(ctx: HostContext, options?: { stopOverBudget?: boolean }): ReturnType<typeof activateLore>;
     /**
-     * The server CBS of the job's chat with `chara` (the chat's character when none). `totalMessages`
-     * replaces the chat's own message count, for a caller whose indexes follow an earlier list.
+     * The server CBS of the job's chat for a script's own text, with `chara` (the chat's character when
+     * none). `totalMessages` replaces the chat's own message count, for a caller whose indexes follow an
+     * earlier list. A prompt goes through `LuaBindings.evaluator`, where `{{persona}}` is the job's.
      */
     parse(text: string, chara: character | groupChat | null | undefined, totalMessages?: number): string;
     /** `calcString` of `src/ts/process/infunctions.ts`, bound to the job's chat. */
@@ -752,13 +753,12 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
         limits: serverCbsLimits(deps.cbsUsage ?? { usedMs: 0 }, deps.cbsTimeLimits),
         onNoteRead: (note) => textReads.read("note", note),
     });
-    const bounded = createCbsEvaluator(cbsHost);
     /**
      * Every CBS evaluation of the run. A reached limit is the job's, not the text's or a script's: it
      * is latched, so the job ends with it whatever evaluated the text (a Lua `cbs` inside `pcall`, a
      * regex script's host call, a trigger effect), and nothing is evaluated after a fatal failure.
      */
-    const evaluator: CbsEvaluator = {
+    const latched = (bounded: CbsEvaluator): CbsEvaluator => ({
         risuChatParser: (text, arg) => {
             if (fatalError) {
                 throw fatalError;
@@ -776,13 +776,26 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
                 throw error;
             }
         },
+    });
+    const evaluator = latched(createCbsEvaluator(cbsHost));
+    /** The persona prompt a script reads: the stored one, or the job's where there is none to read. */
+    const scriptPersonaPrompt = () => {
+        const { id } = scope.effectivePersona;
+        const stored = id ? personaPrompt(id) : undefined;
+        return textReads.read("personaPrompt", stored ?? cbsHost.getPersonaPrompt(ref));
     };
+    /**
+     * For a script's own text: its `{{persona}}` is the prompt as stored and counts as reading it. A prompt, a
+     * message and a regex script go through `evaluator`, where the macro keeps the job's prompt.
+     */
+    const scriptEvaluator = latched(createCbsEvaluator({ ...cbsHost, getPersonaPrompt: scriptPersonaPrompt }));
     /** `chara` for a script's macros: `{{description}}` counts as reading that text. */
     const quoted = (chara: character | groupChat | null | undefined): character | groupChat | undefined =>
         chara?.type === "character"
             ? Object.create(chara, { desc: { get: () => textReads.read("desc", chara.desc) } })
             : (chara ?? undefined);
-    const parse = (text: string) => evaluator.risuChatParser(text, { chara: quoted(engineCharacter()), chatRef: ref });
+    const parse = (text: string) =>
+        scriptEvaluator.risuChatParser(text, { chara: quoted(engineCharacter()), chatRef: ref });
 
     const embeddingEnv = (ctx: HostContext): EmbeddingEnv => {
         if (!deps.embeddings) {
@@ -882,9 +895,14 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
         return applied;
     };
 
+    let personas: { revision: string; data: unknown } | null = null;
     const personaPrompt = (personaId: string): string | undefined => {
-        if (scope.detached) return undefined;
-        const list = store.get(personasKind, SINGLETON_RESOURCE_ID)?.data;
+        if (scope.detached || deps.frozen) return undefined;
+        // A script can ask in a loop: the list is read again only once it was saved.
+        if (store.revisionOf(personasKind, SINGLETON_RESOURCE_ID) !== personas?.revision) {
+            personas = store.get(personasKind, SINGLETON_RESOURCE_ID);
+        }
+        const list = personas?.data;
         const persona = Array.isArray(list) ? list.find((entry) => entry?.id === personaId) : undefined;
         return persona && (persona.personaPrompt ?? "");
     };
@@ -1963,7 +1981,7 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
             return setCharacterText("firstMessage", data, ctx);
         },
         getPersonaName: () => cbsHost.getUserName(ref),
-        getPersonaDescription: () => parse(cbsHost.getPersonaPrompt(ref)),
+        getPersonaDescription: () => parse(scriptPersonaPrompt()),
         getAuthorsNote: () => textReads.read("note", engineChat()?.note ?? ""),
         getBackgroundEmbedding: (_args, ctx) => {
             if (!isSafe(ctx)) {
@@ -2334,7 +2352,7 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
         tokenize,
         activateLore: (ctx, options) => activateJobLore(engineCharacter() as character, ctx, options),
         parse: (text, chara, totalMessages) =>
-            evaluator.risuChatParser(text, { chara: quoted(chara), chatRef: ref, totalMessages }),
+            scriptEvaluator.risuChatParser(text, { chara: quoted(chara), chatRef: ref, totalMessages }),
         calc: (text) => cbsHost.calcString(text),
         embeddings: embeddingEnv,
         similarity,

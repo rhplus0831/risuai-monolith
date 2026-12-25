@@ -152,9 +152,9 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
   An equal value succeeds without advancing the revision or emitting a record. The author's note effect compares against
   the live chat including pending changes.
 - `createTextReads` records which card texts, persona prompt and author's note a run has read, by effect, Lua getter,
-  `{{description}}` or `{{authornote}}`. The run's write of one is refused while the stored text is neither that nor its
-  own last write, so an edit saved during a wait survives. A text the run has not read is always written. Nested
-  triggers and Lua share the caller's reads.
+  `{{description}}`, `{{persona}}` or `{{authornote}}`. The run's write of one is refused while the stored text is
+  neither that nor its own last write, so an edit saved during a wait survives. A text the run has not read is always
+  written. Nested triggers and Lua share the caller's reads.
 - `runOnCopy` applies pending copy edits before `v2Command` dispatch and refreshes the copy and baseline from storage
   after it. `createCommandExecutor` reads the live chat before each command. Message numbers, ranges and counts, in the
   composer too, refer to the messages the line started with, changed only by its own commands (`LineView`). Later
@@ -230,8 +230,9 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
   without a grant, before the worker pool calls `serverLuaRequest`.
 - `v2Command` must pass the initiating trigger's grant and nesting depth to the server's `processMultiCommand`. Without
   the owner's grant, `/speak` preserves the pipe and skips provider work. Later commands still run.
-- `v2SetPersonaDesc` (Low Level) needs that grant to write the effective shared persona. `v2GetPersonaDesc` (Data) reads
-  that persona's prompt as stored then. `{{persona}}` keeps the prompt frozen at job setup.
+- `v2SetPersonaDesc` (Low Level) needs that grant to write the effective shared persona. `v2GetPersonaDesc` (Data), Lua
+  `getPersonaDescription` and `{{persona}}` in a script's own text (`scriptEvaluator`) read that persona's prompt as
+  stored then. In prompts, messages, regex scripts and renders `{{persona}}` keeps the prompt frozen at job setup.
 - Without the owner's grant, Lua `getTokens`, `v2Tokenize`, `/test_lorebook`, and trigger-added system-prompt slots use
   the model's local counting fallback without changing settings. Mixed or unknown slot provenance stays local across
   nested runs.

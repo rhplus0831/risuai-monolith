@@ -873,7 +873,7 @@ export function createJobMemoryHost(arg: {
 }): MemoryHost {
     const { deps, setup, chatRef, embeddingEnv } = arg;
     const { scope, nativeCtx } = setup;
-    const { services } = setup.bindings;
+    const { services, evaluator } = setup.bindings;
     return {
         db: scope.db,
         tokenize: (text) => services.tokenize(text),
@@ -906,8 +906,8 @@ export function createJobMemoryHost(arg: {
         sharedScriptCache: deps.sharedScriptCache,
         regex: (op, opts) => untilAborted(deps.scriptWorkers.regex(op, opts), nativeCtx.signal),
         ...(deps.hypaV3SeparatorLimits ? { separatorLimits: deps.hypaV3SeparatorLimits } : {}),
-        parse: (text) => services.parse(text, undefined),
-        parseChatML: (text) => parseChatML(text, (part) => services.parse(part, undefined)),
+        parse: (text) => evaluator.risuChatParser(text, { chatRef }),
+        parseChatML: (text) => parseChatML(text, (part) => evaluator.risuChatParser(part, { chatRef })),
         userName: () => scope.effectivePersona.name,
         progress: (payload) => {
             arg.onProgress?.(payload.open);
@@ -2729,7 +2729,7 @@ async function runSpeaker(arg: {
         if (!willResend) {
             const igp = evaluator.risuChatParser(db.igpPrompt ?? "", { chatRef });
             if (igp) {
-                const igpFormated = parseChatML(igp, (part) => services.parse(part, undefined));
+                const igpFormated = parseChatML(igp, (part) => evaluator.risuChatParser(part, { chatRef }));
                 let appended: string | undefined;
                 if (!igpFormated) {
                     // The tab hands the request `null` here and fails inside it.
