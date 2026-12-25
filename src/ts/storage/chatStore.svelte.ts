@@ -605,11 +605,13 @@ const deferred = new ChatWorkSet();
 class StaleChats extends SvelteSet<string> {
     override delete(key: string): boolean {
         recoveredOps.delete(key);
+        for (const reply of unstoredReplies) if (reply.startsWith(`${key}\u0000`)) unstoredReplies.delete(reply);
         return super.delete(key);
     }
 
     override clear(): void {
         recoveredOps.clear();
+        unstoredReplies.clear();
         super.clear();
     }
 }
@@ -645,7 +647,7 @@ const serverWatermarks = new Map<string, { generationId: string; seq: number }>(
 const storedGenerationText = new Map<string, { generationId: string; seq: number | undefined; text: string }>();
 /**
  * Messages (`messageKeyOf`) whose generation ended without a stored copy reaching the mirror, which had local
- * work: they show the stream until the read that the chat's stale mark asks for.
+ * work: they show the stream until the read that the chat's stale mark asks for, and go with that mark.
  */
 const unstoredReplies = new Set<string>();
 /**
