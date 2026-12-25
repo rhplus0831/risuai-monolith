@@ -35,3 +35,13 @@ export interface MultiModal {
     height?: number;
     width?: number;
 }
+
+/**
+ * Whether a file of a prompt is an address and not data. A provider loads an address itself, so a plugin could send what
+ * it has read to a server that the person did not allow. An address needs a colon, which bare base64 never has.
+ */
+export function isFileAddress(media: MultiModal): boolean {
+    const file: unknown = media.base64;
+    if (media.type === "signature" || file == null) return false;
+    return typeof file !== "string" || (!/^\s*data:/i.test(file) && file.includes(":"));
+}

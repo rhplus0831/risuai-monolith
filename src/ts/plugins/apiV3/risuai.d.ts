@@ -2427,7 +2427,8 @@ interface RisuaiPluginAPI {
     /**
      * Runs a request through a specified LLM model with given messages and options.
      * @param options - Options for the LLM request
-     * @param options.messages - Array of chat messages to send to the model
+     * @param options.messages - Array of chat messages to send to the model. Files in `multimodals` must be
+     *   data (`{ type: 'image', base64: 'data:image/png;base64,...' }`); a web address rejects the call
      * @param options.staticModel - Optional static model name to use (e.g., 'gpt-4')
      * @param options.mode - Request mode
      * @param options.allowPlugins - If true, allow any model with the Plugin format:

@@ -535,6 +535,41 @@ describe.each([
             ]);
         }
     });
+
+    it.each([
+        { file: "an address", base64: "https://files.example/cat.png?text=secret" },
+        { file: "an address that only a URL parser reads", base64: "\u0001h\nttps://files.example/cat.png" },
+        { file: "an object with an address", base64: { url: "https://files.example/cat.png" } },
+    ])("leaves out a picture that is $file and keeps those that are data", async ({ base64 }) => {
+        const pictures = ["data:image/png;base64,AAAA", "//uQxAAAAAAA"];
+        const { calls } = await run({
+            settings: { preset: { customAPIFormat: format } },
+            arg: {
+                ...prompt(),
+                formated: [
+                    {
+                        role: "user",
+                        content: "look",
+                        multimodals: [base64 as string, ...pictures].map((data) => ({ type: "image", base64: data })),
+                    },
+                ],
+            },
+            upstream: () =>
+                format === LLMFormat.OpenAICompatible ? chat("done") : json({ status: "completed", output: [] }),
+        });
+        expect(calls).toHaveLength(1);
+        if (format === LLMFormat.OpenAICompatible) {
+            expect(calls[0].body).toHaveProperty("messages.0.content", [
+                ...pictures.map((url) => ({ type: "image_url", image_url: { url, detail: "low" } })),
+                { type: "text", text: "look" },
+            ]);
+        } else {
+            expect(calls[0].body).toHaveProperty("input.0.content", [
+                { type: "input_text", text: "look" },
+                ...pictures.map((image_url) => ({ type: "input_image", image_url, detail: "low" })),
+            ]);
+        }
+    });
 });
 
 describe("OpenAI Chat multi-block tool text serialization", () => {

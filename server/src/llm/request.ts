@@ -12,7 +12,7 @@ import {
 } from "../../../shared/llm/modelSlots.ts";
 import { applyReverseProxyOverride } from "../../../shared/llm/reverseProxy.ts";
 import { forwardProfileRoots, maxContextOverrideOf } from "../../../shared/sections.ts";
-import type { OpenAIChat } from "../../../shared/openai.ts";
+import { isFileAddress, type OpenAIChat } from "../../../shared/openai.ts";
 import {
     withNoFallback,
     type BufferedResponse,
@@ -704,9 +704,13 @@ export async function requestChatDataMain(
 
     // Role merging appends media and thoughts. Isolate the mutable fields for this attempt while
     // sharing immutable strings, including the inlay payloads, with the outer retry loop.
+    // A file that is an address, which a plugin's replacer can add, is left out (`isFileAddress`).
     const prompt = arg.formated.map((message) => {
         const copy = { ...message };
-        if (Array.isArray(message.multimodals)) copy.multimodals = message.multimodals.map((media) => ({ ...media }));
+        if (Array.isArray(message.multimodals))
+            copy.multimodals = message.multimodals
+                .map((media) => ({ ...media }))
+                .filter((media) => !isFileAddress(media));
         if (Array.isArray(message.thoughts)) copy.thoughts = message.thoughts.slice();
         if (Array.isArray(message.attr)) copy.attr = message.attr.slice();
         return copy;

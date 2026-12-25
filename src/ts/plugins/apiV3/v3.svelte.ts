@@ -273,6 +273,7 @@ import { getModelInfoForMode } from "src/ts/model/modellist";
 import type { ModelModeExtended } from "src/ts/process/request/shared";
 import type { RegexScriptMode as ScriptMode } from "../../../../shared/scripts/regex.ts";
 import { supaMemoryOnCount } from "../../../../shared/characters.ts";
+import { isFileAddress, type OpenAIChat } from "../../../../shared/openai.ts";
 import { plainClone } from "../../../../shared/presets.ts";
 import { isPlainObject } from "../../../../shared/valueKinds.ts";
 import { mergeOwnerLore } from "../../../../shared/lore/overrides.ts";
@@ -5577,6 +5578,11 @@ export const makeRisuaiAPIV3 = (
             staticModel?: string;
             allowPlugins?: boolean;
         }) => {
+            if (options.messages.some((message) => message.multimodals?.some(isFileAddress))) {
+                throw new Error(
+                    "runLLMModel takes the files of a message as data (a data: URL), not as a web address: the provider would load it from a server that the user did not allow. Fetch the file and pass its data.",
+                );
+            }
             // With a target, the request is for its chat (refused when it is gone), and its plugin
             // hooks get that context. Only a hook's context can name a job callback as the parent.
             const context = targetContext();

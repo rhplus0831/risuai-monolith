@@ -361,6 +361,8 @@ replacers, script modes, body interceptors, `chatOutput`, providers and plugin M
   runs. Without a callback, idle B can send while A sends, subject to shared flush (`GenerationBlockedError`), binding
   and server refusals.
 - `sendChat` rejects `pluginmodel:::` ids. `runLLMModel` requires `allowPlugins: true` for Plugin format.
+- Files of a prompt go to a provider as data only. An address (`shared/openai.ts` `isFileAddress`) would be loaded by
+  the provider, so `runLLMModel` rejects it and the server's `requestChatDataMain` leaves it out of every request.
 - Before append, `sendChat` alerts and returns false on orphaned lore overrides, an incomplete binding
   (`checkServerJobBinding`) or `localSendRefusal`.
 
@@ -436,7 +438,8 @@ replacers, script modes, body interceptors, `chatOutput`, providers and plugin M
   decision, 2026-11-10, known-issues review.
 - The permissions leave ways out open. A plugin can start a download from a web address, or send its own frame to one:
   the host ends that plugin, but the request has left. In Chrome `<link rel="prerender">` sends a request that no policy
-  covers. Nor are name lookups and WebRTC covered. An allowed server receives whatever the plugin sends.
+  covers. Nor are name lookups and WebRTC covered. An allowed server receives whatever the plugin sends. A plugin with
+  `replacer` writes the provider's request (`registerBodyIntercepter`), which can name an address for it to load.
   `language.pluginPermissionLimits` tells the person.
 - `nativeFetch` uses `fetchNative` (userscript when available, else direct fetch) with client URL checks and per-host
   grants. Server DNS and redirect checks apply on `/proxy2` for `risuFetch`. Owner decision, 2026-12-11.

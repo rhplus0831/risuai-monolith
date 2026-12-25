@@ -1414,6 +1414,32 @@ describe("the host functions that forward the hook's target", () => {
         expect(calls[2][0]).not.toHaveProperty("pluginContext");
     });
 
+    it("runLLMModel refuses a file that is a web address before it sends anything, and takes one that is data", async () => {
+        const api = await makeApi();
+        const files: unknown[] = [];
+        api.addProvider("target", async (arg: any) => {
+            files.push(arg.prompt_chat[0].multimodals);
+            return { success: true, content: "reply" };
+        });
+        mainProfile("a").modelId = "pluginmodel:::target";
+        const ask = (base64: string) =>
+            api.runLLMModel({
+                mode: "model",
+                messages: [{ role: "user", content: "look", multimodals: [{ type: "image", base64 }] }],
+                allowPlugins: true,
+            });
+
+        await expect(ask("https://files.example/cat.png?text=secret")).rejects.toThrow(
+            /data: URL.*not as a web address/,
+        );
+        expect(vi.mocked(requestChatDataMain)).not.toHaveBeenCalled();
+        expect(files).toEqual([]);
+
+        const data = "data:image/png;base64,AAAA";
+        expect(await ask(data)).toMatchObject({ type: "success", result: "reply" });
+        expect(files).toEqual([[{ type: "image", base64: data }]]);
+    });
+
     it("getCurrentLorebookEntries snapshots the hook chat's merged owner lore, local lore, and module lore, not the selection's", async () => {
         const api = await makeApi();
         const entry = (id: string, content: string): loreBook => ({

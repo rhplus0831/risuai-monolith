@@ -112,6 +112,9 @@ strings, `streaming` carries a stream of cumulative response snapshots, and `mul
 The call skips the before/after request replacers. Plugin-format models require `allowPlugins: true`. When opting
 in, keep provider calls from routing back to themselves.
 
+A message can carry files in `multimodals`, such as `[{ type: "image", base64: "data:image/png;base64,..." }]`. They must
+be data. `runLLMModel` rejects a message with a web address there, and a request leaves out an address that a replacer adds.
+
 `sendChat(message)` runs the normal chat send for the hook's chat, the instance's fixed chat, or the selected
 chat, in that order. An empty string sends without appending a user message. The promise resolves to a boolean.
 Denied `sendChat` permission or a refused, failed, or stopped send can return `false`. The call rejects if the
