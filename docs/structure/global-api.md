@@ -47,6 +47,7 @@
 - `encodeMultilangString` prepends `data.xx` once, skips `xx` in the section loop and empty sections, and ignores
   prototype-pollution keys; `parseMultilangString` guards non-string inputs, preserves empty sections, consumes
   separator newlines so `xx` keeps exact preamble text, and ignores prototype-pollution keys.
+- Name an exported file after its record with `fileNamePart`, which replaces characters that a file system refuses.
 
 ### Alert queue
 

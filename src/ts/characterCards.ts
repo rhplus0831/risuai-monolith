@@ -20,6 +20,7 @@ import {
     blobToUint8Array,
     checkNullish,
     decryptBuffer,
+    fileNamePart,
     isKnownUri,
     selectFileByDom,
     sleep,
@@ -1888,14 +1889,8 @@ export async function exportCharacterCard(
         char.image = "";
         img = type === "png" ? await reencodeImage(img) : img;
         if (!arg.writer && type !== "json") {
-            const nameExt = {
-                png: ["Image File", "png"],
-                json: ["JSON File", "json"],
-                charx: ["CharX File", "charx"],
-                charxJpeg: ["CharX Embeded Jpeg", "jpeg"],
-            };
-            const ext = nameExt[type];
-            await (localWriter as LocalWriter).init(ext[0], [ext[1]]);
+            const extension = type === "charxJpeg" ? "jpeg" : type;
+            await (localWriter as LocalWriter).init(fileNamePart(char.name, "character"), [extension]);
         }
         const writer =
             type === "charx" || type === "charxJpeg"

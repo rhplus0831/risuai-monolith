@@ -293,6 +293,32 @@ describe("batched exports", () => {
         },
     );
 
+    it("names the file after the character or the module", async () => {
+        const h = await boot();
+        const names = [
+            ["Mira of the Mill", "Mira of the Mill"],
+            [' A/B\\C: "D" <E|F>?*\n ', "A_B_C_ _D_ _E_F____"],
+            [" ", null],
+        ] as const;
+        for (const [name, file] of names) {
+            h.init.mockClear();
+            for (const type of ["png", "charx", "charxJpeg"] as const) {
+                await h.cards.exportCharacterCard(character({ name }), type, { spec: "v3" });
+            }
+            const module = { ...moduleFixture([]), name };
+            await h.modules.exportModule({ ...module, icon: "assets/portrait.png" });
+            await h.modules.exportModuleLegacy(module);
+            expect(h.init.mock.calls).toEqual([
+                [file ?? "character", ["png"]],
+                [file ?? "character", ["charx"]],
+                [file ?? "character", ["jpeg"]],
+                [`${file ?? "module"}.module`, ["charx"]],
+                [file ?? "module", ["risum"]],
+            ]);
+        }
+        expect(alerts.error).not.toHaveBeenCalled();
+    });
+
     it("writes the fallback into an iconless CharX module without storing it as an asset", async () => {
         const h = await boot();
         const { fallback, fetch } = stubFallbackFetch();

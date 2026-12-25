@@ -694,6 +694,11 @@ export async function replaceAsync(
     return string.replace(pattern, () => replacements[i++]);
 }
 
+/** `value` in a file name: characters that a file system refuses become `_`. A blank value is `fallback`. */
+export function fileNamePart(value: string, fallback: string): string {
+    return value.replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_").trim() || fallback;
+}
+
 /** Removes nonempty <Thoughts> blocks, unwraps one enclosing lowercase json fence and trims whitespace. */
 export const jsonOutputTrimmer = (data: string) => {
     data = data.replace(/<Thoughts>(.+?)<\/Thoughts>/gms, "").trim();

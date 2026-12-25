@@ -242,12 +242,12 @@ import { settings } from "../storage/settingsViews.svelte";
 import { deferred } from "../storage/tests/fakeResourceServer";
 import { installFlatDatabase, installFlatDatabaseWithChats } from "../storage/tests/installFlatDatabase";
 import {
+    backupFileName,
     LoadLocalBackup,
     readFirstRecordName,
     SaveLocalBackup,
     SavePartialLocalBackup,
     SaveUpstreamLocalBackup,
-    upstreamBackupFileName,
 } from "./backuplocal";
 
 const encoder = new TextEncoder();
@@ -382,9 +382,9 @@ afterEach(() => {
 
 describe("saving local edits before a backup", () => {
     const saves = [
-        ["SaveLocalBackup", SaveLocalBackup],
-        ["SavePartialLocalBackup", SavePartialLocalBackup],
-        ["SaveUpstreamLocalBackup", SaveUpstreamLocalBackup],
+        ["SaveLocalBackup", SaveLocalBackup, "metatron-backup"],
+        ["SavePartialLocalBackup", SavePartialLocalBackup, "metatron-partial-backup"],
+        ["SaveUpstreamLocalBackup", SaveUpstreamLocalBackup, "RisuAI-backup"],
     ] as const;
 
     it.each(saves)("%s stops at the save deadline even if the write succeeds later", async (_name, save) => {
@@ -413,7 +413,7 @@ describe("saving local edits before a backup", () => {
         expect(requests).toEqual([]);
     });
 
-    it.each(saves)("%s writes the archive and names the refused chats", async (name, save) => {
+    it.each(saves)("%s writes the archive and names the refused chats", async (name, save, file) => {
         installFlatDatabaseWithChats({
             characters: [
                 {
@@ -449,6 +449,7 @@ describe("saving local edits before a backup", () => {
 
         await save();
 
+        expect(writer.names).toEqual([expect.stringMatching(new RegExp(`^${file}-\\d{4}-\\d{2}-\\d{2}$`))]);
         expect(written()).toEqual(bytes);
         expect(writer.close).toHaveBeenCalledTimes(1);
         expect(writer.abort).not.toHaveBeenCalled();
@@ -895,7 +896,7 @@ describe("SaveUpstreamLocalBackup (a RisuAI-compatible backup)", () => {
     });
 
     it("names the file by the local date", () => {
-        expect(upstreamBackupFileName(new Date(2026, 0, 5, 23, 59))).toBe("RisuAI-backup-2026-01-05");
+        expect(backupFileName("RisuAI-backup", new Date(2026, 0, 5, 23, 59))).toBe("RisuAI-backup-2026-01-05");
     });
 });
 

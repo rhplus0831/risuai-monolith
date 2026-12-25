@@ -1,6 +1,6 @@
 import { decode as decodeMsgpack, encode as encodeMsgpack } from "msgpackr/index-no-eval";
 import * as fflate from "fflate";
-import { decryptBuffer, encryptBuffer } from "src/ts/util";
+import { decryptBuffer, encryptBuffer, fileNamePart } from "src/ts/util";
 import { decodeRPack, encodeRPack } from "src/ts/rpack/rpack_js.js";
 import type { TranslatorPreset, TranslatorStepModel } from "../../../shared/settings.ts";
 import { isRecordId } from "../../../shared/ids.ts";
@@ -171,11 +171,6 @@ function isEncryptedTranslatorPresetFile(value: unknown): value is EncryptedTran
     );
 }
 
-function sanitizeFileNamePart(value: string): string {
-    const sanitized = value.replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_").trim();
-    return sanitized.length > 0 ? sanitized : "preset";
-}
-
 /**
  * The selected translator preset: the one whose id is `translatorPresetId`, else the first, else a
  * default (the server keeps the list nonempty and the id valid, so the fallbacks cover only another
@@ -338,5 +333,5 @@ export async function decodeTranslatorPresetFile(data: Uint8Array): Promise<Tran
 
 /** Keeps the `.risutl` suffix; forbidden name characters become `_`, whitespace is trimmed, blank uses `preset`. */
 export function getTranslatorPresetDownloadName(name: string): string {
-    return `translator_preset_${sanitizeFileNamePart(name)}.${translatorPresetFileExtension}`;
+    return `translator_preset_${fileNamePart(name, "preset")}.${translatorPresetFileExtension}`;
 }

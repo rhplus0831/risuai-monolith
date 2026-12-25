@@ -20,7 +20,7 @@ vi.mock(
             SavePartialLocalBackup: vi.fn(),
             SaveUpstreamLocalBackup: vi.fn(),
             readFirstRecordName: vi.fn(),
-            upstreamBackupFileName: vi.fn(),
+            backupFileName: vi.fn(),
             backupRefusedNote: vi.fn<typeof import("src/ts/drive/backuplocal").backupRefusedNote>(),
         }) satisfies typeof import("src/ts/drive/backuplocal"),
 );

@@ -180,7 +180,8 @@ async function downloadArchive(
     const read: { head: ArchiveHead | null; manifest?: BackupArchiveManifest } = {
         head: { chunks: [], bytes: 0, needed: 8 },
     };
-    const saved = await streamToFile(response, label, "Binary", (value) => {
+    const name = backupFileName(partial ? "metatron-partial-backup" : "metatron-backup");
+    const saved = await streamToFile(response, label, name, (value) => {
         if (!read.head) return;
         read.head.chunks.push(value);
         read.head.bytes += value.length;
@@ -414,10 +415,10 @@ function upstreamExportReportText(report: UpstreamExportReport, discarded: strin
     return lines.join("\n");
 }
 
-/** The file name (without `.bin`) of a RisuAI-compatible backup made at `date`: `RisuAI-backup-YYYY-MM-DD`, local time. */
-export function upstreamBackupFileName(date: Date = new Date()): string {
+/** The file name (without `.bin`) of a backup made at `date`: `<kind>-YYYY-MM-DD`, local time. */
+export function backupFileName(kind: string, date: Date = new Date()): string {
     const pad = (value: number) => String(value).padStart(2, "0");
-    return `RisuAI-backup-${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+    return `${kind}-${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
 
 /**
@@ -462,7 +463,7 @@ export async function SaveUpstreamLocalBackup() {
     try {
         alertWait(`${language.upstreamExport.downloading}...`);
         const response = await client.downloadUpstreamExport(prepared.token);
-        if (!(await streamToFile(response, language.upstreamExport.downloading, upstreamBackupFileName()))) {
+        if (!(await streamToFile(response, language.upstreamExport.downloading, backupFileName("RisuAI-backup")))) {
             return;
         }
     } catch (error) {

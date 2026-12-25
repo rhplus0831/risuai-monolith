@@ -5,6 +5,7 @@ import { decode as decodeMsgpack, encode as encodeMsgpack } from "msgpackr/index
 vi.mock("src/ts/util", () => ({
     encryptBuffer: async (data: Uint8Array) => data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength),
     decryptBuffer: async (data: Uint8Array) => data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength),
+    fileNamePart: (value: string, fallback: string) => `<${value}|${fallback}>`,
 }));
 
 // Identity RPack lets these assertions inspect and construct the unencoded msgpack containers.
@@ -58,11 +59,9 @@ describe("getCurrentTranslatorPresetFromState", () => {
 });
 
 describe("translator preset file codec", () => {
-    it("limits the picker to .risutl files and sanitizes the preset name for downloads", () => {
+    it("limits the picker to .risutl files and names a download after the preset", () => {
         expect(translatorPresetImportExtensions).toEqual(["risutl"]);
-        expect(getTranslatorPresetDownloadName("My/Translator:Preset")).toBe(
-            "translator_preset_My_Translator_Preset.risutl",
-        );
+        expect(getTranslatorPresetDownloadName("My/Preset")).toBe("translator_preset_<My/Preset|preset>.risutl");
     });
 
     // Identity codecs allow hand-built input and direct inspection of version and shape.

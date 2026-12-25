@@ -19,7 +19,7 @@ import {
 import type { customscript, loreBook } from "../storage/database.svelte";
 import { findChat, selectedChat } from "../storage/chatStore.svelte";
 import { LocalWriter, VirtualWriter } from "../globalApi.svelte";
-import { checkPersonaBinded, selectSingleFileHandle } from "../util";
+import { checkPersonaBinded, fileNamePart, selectSingleFileHandle } from "../util";
 import { loadAssetsInBatches, saveAssets } from "../storage/assetQueue";
 import { importModuleOverServer } from "../storage/moduleImportClient";
 import {
@@ -100,7 +100,7 @@ export async function exportModule(
             char.extentions ??= {};
             char.extentions["moduleNoneImage"] = true;
         }
-        await writer.init(module.name + ".module", ["charx"]);
+        await writer.init(fileNamePart(module.name, "module") + ".module", ["charx"]);
         const result = await exportCharacterCard(char, "charx", {
             spec: "v3",
             writer,
@@ -170,7 +170,7 @@ export async function exportModuleLegacy(
         if (main.byteLength > MAX_MODULE_MAIN_BYTES) throw new Error(language.moduleImportFileTooLarge);
         const mainbuf = await encodeRPack(main);
         if (writer instanceof LocalWriter) {
-            await writer.init(module.name, ["risum"]);
+            await writer.init(fileNamePart(module.name, "module"), ["risum"]);
         }
         const writeLength = async (len: number) => {
             const lenbuf = Buffer.alloc(4);
