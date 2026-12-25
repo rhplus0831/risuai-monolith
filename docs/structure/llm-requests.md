@@ -261,8 +261,8 @@
 - Settings and the Claude adapter use `resolveClaudeThinkingType`. With thinking off, send an explicit disabled mode for
   `claudeThinkingOnByDefault` models and omit the field otherwise.
 - Claude 4 to 4.6 refuse Temperature beside Top P. Their catalogue entries carry `claudeTemperatureOrTopP`, so
-  `keepOneSamplingValue` drops one slider's value, never a typed Additional Parameter. Custom flags replace the marker,
-  and Custom API and custom models have none.
+  `keepOneSamplingValue` drops one slider's value, never a typed Additional Parameter. Custom flags leave the marker in
+  place. Custom API and custom models have none.
 - Keep `applyAdditionalParameters` and `setObjectValue` aligned in both copies of `shared.ts`. See their comments for
   trusted syntax, override order and rejection of prototype paths.
 - Server adapters read `arg.ctx` and their arguments. Provider URLs resolve on the server, so `localhost` in Docker is
