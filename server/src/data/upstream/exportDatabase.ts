@@ -242,6 +242,7 @@ const ROOT_ONLY_PROFILE_FIELDS = new Set<string>([
 /** Character fields upstream's `character` and `groupChat` lack. */
 const METATRON_CHARACTER_FIELDS = [
     "customNotificationMessage",
+    "remoteMedia",
     "supaMemoryOnCount",
     "structuredMemoryLanguage",
     "structuredMemoryInstructions",

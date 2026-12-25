@@ -226,6 +226,18 @@ describe("importCharacterProcess creates the character through addCharacter", ()
         expect(JSON.stringify(record)).not.toContain("from the extension");
     });
 
+    it("a V3 card cannot bring its own permission to load media from a server", async () => {
+        const { cards, ids, added } = await boot();
+        const before = ids();
+        const remoteMedia = { allowed: ["card.example"], refused: [], quiet: true };
+        const card = cardV3("Sly", { remoteMedia }, { remoteMedia });
+        await cards.importCharacterProcess({ name: "card.json", data: encode(card) });
+        const { character, record } = await added(before);
+        expect(character.name).toBe("Sly");
+        expect(character).not.toHaveProperty("remoteMedia");
+        expect(JSON.stringify(record)).not.toContain("card.example");
+    });
+
     it("a card is prepared as a creation: the defaults, the time, the lore conversion; the record is the server's normalized text", async () => {
         const { cards, ids, added, fake, sync } = await boot();
         const before = ids();

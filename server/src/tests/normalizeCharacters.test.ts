@@ -45,6 +45,8 @@ const SINGLE_DEFAULTS = [
     "ttsMode",
 ];
 
+declare const answersOf: { remoteMedia?: unknown };
+
 describe("normalizeCharacter", () => {
     it("fills every default of a single character in a fixed order after its own fields, and leaves the input unchanged", () => {
         const input = { chaId: "c", extra: { nested: [1] } };
@@ -144,6 +146,29 @@ describe("normalizeCharacter", () => {
         expect(filled.desc).toBe("");
         expect(filled.name).toBe("");
         expect(nulls.desc).toBeNull();
+    });
+
+    it("keeps the answers about media servers as they are while they are in order, and repairs them otherwise", () => {
+        const answers = { allowed: ["pics.example:8080", "constructor"], refused: ["bad.example"], quiet: true };
+        for (const type of ["character", "group"]) {
+            expect((normalizeCharacter({ type, remoteMedia: answers }) as typeof answersOf).remoteMedia).toBe(answers);
+        }
+        expect(normalizeCharacter({})).not.toHaveProperty("remoteMedia");
+
+        const repaired = (remoteMedia: unknown) =>
+            (normalizeCharacter({ remoteMedia }) as typeof answersOf).remoteMedia;
+        // A server on both lists stays refused.
+        const mixed = { allowed: ["a.example", "b.example", "a.example", 5, ""], refused: ["b.example"], quiet: "yes" };
+        expect(repaired(mixed)).toEqual({ allowed: ["a.example"], refused: ["b.example"] });
+        for (const broken of ["a.example", ["a.example"], 1, { allowed: "a.example" }]) {
+            expect(repaired(broken), JSON.stringify(broken)).toEqual({ allowed: [], refused: [] });
+        }
+        const many = Array.from({ length: 101 }, (_, i) => `s${i}.example`);
+        expect(repaired({ allowed: many, refused: many.slice(0, 1) })).toEqual({
+            allowed: many.slice(1),
+            refused: many.slice(0, 1),
+        });
+        expect(repaired({ allowed: [], refused: many })).toEqual({ allowed: [], refused: many.slice(1) });
     });
 
     it("keeps own prototype-named keys, at the top level and nested", () => {

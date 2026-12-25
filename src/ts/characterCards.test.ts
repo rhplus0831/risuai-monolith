@@ -30,6 +30,12 @@ test("createBaseV3 does not export customNotificationMessage", () => {
     expect(JSON.stringify(card)).not.toContain("Dinner is ready");
 });
 
+test("createBaseV3 does not export which servers the character may load media from", () => {
+    const remoteMedia = { allowed: ["pics.example"], refused: ["bad.example"], quiet: true };
+    const card = createBaseV3({ ...staleCharacter(), remoteMedia } as character);
+    expect(JSON.stringify(card)).not.toMatch(/remoteMedia|pics\.example|bad\.example/);
+});
+
 test("createBaseV3 does not export a stale virtualscript", () => {
     const card = createBaseV3(staleCharacter());
     const risuai = card.data.extensions.risuai as Record<string, unknown>;

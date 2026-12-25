@@ -32,6 +32,7 @@ const local = {
     structuredMemoryLanguage: "ko",
     structuredMemoryInstructions: "Keep my timeline",
     customNotificationMessage: "Ready",
+    remoteMedia: { allowed: ["pics.example"], refused: [] },
     chats: [{ id: "chat" }],
     chatPage: 2,
     reloadKeys: 3,

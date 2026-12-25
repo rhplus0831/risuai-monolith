@@ -758,6 +758,46 @@ describe("v3 character setters and the memory turn-on count", () => {
     });
 });
 
+describe("v3 character setters and the servers a character may load media from", () => {
+    const answers = { allowed: ["pics.example"], refused: ["bad.example"] };
+    const card = (fields: Record<string, unknown> = {}) => ({
+        chaId: "c",
+        type: "character",
+        name: "C",
+        chatPage: 0,
+        chats: [{ id: "k", name: "K", note: "", localLore: [], message: [] }],
+        ...fields,
+    });
+    const stored = (index = 0) => characterList()[index] as any;
+
+    it("keeps the person's answers whatever the plugin hands back", async () => {
+        installDatabase({ characters: [card({ remoteMedia: answers })], pluginCustomStorage: undefined });
+        const api = await makeApi();
+        const own = { allowed: ["plugin.example"], refused: [] };
+        for (const change of [{ desc: "changed", remoteMedia: own }, { desc: "missing" }]) {
+            const { remoteMedia: _dropped, ...copy } = await api.getCharacterFromIndex(0);
+            await api.setCharacterToIndex(0, { ...copy, ...change });
+            expect(stored().desc).toBe(change.desc);
+            expect(stored().remoteMedia).toEqual(answers);
+        }
+        const copy = await api.getCharacterFromIndex(0);
+        await api.setDatabaseLite({ characters: [{ ...copy, desc: "listed", remoteMedia: own }] });
+        expect(stored().desc).toBe("listed");
+        expect(stored().remoteMedia).toEqual(answers);
+    });
+
+    it("cannot answer for a character that has not asked, or for a new one", async () => {
+        installDatabase({ characters: [card()], pluginCustomStorage: undefined });
+        const api = await makeApi();
+        const copy = await api.getCharacterFromIndex(0);
+        const added = card({ chaId: "new", name: "New", remoteMedia: answers });
+        await api.setDatabaseLite({ characters: [{ ...copy, desc: "edited", remoteMedia: answers }, added] });
+        expect(stored().desc).toBe("edited");
+        expect(stored(1).name).toBe("New");
+        for (const index of [0, 1]) expect("remoteMedia" in stored(index)).toBe(false);
+    });
+});
+
 describe("v3 DOM listener targets and cleanup", () => {
     let element: HTMLDivElement;
     let sibling: HTMLDivElement;

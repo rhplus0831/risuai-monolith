@@ -1,4 +1,5 @@
 import type { character, groupChat } from "./database.ts";
+import { normalizeMediaAnswers } from "./remoteMedia.ts";
 import type { ResourceConflict } from "./resources.ts";
 
 export const CHARACTER_TRASH_RETENTION_MS = 1000 * 60 * 60 * 24 * 3;
@@ -192,6 +193,7 @@ export const CHARACTER_SHAPE_FIELDS: readonly string[] = [
     "viewScreen",
     "inlayViewScreen",
     "oaiTTSConfig",
+    "remoteMedia",
 ];
 
 /**
@@ -202,6 +204,7 @@ export const CHARACTER_SHAPE_FIELDS: readonly string[] = [
  * Never touches `chats`, `chatPage`, `reloadKeys`, or `chaId`. A group's `characterTalks` and
  * `characterActive` are rebuilt when they are not lists as long as its `characters`.
  * A supplied `oaiTTSConfig.apiKey` is dropped; characters name write-only credentials instead.
+ * A supplied `remoteMedia` is put in order (`normalizeMediaAnswers`).
  * Idempotent. Throws `CharacterShapeError` for a group whose `characters` is set but not a list. Reads
  * only `CHARACTER_SHAPE_FIELDS` by value; keep that list current.
  */
@@ -213,6 +216,7 @@ export function normalizeCharacter<T extends character | groupChat | Record<stri
         delete clean.apiKey;
         out.oaiTTSConfig = clean;
     }
+    if (!missing(out.remoteMedia)) out.remoteMedia = normalizeMediaAnswers(out.remoteMedia);
     const fill = (defaults: Defaults) => {
         for (const [field, make] of defaults) {
             const catalogText = field === "name" || field === "creatorNotes";

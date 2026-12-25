@@ -97,6 +97,7 @@ async function boot() {
         structuredMemoryLanguage: "ko",
         structuredMemoryInstructions: "Head memory",
         customNotificationMessage: "Head notice",
+        remoteMedia: { allowed: ["pics.example"], refused: [] },
         notes: "Private notes",
         chatFolders: [{ id: "folder", name: "Private", color: "", folded: false }],
     });
@@ -476,6 +477,8 @@ describe("the chat's effective character", () => {
         expect(created.structuredMemoryLanguage).not.toBe("ko");
         expect(created.structuredMemoryInstructions).not.toBe("Head memory");
         expect(created.customNotificationMessage).not.toBe("Head notice");
+        // A new character asks again before it loads anything from another server.
+        expect(created.remoteMedia).toBeUndefined();
         expect(created.trashTime).toBeFalsy();
         expect(created.chats).toHaveLength(1);
         expect(created.chats[0]).toMatchObject({ name: "Chat 1", message: [] });

@@ -2721,6 +2721,7 @@ function applyPluginCharacter(
             chats,
             chatPage,
             supaMemoryOnCount: _theirs,
+            remoteMedia: _answers,
             lastInteraction: _derived,
             chatSummaries: _summaries,
             ...fields
@@ -2730,6 +2731,8 @@ function applyPluginCharacter(
         if (Object.hasOwn(current, "lastInteraction")) {
             fields.lastInteraction = current.lastInteraction;
         }
+        // Only the person says which servers a card may load files from.
+        if (current.remoteMedia !== undefined) fields.remoteMedia = current.remoteMedia;
         if (fields.supaMemory && !current.supaMemory) {
             fields.supaMemoryOnCount = supaMemoryOnCount(current) + 1;
         } else if (current.supaMemoryOnCount !== undefined) {
@@ -2855,7 +2858,7 @@ function applyPluginCharacters(
     const prepared = new Map(
         entries.flatMap((char, i) => {
             if (typeof char.chaId === "string" && existingIds.has(char.chaId)) return [];
-            const { chatSummaries: _summaries, ...fields } = char;
+            const { chatSummaries: _summaries, remoteMedia: _answers, ...fields } = char;
             const ready = prepareNewCharacter(withoutPluginPreservedChatKeys(fields), `characters[${i}]`);
             if (reservedIds.has(ready.chaId)) {
                 throw new MutationValidationError("characters", `a character with chaId ${ready.chaId} already exists`);

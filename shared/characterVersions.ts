@@ -91,8 +91,8 @@ export type CardSnapshotField = (typeof CARD_SNAPSHOT_FIELDS)[number];
 
 /**
  * The fields that stay the head's: identity and catalog state, and this server's own settings for the
- * character (speech, the VITS model, memory, the notification text). No snapshot holds them, and
- * `overlayCharacterVersion` leaves them the head's whatever card it applies.
+ * character (speech, the VITS model, memory, the notification text, the servers it may load files from). No
+ * snapshot holds them, and `overlayCharacterVersion` leaves them the head's whatever card it applies.
  * `structuredMemoryInstructions` is here although cards carry it: the writer's instructions belong to
  * the character's chats, not to one card.
  */
@@ -120,6 +120,7 @@ export const HEAD_LOCAL_CHARACTER_FIELDS = [
     "structuredMemoryLanguage",
     "structuredMemoryInstructions",
     "customNotificationMessage",
+    "remoteMedia",
 ] as const satisfies readonly (keyof character)[];
 
 export type HeadLocalCharacterField = (typeof HEAD_LOCAL_CHARACTER_FIELDS)[number];

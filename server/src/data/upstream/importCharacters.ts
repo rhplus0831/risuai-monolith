@@ -39,7 +39,8 @@ import { kindOf, ownCopy, PendingReport, setOwn, storedValue, tryNormalize } fro
  *   and `postHistoryInstructions` moved into the note of the chat at `chatPage` (else the first kept
  *   chat). Upstream's `checkNewFormat` repair of image paths runs for a database without `formatversion`.
  * - The record is the `characters` kind's normalizer output without `chats`, `chatPage`,
- *   `coldstorage`, `coldStoragedChats`, `realmId`, and `reloadKeys`. A character it refuses is left
+ *   `coldstorage`, `coldStoragedChats`, `realmId`, `reloadKeys`, and `remoteMedia` (no RisuAI file holds
+ *   it, and only the person may name servers to load files from). A character it refuses is left
  *   out with its chats (`invalid-character`).
  * - Ids: a valid `chaId` is kept by the first kept character holding it; a missing, invalid, or
  *   repeated one gets a new id. An invalid id held by one character only is rewritten where it is
@@ -79,7 +80,15 @@ const COLD_CHAT_HEADER = "COLDSTORAGE";
 /** The chat fields a cold chat's object payload carries (U `coldstorage.svelte.ts` `preLoadChat`). */
 const COLD_CHAT_FIELDS = ["message", "hypaV2Data", "hypaV3Data", "scriptstate", "localLore"];
 const TEMPORARY_IDS = new Set(["§temp", "§playground"]);
-const STRIPPED_FIELDS = ["chats", "chatPage", "coldstorage", "coldStoragedChats", "realmId", "reloadKeys"];
+const STRIPPED_FIELDS = [
+    "chats",
+    "chatPage",
+    "coldstorage",
+    "coldStoragedChats",
+    "realmId",
+    "reloadKeys",
+    "remoteMedia",
+];
 const INLAY_REFERENCE = /{{(?:inlay|inlayed|inlayeddata)::(.+?)}}/;
 const TOGGLE_PREFIX = "toggle_";
 /** The id a candidate character is checked under before its final id is known. */

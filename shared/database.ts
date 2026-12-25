@@ -18,6 +18,7 @@ import type { GenerationFigures, MessageGenerationCost, MessageTokenUsage } from
 import type { RisuModule } from "./modules.ts";
 import type { OocLog, OocSegment } from "./ooc.ts";
 import type { DeepReadonly } from "./readonly.ts";
+import type { MediaAnswers } from "./remoteMedia.ts";
 import type { OpenAIChat } from "./openai.ts";
 import type { RisuPlugin } from "./plugins.ts";
 import type { PromptItem, PromptSettings } from "./prompt.ts";
@@ -986,6 +987,8 @@ export interface character {
     nickname?: string;
     /** The completion notification's body for this character; local, never in a card. */
     customNotificationMessage?: string;
+    /** The servers this character may load files from; local, never in a card and never a plugin's to write. */
+    remoteMedia?: MediaAnswers;
     source?: string[];
     group_only_greetings?: string[];
     creation_date?: number;
@@ -1077,6 +1080,8 @@ export interface groupChat {
     nickname?: string;
     /** The completion notification's body for this group; local. */
     customNotificationMessage?: string;
+    /** The group's `remoteMedia` (see `character`). */
+    remoteMedia?: MediaAnswers;
     defaultVariables?: string;
     lowLevelAccess?: boolean;
     hideChatIcon?: boolean;

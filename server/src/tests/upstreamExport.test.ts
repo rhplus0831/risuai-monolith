@@ -924,10 +924,11 @@ describe("buildUpstreamDatabase: characters and chats", () => {
         const { db, report } = exportOf(await snapshotOf());
         const alice = characterNamed(db, "Alice");
         expect(alice).not.toHaveProperty("customNotificationMessage");
+        expect(alice).not.toHaveProperty("remoteMedia");
         expect(alice).not.toHaveProperty("supaMemoryOnCount");
         expect(excluded(report, "character-fields")).toMatchObject({
             count: 1,
-            examples: ["customNotificationMessage", "supaMemoryOnCount"],
+            examples: ["customNotificationMessage", "remoteMedia", "supaMemoryOnCount"],
         });
         // Upstream deletes a character trashed three days ago at boot; zero means not trashed.
         expect(characterNamed(db, "Bob").trashTime).toBe(NOW);

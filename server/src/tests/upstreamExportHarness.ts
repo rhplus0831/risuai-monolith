@@ -235,6 +235,7 @@ export function seedLibrary(w: Writer): void {
         oaiTTSConfig: { credentialId: "credTts", model: "tts-1", voice: "alloy" },
         globalLore: [{ key: "g", content: "global" }, null],
         customNotificationMessage: "Alice answered",
+        remoteMedia: { allowed: ["pics.example"], refused: [] },
         supaMemoryOnCount: 3,
         lastInteraction: 1000,
     });

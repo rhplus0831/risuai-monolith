@@ -130,6 +130,8 @@ function fixture(): Dict {
                 postHistoryInstructions: "PHI",
                 chatPage: 1,
                 ttsMode: "none",
+                // Only this app writes the field, so a file that holds it was made to grant itself a server.
+                remoteMedia: { allowed: ["file.example"], refused: [] },
                 globalLore: [{ key: "k", content: "<char> said @@end", bookVersion: 1, activationPercent: 50 }],
                 chats: [
                     {
@@ -249,7 +251,15 @@ describe("convertUpstreamDatabase: characters", () => {
         });
         for (const character of out.characters) {
             expect(character.data.chaId).toBe(character.id);
-            for (const field of ["chats", "chatPage", "coldstorage", "coldStoragedChats", "realmId", "reloadKeys"]) {
+            for (const field of [
+                "chats",
+                "chatPage",
+                "coldstorage",
+                "coldStoragedChats",
+                "realmId",
+                "reloadKeys",
+                "remoteMedia",
+            ]) {
                 expect(field in character.data, `${character.id}.${field}`).toBe(false);
             }
         }
