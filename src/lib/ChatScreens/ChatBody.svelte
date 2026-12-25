@@ -160,6 +160,11 @@
         /** Whether the row already owns a rendered translation choice when its body mounts. */
         explicitTranslation?: boolean;
         translated: boolean;
+        /**
+         * A press turned the translation on and it has not arrived yet. Without one, a text that a token limit cut
+         * off is not requested again (`translateHTML`'s `automatic`).
+         */
+        translationPressed?: boolean;
         translating: boolean;
         retranslate: boolean;
         renderRevision?: number;
@@ -211,6 +216,7 @@
         role,
         explicitTranslation = false,
         translated = $bindable(false),
+        translationPressed = $bindable(false),
         translating = $bindable(false),
         retranslate = $bindable(false),
         renderRevision = 0,
@@ -656,8 +662,10 @@
                     signal,
                     cacheOnly,
                     prefetched,
+                    !translationPressed,
                 );
                 signal?.throwIfAborted();
+                translationPressed = false;
                 observe(result);
                 return result;
             } finally {

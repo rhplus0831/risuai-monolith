@@ -545,8 +545,12 @@
     }
 
     let translationRun = 0;
+    /** The translate button was just turned on. Without that press, a text that was cut off is not requested again. */
+    let translationPressed = false;
     const translateSuggest = async (toggle: boolean, messages: readonly string[] | undefined) => {
         const run = ++translationRun;
+        const automatic = !translationPressed;
+        translationPressed = false;
         const snapshot = [...(messages ?? [])];
         const ref = currentChatRef();
         const chatKey = ref ? chatKeyOf(ref) : null;
@@ -559,7 +563,7 @@
 
         const batch = suggestionBatch(snapshot);
         if (batch) {
-            const result = await translate(batch, false);
+            const result = await translate(batch, false, undefined, undefined, automatic);
             if (!isCurrent()) return;
             const labels = result
                 .trim()
@@ -577,7 +581,7 @@
         // Never pair an ambiguous translated label with a send button.
         const translated: string[] = [];
         for (const message of snapshot) {
-            const result = await translate(message, false);
+            const result = await translate(message, false, undefined, undefined, automatic);
             if (!isCurrent()) return;
             translated.push(result);
         }
@@ -687,6 +691,7 @@
                         (toggleTranslate ? "text-green-500" : "text-textcolor")}
                     onclick={() => {
                         toggleTranslate = !toggleTranslate;
+                        translationPressed = toggleTranslate;
                     }}
                 >
                     <LanguagesIcon />

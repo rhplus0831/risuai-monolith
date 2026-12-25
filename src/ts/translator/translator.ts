@@ -3,6 +3,7 @@ import { auxSecretSet } from "../storage/auxSecrets";
 import { resolveDeepLXTarget } from "../../../shared/auxTargets.ts";
 import { parseFlagActions } from "../../../shared/scripts/regex.ts";
 import { hasRegexFields } from "../../../shared/scripts/regexRows.ts";
+import { FORWARDED_PRESET_KEYS } from "../../../shared/sections.ts";
 import { getModelInfoForMode } from "../model/modellist";
 import { type AnyClientCharacter } from "../storage/characterStore.svelte";
 import {
@@ -17,6 +18,7 @@ import {
     activePreset,
     activeModelPreset,
     readPresetFieldOf,
+    resolveModelSlot,
 } from "../storage/settingsViews.svelte";
 import { chatDisplayIds, type ChatContextIds } from "../storage/chatBinding.svelte";
 import { currentChatRef, type ChatRef } from "../storage/chatStore.svelte";
@@ -191,9 +193,16 @@ const memoryInFlight = new Map<string, MemoryTranslationFlight>();
 /**
  * Composer and suggestion calls share the pair cache, non-LLM provider slots and producers with renders.
  * A caller about to send the result can distinguish an alerted source-text fallback via `failure`.
+ * `automatic`: nobody asked for it now, so a text that was cut off keeps its source (`cutOffTranslations`).
  */
-export async function translate(text: string, reverse: boolean, signal?: AbortSignal, failure?: { failed: boolean }) {
-    return translateWithSlot(text, reverse, signal, undefined, failure);
+export async function translate(
+    text: string,
+    reverse: boolean,
+    signal?: AbortSignal,
+    failure?: { failed: boolean },
+    automatic?: boolean,
+) {
+    return translateWithSlot(text, reverse, signal, undefined, failure, automatic);
 }
 
 /**
@@ -210,6 +219,7 @@ async function translateWithSlot(
     signal?: AbortSignal,
     onFailure?: (error: unknown) => void,
     failure?: { failed: boolean },
+    automatic?: boolean,
 ): Promise<string> {
     signal?.throwIfAborted();
     const context = memoryTranslationContext();
@@ -252,6 +262,7 @@ async function translateWithSlot(
                     failure: created.failure,
                     provider: context.provider,
                     signal: producerSignal,
+                    automatic,
                 });
                 producerSignal.throwIfAborted();
                 // The cache key and every chunk's result come from the same provider snapshot.
@@ -332,6 +343,7 @@ export async function runTranslator(
         failure?: { failed: boolean };
         signal?: AbortSignal;
         provider?: TranslationProviderConfig;
+        automatic?: boolean;
     },
 ) {
     exarg?.signal?.throwIfAborted();
@@ -345,6 +357,7 @@ export async function runTranslator(
 
         translatorNote: exarg?.translatorNote ?? translatorNote(),
         signal: exarg?.signal,
+        automatic: exarg?.automatic,
         provider,
 
         // The LLM translator's preset, read once for every chunk of this call: a plain copy, since the
@@ -367,14 +380,19 @@ export async function runTranslator(
     const excludeThoughts = llm && arg.preset.excludeThoughts === true;
     const source = excludeThoughts ? stripTranslatorReasoning(text) : text;
     const failure = exarg?.failure ?? { failed: false };
-    const batchKey =
-        llm && source.includes("\n")
-            ? llmCacheKeyPrefix(llmTranslationContext({ ...arg, to: arg.to || "en" }), true) + text
-            : undefined;
+    const batchContext =
+        llm && source.includes("\n") ? llmTranslationContext({ ...arg, to: arg.to || "en" }) : undefined;
+    const batchKey = batchContext && llmCacheKeyPrefix(batchContext, true) + text;
+    let batchCutOffKey: string | undefined;
     if (batchKey) {
         const cached = await readLLMCacheEntry(batchKey);
         arg.signal?.throwIfAborted();
         if (cached !== null) return cached;
+        batchCutOffKey = cutOffTranslationKey(batchKey, batchContext);
+        if (keepsCutOffSource(batchCutOffKey, arg.automatic)) {
+            failure.failed = true;
+            return text;
+        }
     }
 
     const translateLines: typeof translateUnbatchedLines = llm
@@ -385,7 +403,7 @@ export async function runTranslator(
     try {
         const translated = await translateLines(source, async (chunk, group) => {
             batched ||= group !== undefined;
-            const chunkFailure = { failed: false };
+            const chunkFailure: LLMTranslationFailure = { failed: false };
             const result = await translateMain(chunk, {
                 ...arg,
                 inputPrepared: excludeThoughts,
@@ -395,6 +413,8 @@ export async function runTranslator(
             arg.signal?.throwIfAborted();
             if (chunkFailure.failed) {
                 failure.failed = true;
+                // The chunk's own entry would let the batch itself be requested again.
+                if (batched && chunkFailure.cutOff) rememberCutOffTranslation(batchCutOffKey);
                 if (batched || excludeThoughts) throw stopped;
             }
             if (!group && result.startsWith("ERR::")) {
@@ -518,9 +538,10 @@ async function translateMain(
         /** The text is already stripped of its reasoning blocks (`runTranslator`'s chunks). */
         inputPrepared?: boolean;
         /** Set when the LLM translator failed (it alerted and returned the text). */
-        failure?: { failed: boolean };
+        failure?: LLMTranslationFailure;
         /** Set when `text` holds a framed batch of the LLM translator. */
         group?: TranslationGroup;
+        automatic?: boolean;
     },
 ) {
     arg.signal?.throwIfAborted();
@@ -539,6 +560,7 @@ async function translateMain(
                 preset: arg.preset,
                 requestIds: arg.requestIds,
                 inputPrepared: arg.inputPrepared,
+                automatic: arg.automatic,
             }),
             false,
             arg.failure,
@@ -772,6 +794,8 @@ export function isExpTranslator() {
  * neither joins nor can be joined. Producers claim a per-key generation at regeneration or an ordinary
  * cache miss; a newer producer fences older writes even if it fails. Cache hits claim none, and generation state
  * is released when the key has no outstanding producers. Other LLM callers and editor writes are unchanged.
+ * `automatic`: nobody pressed for this render's translation, so a text that was cut off keeps its source
+ * (`cutOffTranslations`).
  */
 export async function translateHTML(
     html: string,
@@ -788,6 +812,7 @@ export async function translateHTML(
     signal?: AbortSignal,
     cacheOnly?: boolean,
     prefetchedCache?: { key: string; value: string },
+    automatic?: boolean,
 ): Promise<string> {
     signal?.throwIfAborted();
     if (!html) {
@@ -810,7 +835,7 @@ export async function translateHTML(
     // Use the same LLM context for the cache lookup and any subsequent translation.
     const llmContext =
         settings.memoryTranslateMedia.translatorType === "llm"
-            ? renderedLLMContext(cardRef, transform, exported?.owner)
+            ? { ...renderedLLMContext(cardRef, transform, exported?.owner), automatic }
             : null;
     const cacheKey = llmContext ? llmCacheKeyPrefix(llmContext) + html : null;
     let cached: string | null = null;
@@ -1043,6 +1068,8 @@ interface LLMTranslationContext {
      * A rendered translation takes the chat's display ids even when a different chat is selected.
      */
     requestIds: ChatlessRequestIds;
+    /** Nobody asked for this translation now: see `cutOffTranslations`. Not part of the cache key. */
+    automatic?: boolean;
 }
 
 /**
@@ -1107,6 +1134,7 @@ function llmTranslationContext(
         preset?: TranslatorPreset;
         requestIds?: ChatlessRequestIds;
         inputPrepared?: boolean;
+        automatic?: boolean;
     } = {},
 ): LLMTranslationContext {
     const preset = arg.preset ?? getCurrentTranslatorPreset();
@@ -1120,6 +1148,7 @@ function llmTranslationContext(
         from: arg.from ?? settings.memoryTranslateMedia.translatorInputLanguage,
         translatorNote: arg.translatorNote ?? translatorNote(),
         requestIds: arg.requestIds ?? chatlessRequestIds(),
+        automatic: arg.automatic,
     };
 }
 
@@ -1216,6 +1245,48 @@ export async function writeLLMCacheEntry(key: string, value: string): Promise<vo
         throw error;
     }
     renderedFallback.delete(key);
+}
+
+/** A token limit cut the translation off. */
+class CutOffTranslationError extends Error {}
+
+/** How a translation that gave the source back failed. */
+type LLMTranslationFailure = { failed: boolean; cutOff?: boolean };
+
+/**
+ * The texts whose last translation a token limit cut off (`cutOffTranslationKey`). Nothing is cached for them,
+ * so without this every redraw of the text would pay for the same answer: an automatic translation gives the
+ * source back until a press or a changed setting asks again. The oldest go first past the bound.
+ */
+const cutOffTranslations = new Set<string>();
+const MAX_CUT_OFF_TRANSLATIONS = 1000;
+
+/** What decides a text's answer: its cache key, the prompt preset (reasoning uses up the same limit), its models. */
+function cutOffTranslationKey(cacheKey: string, { steps, requestIds }: LLMTranslationContext): string {
+    const preset = FORWARDED_PRESET_KEYS.map((key) => readPresetFieldOf(requestIds, key));
+    const models = translatorStepsToRun(steps).map(({ model }) => {
+        try {
+            const profileId = model.mode === "profile" ? model.profileId : undefined;
+            return resolveModelSlot("translate", requestIds, undefined, profileId);
+        } catch {
+            // The model preset is gone, which the request itself reports.
+            return null;
+        }
+    });
+    return translationSourceHash(JSON.stringify([cacheKey, preset, models]));
+}
+
+/** Whether an automatic translation keeps its source. Any other request takes the place of the cut off one. */
+function keepsCutOffSource(key: string, automatic: boolean | undefined): boolean {
+    if (automatic && cutOffTranslations.has(key)) return true;
+    cutOffTranslations.delete(key);
+    return false;
+}
+
+function rememberCutOffTranslation(key: string) {
+    cutOffTranslations.add(key);
+    const [oldest] = cutOffTranslations;
+    if (cutOffTranslations.size > MAX_CUT_OFF_TRANSLATIONS) cutOffTranslations.delete(oldest);
 }
 
 type LLMFlight = {
@@ -1319,7 +1390,7 @@ async function translateLLM(
     context: LLMTranslationContext,
     regenerate = false,
     /** Set to failed when a step fails (the alert is shown and the text returned). */
-    failure?: { failed: boolean },
+    failure?: LLMTranslationFailure,
     signal?: AbortSignal,
     claim?: () => () => boolean,
     group?: TranslationGroup,
@@ -1332,6 +1403,15 @@ async function translateLLM(
         if (cacheMatch !== null) {
             return cacheMatch;
         }
+    }
+    // Read before the request: a setting that changes while it runs belongs to the next one.
+    const cutOffKey = cutOffTranslationKey(cacheKey, context);
+    if (keepsCutOffSource(cutOffKey, context.automatic && !regenerate)) {
+        if (failure) {
+            failure.failed = true;
+            failure.cutOff = true;
+        }
+        return text;
     }
     const isNewest = claim?.();
     async function publish(value: string) {
@@ -1404,7 +1484,7 @@ async function translateLLM(
                     const { name } = translatorStepsToRun(context.steps)[step.index - 1];
                     return {
                         text: rq.type === "success" ? rq.result : "",
-                        error: new Error(language.translationCutOff(name)),
+                        error: new CutOffTranslationError(language.translationCutOff(name)),
                     };
                 }
                 if (rq.type === "fail") {
@@ -1428,9 +1508,12 @@ async function translateLLM(
         signal?.throwIfAborted();
         // A blank batch is invalid framing. The line pipeline retries its chunks individually.
         if (group && error instanceof EmptyTranslationError) throw error;
+        const cutOff = error instanceof CutOffTranslationError;
+        if (cutOff) rememberCutOffTranslation(cutOffKey);
         alertError(error instanceof Error ? error.message : String(error));
         if (failure) {
             failure.failed = true;
+            failure.cutOff = cutOff;
         }
         return text;
     }

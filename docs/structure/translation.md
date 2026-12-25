@@ -169,6 +169,10 @@ language see [settings-i18n](settings-i18n.md).
   serialized save and overwrite notice.
 - After style placeholder restoration, `translateLLM` treats a blank result for nonblank pipeline input as an
   `EmptyTranslationError`. It alerts, returns the original input and skips cache publication.
+- Nothing is cached for a text that a token limit cut off. `translator.ts` remembers it in the page
+  (`cutOffTranslations`) with the settings that decide its request, so a redrawn row or a remounted suggestion strip
+  keeps the source without a request or a message. The Translate button, Retranslate and a changed setting request it
+  again.
 - With `playMessageOnTranslateEnd`, a successful rendered LLM request plays audio once when it publishes the result,
   even when several rows share the request. Cache hits and failures stay silent.
 - The toggle spinner and a running status line appear once `ChatBody`'s `translating` has lasted 300 ms

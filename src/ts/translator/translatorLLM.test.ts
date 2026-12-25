@@ -677,6 +677,54 @@ describe("the LLM translation", () => {
         expect(await exportLLMCacheAsJSON()).toEqual({});
     });
 
+    it("requests and reports a text that was cut off once, until someone asks again or a setting changes", async () => {
+        settings.translatorPresets.selectedId = "one";
+        request.requestChatData.mockResolvedValue({ type: "success", result: "Half a sen", endReason: "length" });
+        const draw = (regenerate: boolean, automatic: boolean) =>
+            translateHTML("Hello", false, "", -1, regenerate, null, undefined, false, undefined, automatic);
+        const label = (automatic: boolean) => translate("Hello", false, undefined, undefined, automatic);
+        /** Whether the call cost a request and a message, which come together. */
+        const costs = async (call: () => Promise<string>) => {
+            request.requestChatData.mockClear();
+            alerts.alertError.mockClear();
+            expect(await call()).toBe("Hello");
+            expect(alerts.alertError.mock.calls).toEqual(
+                request.requestChatData.mock.calls.map(() => [language.translationCutOff("Step 1")]),
+            );
+            return request.requestChatData.mock.calls.length;
+        };
+        expect(await costs(() => draw(false, true))).toBe(1);
+        expect(await costs(() => draw(false, true))).toBe(0);
+        // A suggestion's label with the same text is the same request.
+        expect(await costs(() => label(true))).toBe(0);
+        for (const asked of [() => draw(false, false), () => draw(true, true), () => label(false)]) {
+            expect(await costs(asked)).toBe(1);
+            expect(await costs(() => draw(false, true))).toBe(0);
+        }
+
+        const step = settings.translatorPresets.items[1].steps[0];
+        const profile = settings.modelProfiles[0];
+        for (const change of [
+            () => (step.maxResponse += 1),
+            () => (step.prompt += "!"),
+            () => (settings.memoryTranslateMedia.translator = "ja"),
+            // The translate slot names this profile.
+            () => (profile.modelId = "another-model"),
+            // Reasoning takes its tokens from the same limit.
+            () => (activePreset.reasonEffort = 2),
+        ]) {
+            change();
+            expect(await costs(() => draw(false, true))).toBe(1);
+            expect(await costs(() => draw(false, true))).toBe(0);
+        }
+
+        // Once it was finished, an emptied cache requests it like any other text.
+        succeed("Whole", "Whole again");
+        await expect(draw(false, false)).resolves.toBe("Whole");
+        await clearLLMCache();
+        await expect(draw(false, true)).resolves.toBe("Whole again");
+    });
+
     it("returns the source and alerts when a reply contains only reasoning", async () => {
         settings.translatorPresets.selectedId = "one";
         const source = "<p>The gate is open.</p>";
@@ -1090,6 +1138,26 @@ describe("protected-line LLM batches", () => {
         expect(contents()).toEqual([batchPrompt, "Other second"]);
         expect(alerts.alertError).toHaveBeenCalledExactlyOnceWith(language.translationCutOff("Step 1"));
         expect(store.size).toBe(0);
+    });
+
+    it("requests a batch with a cut off chunk once, until someone asks again", async () => {
+        const text = "first\n\nonce";
+        const cut = { type: "success", endReason: "length" };
+        for (const [automatic, runs] of [
+            [true, 1],
+            [true, 1],
+            [false, 2],
+            [true, 2],
+        ] as const) {
+            request.requestChatData
+                .mockReset()
+                .mockResolvedValueOnce({ ...cut, result: `${frameSegments("First")}\n\n<<SEG_1>>\nOn` })
+                .mockResolvedValueOnce({ ...cut, result: "On" });
+            const before = alerts.alertError.mock.calls.length;
+            await expect(translate(text, false, undefined, undefined, automatic)).resolves.toBe(text);
+            expect(alerts.alertError).toHaveBeenCalledTimes(runs);
+            expect(request.requestChatData).toHaveBeenCalledTimes(2 * (runs - before));
+        }
     });
 
     it("caches the reconstructed text separately and serves it without another request", async () => {

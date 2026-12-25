@@ -171,6 +171,9 @@ describe("suggestion translation ownership", () => {
     const labels = () =>
         [...target.querySelectorAll("button")].map((button) => button.textContent?.trim()).filter(Boolean);
 
+    /** The arguments after the text, of a translation that the chat's automatic translation asks for. */
+    const automatic = [false, undefined, undefined, true];
+
     it("translates the five default options together and keeps each label with its suggestion", async () => {
         const messages = ["One", "Two", "Three", "Four", "Five"];
         settings.memoryTranslateMedia.translator = "en";
@@ -196,8 +199,8 @@ describe("suggestion translation ownership", () => {
         open();
         await settle();
         expect(vi.mocked(translate).mock.calls).toEqual([
-            ["First", false],
-            [text, false],
+            ["First", ...automatic],
+            [text, ...automatic],
         ]);
     });
 
@@ -221,6 +224,28 @@ describe("suggestion translation ownership", () => {
         expect(labels()).toEqual(["Three", "Four"]);
     });
 
+    it("asks for a translation that was cut off again only when its button turns the translation on", async () => {
+        settings.memoryTranslateMedia.translator = "en";
+        setChatMeta(chatK, { suggestMessages: ["One"], autoTranslate: true });
+        open();
+        await settle();
+        const press = async () => {
+            target.querySelector<HTMLButtonElement>("button:has(.lucide-languages)")!.click();
+            flushSync();
+            await settle();
+        };
+        const askedAutomatically = () => vi.mocked(translate).mock.calls.map((call) => call[4]);
+        expect(askedAutomatically()).toEqual([true]);
+        await press();
+        await press();
+        expect(askedAutomatically()).toEqual([true, false]);
+        // That press was for that list.
+        setChatMeta(chatK, { suggestMessages: ["Two"] });
+        flushSync();
+        await settle();
+        expect(askedAutomatically()).toEqual([true, false, true]);
+    });
+
     it("keeps a previous chat's pending translation out of the selected chat's labels", async () => {
         const first = "[1] A first\n[2] A second";
         const second = "[1] B first\n[2] B second";
@@ -229,7 +254,7 @@ describe("suggestion translation ownership", () => {
         setChatMeta(chatN, { suggestMessages: ["B first", "B second"], autoTranslate: true });
         open();
         await settle();
-        expect(translate).toHaveBeenCalledWith(first, false);
+        expect(translate).toHaveBeenCalledWith(first, ...automatic);
 
         select(chatN);
         await settle();
@@ -253,7 +278,7 @@ describe("suggestion translation ownership", () => {
         await settle();
         resolve("Old first", "Translated old first");
         await settle();
-        expect(translate).toHaveBeenCalledWith("Old second", false);
+        expect(translate).toHaveBeenCalledWith("Old second", ...automatic);
 
         setChatMeta(chatK, { suggestMessages: ["New first", "New second"] });
         flushSync();

@@ -9,6 +9,7 @@ import { ArrowLeft, ArrowRight, Copy, Eye, GitBranch, Languages, Pencil, TrashIc
 import type { Chat as ChatRecord, StreamingDisplayOptimizationMode } from "../../../shared/database.ts";
 import { textHash } from "../../../shared/textHash.ts";
 import { translationSourceHash } from "../../../shared/translation/hash.ts";
+import { createTranslatorPreset } from "../../../shared/translatorPresets.ts";
 
 vi.mock("src/ts/alert", async (importOriginal) => {
     const { alertWait, alertClear } = await importOriginal<typeof import("src/ts/alert")>();
@@ -98,6 +99,8 @@ beforeEach(() => {
         personas: [],
         translator: "ko",
         translatorType: "llm",
+        translatorPresets: [createTranslatorPreset("Default", { id: "default" })],
+        translatorPresetId: "default",
         llmTranslationTarget: "message",
         theme: "standard",
         zoomsize: 100,
@@ -1239,9 +1242,13 @@ it.each([
 
 /**
  * The greeting with its translations in the browser cache, by the text they translate, the first one shown. The
- * test holds the model's answers.
+ * test holds the model's answers. The chat's `autoTranslate` turns the translation on, else a press does.
  */
-async function translatedGreeting(cached: Record<string, string>, greeting = Object.keys(cached)[0]) {
+async function translatedGreeting(
+    cached: Record<string, string>,
+    greeting = Object.keys(cached)[0],
+    autoTranslate = false,
+) {
     const entries = new Map<string, unknown>(
         Object.entries(cached).map(([text, translation]) => [llmTranslationCacheKey(text), translation]),
     );
@@ -1250,16 +1257,23 @@ async function translatedGreeting(cached: Record<string, string>, greeting = Obj
         entries.set(key, value);
         return value;
     });
-    const sent: { signal: AbortSignal | null; answer: (text: string) => void }[] = [];
+    const sent: { signal: AbortSignal | null; answer: (text: string, endReason?: "length") => void }[] = [];
     vi.spyOn(requests, "requestChatData").mockImplementation(
         (_arg, _model, signal = null) =>
             new Promise((resolve) => {
-                sent.push({ signal, answer: (result) => resolve({ type: "success", result }) });
+                sent.push({
+                    signal,
+                    answer: (result, endReason) =>
+                        resolve({ type: "success", result, ...(endReason && { endReason }) }),
+                });
             }),
     );
     vi.mocked(alertConfirm).mockResolvedValue(true);
     onTestFinished(() => void vi.mocked(alertConfirm).mockReset().mockResolvedValue(false));
-    await render("off", { messageId: undefined, idx: -1, firstMessage: true, message: greeting });
+    setChatMeta(ref, { autoTranslate });
+    const drawn = render("off", { messageId: undefined, idx: -1, firstMessage: true, message: greeting });
+    // An automatic translation holds the first render until the test answers it.
+    if (!autoTranslate) await drawn;
 
     const settle = async () => {
         // A finished retranslation ends on a 10 ms timer, and the row then renders once more.
@@ -1268,11 +1282,15 @@ async function translatedGreeting(cached: Record<string, string>, greeting = Obj
             flushSync();
         }
     };
-    target.querySelector<HTMLButtonElement>(".button-icon-translate")!.click();
-    await settle();
+    const toggle = async () => {
+        target.querySelector<HTMLButtonElement>(".button-icon-translate")!.click();
+        await settle();
+    };
+    await (autoTranslate ? settle() : toggle());
     return {
         sent,
         settle,
+        toggle,
         text: () => target.querySelector(".chattext")?.textContent?.trim(),
         cached: (text: string) => readLLMCacheEntry(llmTranslationCacheKey(text)),
         async press(label: string) {
@@ -1416,6 +1434,41 @@ it("ends a running retranslation when the translation is turned off", async () =
     expect(row.sent[0].signal?.aborted).toBe(true);
     expect(row.sent).toHaveLength(1);
     expect(row.text()).toBe("First greeting");
+});
+
+it.each([
+    ["automatic", true],
+    ["asked for", false],
+])("requests a cut off translation that was %s again after a press or a changed setting only", async (_label, auto) => {
+    const row = await translatedGreeting({}, "First greeting", auto);
+    const redraw = async () => {
+        ReloadGUIPointer.update((value) => value + 1);
+        await row.settle();
+    };
+    const expectCutOff = async (sent: number) => {
+        expect(row.sent).toHaveLength(sent);
+        row.sent[sent - 1].answer("첫 번", "length");
+        await row.settle();
+        await redraw();
+        expect(row.sent).toHaveLength(sent);
+        expect(row.text()).toBe("First greeting");
+    };
+    await expectCutOff(1);
+
+    await row.toggle();
+    expect(row.sent).toHaveLength(1);
+    await row.toggle();
+    await expectCutOff(2);
+
+    await row.press(language.retranslate);
+    await expectCutOff(3);
+
+    settings.translatorPresets.items[0].steps[0].maxResponse += 1000;
+    await redraw();
+    expect(row.sent).toHaveLength(4);
+    row.sent[3].answer("첫 번역");
+    await row.settle();
+    expect(row.text()).toBe("첫 번역");
 });
 
 it("retranslates a greeting once and shows the new translation", async () => {

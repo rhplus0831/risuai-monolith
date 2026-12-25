@@ -462,6 +462,8 @@
 
     let msgDisplay = $state("");
     let translated = $state(false);
+    /** A press turned the rendered translation on, and it has not arrived yet (`ChatBody`). */
+    let translationPressed = $state(false);
     /**
      * The text, translator preset and languages a rendered retranslation was asked for. While the row shows
      * something else (another greeting, say), the cached translation of that is not the one to replace.
@@ -1238,6 +1240,7 @@
         }
         explicitTranslation = true;
         translated = !translated;
+        translationPressed = translated;
         retranslateKey = null;
     }
 
@@ -2398,6 +2401,7 @@
                     role={role ?? null}
                     {explicitTranslation}
                     bind:translated
+                    bind:translationPressed
                     bind:translating
                     bind:retranslate={
                         () => retranslate,
