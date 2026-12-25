@@ -167,7 +167,9 @@ edits.
   address. `finishedRows` can show a body for another character, so it stays closed there and opens only in the page.
   Never store or send the closed form: `notrim` and `pretranslate` output, which translators get, is not closed.
 - Render creator notes, Realm listings and the hub notice with `literalStyles`. It leaves macros in their CSS as text:
-  an evaluated one can put the persona or chat messages into a `url()`. So their media stay open.
+  an evaluated one can put the persona or chat messages into a `url()`. So the media of listings and the notice stay
+  open. A plugin can write a card's notes, so in a chat (`chaId` of `MultiLangDisplay.svelte`) their media are closed
+  and asked about like a row's.
 - For custom GUI templates, `Chat.svelte` calls `risuChatParser` with `renderMode: "gui"`. `parseGuiHtml` keeps the
   owner's tags separate while evaluating CBS, then escapes the result once. Blocks can select and repeat elements. Text,
   classes and links can use substitutions. Keep CSS literal in `style` elements and attributes. To select styles with

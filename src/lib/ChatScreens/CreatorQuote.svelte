@@ -6,9 +6,10 @@
     interface Props {
         onRemove: () => void;
         quote: string;
+        chaId: string;
     }
 
-    let { onRemove, quote }: Props = $props();
+    let { onRemove, quote, chaId }: Props = $props();
 </script>
 
 <div class="chat-screen-content-width flex w-full justify-center mt-4 max-w-100vw">
@@ -19,6 +20,6 @@
                 <XIcon />
             </button>
         </h1>
-        <MultiLangDisplay value={quote} markdown={true} />
+        <MultiLangDisplay value={quote} markdown={true} {chaId} />
     </div>
 </div>

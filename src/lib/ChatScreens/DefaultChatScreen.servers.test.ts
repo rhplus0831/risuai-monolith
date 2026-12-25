@@ -3,7 +3,7 @@
 import { expect, it, vi } from "vitest";
 import { language } from "src/lang";
 import { shownServerDialog } from "src/ts/gui/tests/shownServerDialog";
-import { flushSync, mountComposer, selectChat, setupComposerTests } from "./tests/defaultChatScreenHarness";
+import { flushSync, mountComposer, selectChat, setupComposerTests, until } from "./tests/defaultChatScreenHarness";
 
 const { io, transcript, authFetch, tts } = await vi.hoisted(async () =>
     (await import("./tests/defaultChatScreenHarness")).createComposerMocks(vi),
@@ -25,6 +25,7 @@ vi.mock("src/ts/util", async (original) => ({
 }));
 
 setupComposerTests(io, transcript);
+vi.doUnmock("./CreatorQuote.svelte");
 
 // The bars above the transcript that ask about servers of the open chat's content.
 
@@ -65,4 +66,28 @@ it("asks about the server of an imported stylesheet, until another chat opens", 
     flushSync(() => selectChat("c", "b"));
     expect(shownServerDialog()).toBeUndefined();
     expect(bar()).not.toBeNull();
+});
+
+it("holds back what creator notes load from other servers until the chat's question allows it", async () => {
+    const ui = await mountComposer({
+        configureCharacter(head) {
+            head.creatorNotes = [
+                "![map](https://picture.example/a.png)",
+                '<p style="background:url(https://inline.example/b.png)">Inline</p>',
+                "<style>.sheet{background:url(https://sheet.example/c.png)}</style>",
+            ].join("\n\n");
+        },
+    });
+    const { answerMedia, mediaQuestion } = await import("src/ts/parser/remoteMediaTrust.svelte");
+    const notes = () => ui.target.querySelector(".prose")!.innerHTML;
+    const loading = () => notes().match(/https:\/\/[a-z.]+/g);
+    await until(() => notes().includes("Inline"));
+    expect(loading()).toBeNull();
+    const asked = mediaQuestion("c").map(({ server }) => server);
+    expect(asked.sort()).toEqual(["inline.example", "picture.example", "sheet.example"]);
+
+    answerMedia("c", ["picture.example"], ["inline.example", "sheet.example"]);
+    flushSync();
+    expect(loading()).toEqual(["https://picture.example"]);
+    expect(mediaQuestion("c")).toEqual([]);
 });

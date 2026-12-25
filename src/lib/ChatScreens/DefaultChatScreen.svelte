@@ -3697,7 +3697,11 @@
                     </div>
                 {/if}
                 {#if !holdGreeting && !currentCharacter.removedQuotes && currentCharacter.creatorNotes.length >= 2 && !quoteDismissed}
-                    <CreatorQuote quote={currentCharacter.creatorNotes} onRemove={dismissQuote} />
+                    <CreatorQuote
+                        quote={currentCharacter.creatorNotes}
+                        chaId={currentCharacter.chaId}
+                        onRemove={dismissQuote}
+                    />
                 {/if}
             {/if}
 

@@ -3,14 +3,18 @@
     import { ColorSchemeTypeStore } from "src/ts/gui/colorscheme";
     import { ParseMarkdown } from "src/ts/parser/parser.svelte";
     import { cssImportTrust } from "src/ts/parser/cssImportTrust.svelte";
+    import { holdsClosedMedia } from "src/ts/parser/remoteMedia";
+    import { loadsUnasked, mediaGate, openMedia } from "src/ts/parser/remoteMediaTrust.svelte";
     import { parseMultilangString, toLangName } from "src/ts/util";
 
     interface Props {
         value: string;
         markdown?: boolean;
+        /** The character whose notes these are: their files load as its chats' files do, after the person's answer. */
+        chaId?: string;
     }
 
-    let { value, markdown = false }: Props = $props();
+    let { value, markdown = false, chaId }: Props = $props();
     let valueObject: { [code: string]: string } = $derived(parseMultilangString(value));
 
     let userLang = $derived(settings.ui.language);
@@ -38,8 +42,11 @@
         void cssImportTrust.cssImportPolicyVersion;
         // Realm listings and creator notes come from strangers: a macro filled in there could carry the user's
         // persona or chat to the author's server in an image URL.
-        return ParseMarkdown(text, null, "normal", -1, {}, undefined, undefined, { literalStyles: true });
+        // A plugin can write a character's notes and put what it has read into an address, so theirs are closed.
+        const mayLoad = chaId === undefined ? null : loadsUnasked;
+        return ParseMarkdown(text, null, "normal", -1, {}, undefined, undefined, { literalStyles: true, mayLoad });
     }
+    const gate = $derived(chaId === undefined ? undefined : mediaGate(chaId));
 </script>
 
 <div class="flex flex-col">
@@ -78,7 +85,20 @@
             class:prose-invert={$ColorSchemeTypeStore !== "light"}
         >
             {#await renderMarkdownNotes(valueObject[selectedLang]) then md}
-                {@html md}
+                {#if holdsClosedMedia(md) && gate}
+                    <!-- With another answer the media go in closed again. `prose` drops the outer margins of its own
+                         children only. -->
+                    {#key `${gate.key} ${md}`}
+                        <div
+                            class="[&>:first-child]:mt-0 [&>:last-child]:mb-0"
+                            {@attach (root) => openMedia(root, gate)}
+                        >
+                            {@html md}
+                        </div>
+                    {/key}
+                {:else}
+                    {@html md}
+                {/if}
             {/await}
         </div>
     {:else}
