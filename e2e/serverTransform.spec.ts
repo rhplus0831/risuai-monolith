@@ -14,7 +14,7 @@ import type { TransformResponse } from "../shared/transform.ts";
 //   re-rendered every row before the fix: their HTML was rebuilt and an open `<details>`
 //   closed); while it streams it is the streaming message with the configured mode, which "strong"
 //   shows without markdown and the others parse;
-// - a locked row with no stream chunk keeps its last body, shows a spinner on remount, and transforms once on unlock;
+// - a locked row with no stream chunk keeps its last body, also when it is reloaded, and transforms once on unlock;
 // - "Re-render" asks again for that message only, bypassing the cache;
 // - switching back to a chat shows its unchanged rows' confirmed text before the answer, which
 //   confirms them in `same` without downloading their text;
@@ -339,7 +339,7 @@ for (const mode of ["off", "balanced", "strong"] as const) {
     });
 }
 
-test("a non-last locked row without a stream chunk keeps its body, shows a spinner on remount, and transforms once on unlock", async ({
+test("a non-last locked row without a stream chunk keeps its body, also when it is reloaded, and transforms once on unlock", async ({
     context,
     baseURL,
 }) => {
@@ -367,7 +367,7 @@ test("a non-last locked row without a stream chunk keeps its body, shows a spinn
     );
     await expect(body).toContainText("HELLO u2 [lua2]");
 
-    // A remount has no previously rendered body to keep.
+    // A reload mounts the row anew. It goes on showing what it showed, and asks for nothing.
     const originalRow = await lockedRow.elementHandle();
     await page.evaluate(async () => {
         const { ReloadChatPointer, reloadChatKey } = await import("/src/ts/stores.svelte.ts");
@@ -376,9 +376,9 @@ test("a non-last locked row without a stream chunk keeps its body, shows a spinn
     });
     await expect.poll(() => originalRow.evaluate((element) => element.isConnected)).toBe(false);
     await originalRow.dispose();
-    await expect(spinner).toBeVisible();
     await page.waitForTimeout(1000);
-    await expect(body).not.toContainText(/Hello u2/i);
+    await expect(body).toContainText("HELLO u2 [lua2]");
+    await expect(spinner).toHaveCount(0);
     expect(targeted(s, from)).toEqual([]);
 
     await page.evaluate(
