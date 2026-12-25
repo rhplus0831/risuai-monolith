@@ -325,10 +325,11 @@ starts at the same chat revision. Each run keeps its own provider settings, dead
 
 ### Input translation
 
-[Composer input](chat-pipeline.md#composer-and-drafts) in either box supersedes the previous timer or subscription.
-`createInputTranslation` waits 300 ms for Google. DeepL, DeepLX and LLM clear the translation box on forward edits and
-wait 1.5 s for reverse edits. New non-LLM producers share the rendered translation slots in `translateWithSlot`.
-`appendFile` keeps file tags and copied suggestions behind the main box's translated text.
+[Composer input](chat-pipeline.md#composer-and-drafts) in either box supersedes the previous timer or subscription,
+unless a send waits and the text is still the one of its press. `createInputTranslation` waits 300 ms for Google. DeepL,
+DeepLX and LLM clear the translation box on forward edits and wait 1.5 s for reverse edits. New non-LLM producers share
+the rendered translation slots in `translateWithSlot`. `appendFile` keeps file tags and copied suggestions behind the
+main box's translated text.
 
 Its reactive `running` (the provider request, not the debounce) and `sendWaiting` describe only the current run.
 `DefaultChatScreen.svelte` spins the translation box's icon once `running` has lasted 300 ms, and then shows

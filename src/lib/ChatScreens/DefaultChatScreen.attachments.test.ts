@@ -221,6 +221,23 @@ it.each(["an edit", "another chat", "another persona", "another picture", "a rem
     },
 );
 
+it("sends after the upload even if the keyboard reports the same text once more after the press", async () => {
+    const ui = await mountHookComposer({ configureChat: () => {} });
+    const uploads = await holdUploads();
+    pastePicture(ui);
+    await until(() => uploads.length === 1);
+    ui.type("Look at this.");
+    pressSend(ui);
+    await settle();
+    ui.type("Look at this.");
+    await settle();
+    uploads[0].resolve("photo");
+    await until(() => attachments(ui) === 1 || sentTexts().length > 0);
+    await settle();
+    expect(sentTexts()).toEqual(["Look at this.{{inlayed::photo}}"]);
+    expect(ui.input().value).toBe("");
+});
+
 it.each(["edits", "discards"] as const)("ends a waiting Send Draft when the person %s the Draft", async (change) => {
     const ui = await mountHookComposer();
     const uploads = await holdUploads();

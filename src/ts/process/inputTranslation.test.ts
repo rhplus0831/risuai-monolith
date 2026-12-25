@@ -320,6 +320,51 @@ describe("input translation", () => {
         expect(message).not.toHaveBeenCalled();
     });
 
+    it("neither ends a waiting send nor translates again when an input event leaves the text as it was", async () => {
+        for (const { experimental, reverse } of translatingModes) {
+            const h = draft(experimental);
+            const file = upload(h);
+            const pending = h.runner.run(reverse);
+            await h.finishDebounce();
+            const send = vi.fn();
+            h.runner.sendTranslated(send);
+            const repeat = async () => {
+                void h.runner.run(reverse);
+                await h.finishDebounce();
+                expect(h.translate).toHaveBeenCalledOnce();
+            };
+            await repeat();
+            h.translations[0].resolve("Translated");
+            await pending;
+            expect(h.state.text[reverse ? "main" : "translation"]).toBe("Translated");
+            await repeat();
+            file.resolve("file");
+            await file.attached;
+            expect(send).toHaveBeenCalledOnce();
+        }
+    });
+
+    it("retries a failed translation for the press that replaces a waiting Send Draft", async () => {
+        const h = draft(false);
+        const file = upload(h);
+        const failing = h.runner.run(true);
+        await h.finishDebounce();
+        h.translations[0].reject(new Error("provider down"));
+        await failing;
+        const [reviewedDraft, message] = [vi.fn(), vi.fn()];
+        h.runner.sendTranslated(reviewedDraft, false);
+        h.runner.sendTranslated(message);
+        await h.finishDebounce();
+        expect(h.translate).toHaveBeenCalledTimes(2);
+        file.resolve("file");
+        await file.attached;
+        expect(message).not.toHaveBeenCalled();
+        h.translations[1].resolve("Translated");
+        await vi.waitFor(() => expect(message).toHaveBeenCalledOnce());
+        expect(h.state.text.main).toBe("Translated");
+        expect(reviewedDraft).not.toHaveBeenCalled();
+    });
+
     it.each([
         { press: "the text that has just gone out", more: "", notices: 0 },
         { press: "more text", more: " and more", notices: 1 },

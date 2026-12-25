@@ -242,6 +242,7 @@ export function createInputTranslation(deps: InputTranslationDependencies) {
             deps.getText("translation") === retry.source &&
             deps.getText("main") === retry.destination
         ) {
+            waiting = undefined;
             void run(true);
         }
         const awaited = translated && active?.reverse ? active : undefined;
@@ -273,6 +274,8 @@ export function createInputTranslation(deps: InputTranslationDependencies) {
     }
 
     async function run(reverse: boolean) {
+        // An `input` event can leave the text of the press as it was, for example when a composition ends after it.
+        if (heldSend()) return;
         const chatKey = deps.getChatKey();
         const previous = reverseDrafts.get(chatKey);
         waiting = undefined;
