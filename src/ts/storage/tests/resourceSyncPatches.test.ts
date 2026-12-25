@@ -818,6 +818,67 @@ describe("lost acknowledgements", () => {
         await vi.advanceTimersByTimeAsync(2000);
         expect(fake.batchCount()).toBe(2);
     });
+    it("keeps what was written in a character whose create got no answer, beside another device's change of it", async () => {
+        const { fake, sync, live, characterStore, character, record, agree, noNotice } = await boot();
+        const chats = await import("../chatStore.svelte");
+        live.paused = true;
+        fake.dropNextBatchResponse = true;
+        const id = characterStore.addCharacter({
+            name: "New",
+            type: "character",
+            chats: [{ id: "first", name: "First", note: "", localLore: [], message: [] }],
+        } as any);
+        const flushing = sync.flushResources();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(record("characters", id).name).toBe("New");
+        fake.set("characters", id, { ...record("characters", id), name: "theirs" });
+        character(id).desc = "typed";
+        chats.appendMessage({ chaId: id, chatId: "first" }, { role: "user", data: "written", chatId: "m1" });
+        expect(await settleFlush(flushing)).toEqual({ discarded: [], refused: [] });
+        expect(await sync.flushResources()).toEqual({ discarded: [], refused: [] });
+        expect(record("characters", id)).toMatchObject({ name: "theirs", desc: "typed" });
+        expect(fake.texts(id, "first")).toEqual(["written"]);
+        agree("characters", id);
+
+        const second = chats.createChat(id, { name: "Second", message: [] } as any);
+        expect(await sync.flushResources()).toEqual({ discarded: [], refused: [] });
+        expect(fake.order(id)!.ids).toEqual(chats.chatList(id).map((chat) => chat.id));
+        expect(fake.chat(id, second.id!)).not.toBeNull();
+        noNotice();
+    });
+    it("keeps the playground chats of both devices when the create here never arrived", async () => {
+        const { fake, sync, live, characterStore, record, agree, noNotice } = await boot();
+        const chats = await import("../chatStore.svelte");
+        const id = "§playground";
+        const blank = { chaId: id, name: "", type: "character" };
+        const chat = (id: string) => ({ id, name: "Chat 1", note: "", localLore: [], message: [] });
+        live.paused = true;
+        fake.failNext = { status: 0, times: 1, match: (path) => path === "/api/resources/batch" };
+        characterStore.addCharacter({ ...blank, chats: [chat("mine")] } as any);
+        const flushing = sync.flushResources();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(fake.record("characters", id)).toBeNull();
+        fake.store.applyChanges({
+            ops: [{ kind: fake.kind("characters"), id, baseRevision: null, data: blank }],
+            chats: [
+                {
+                    characterId: id,
+                    chatId: "theirs",
+                    baseRevision: null,
+                    ops: [{ op: "create", chat: chat("theirs") } as any],
+                },
+            ],
+        });
+        fake.set("characters", id, { ...record("characters", id), name: "assistant" });
+        chats.appendMessage({ chaId: id, chatId: "mine" }, { role: "user", data: "written", chatId: "m1" });
+        expect(await settleFlush(flushing)).toEqual({ discarded: [], refused: [] });
+        expect(await sync.flushResources()).toEqual({ discarded: [], refused: [] });
+        expect(record("characters", id).name).toBe("assistant");
+        expect(fake.texts(id, "mine")).toEqual(["written"]);
+        expect(fake.order(id)!.ids.toSorted()).toEqual(["mine", "theirs"]);
+        agree("characters", id);
+        noNotice();
+    });
     it("takes the feed echo of a lost write as the saved base: more typing goes as one patch on its revision, no 409, no notice", async () => {
         const { fake, sync, character, record, revision, ops, reads, agree, noNotice } = await boot();
         const element = character("c");

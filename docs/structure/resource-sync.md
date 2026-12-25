@@ -128,6 +128,10 @@ wrappers.
   server's mark back. Membership alone proves nothing. Reorders wait behind uncertain creates and deletes for the
   acknowledged order revision or a successful `listRefresh`, including after a confirmed-absent delete. See
   [expiry](#limitations).
+- A character that another writer changed since its lost create confirms that create too, because its id is its own (the
+  playground's is shared, but starts from the same text). `recoverConflictedWork` merges on the sent text and queues
+  `listRefresh`. A record that every device creates under one name, such as `pluginStorage`, confirms nothing and merges
+  against an empty base.
 - `noteInDoubt`, `resendInDoubt` and `adoptInDoubt` replay records before newer edits. See `inDoubt` for advancing the
   saved base without replacing the local mirror. Eligible record deletes retry while persisted and locally absent.
 

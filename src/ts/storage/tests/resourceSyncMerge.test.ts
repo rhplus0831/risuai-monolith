@@ -1806,6 +1806,22 @@ describe("edits after a save whose answer was lost, while another device saves t
         });
     });
 
+    it("keeps the first plugin data of both devices when the save here never arrived", async () => {
+        const { fake, sync } = await boot({ prepare: (fake) => fake.delete("pluginStorage", "main") });
+        const store = await import("../pluginStorageStore.svelte");
+        fake.failNext = { status: 0, times: 1, match: (path) => path === "/api/resources/batch" };
+        store.setPluginStorageItem("ours", 1);
+        const flushing = sync.flushResources();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(fake.get("pluginStorage", "main")).toBeNull();
+        // Every device creates this record under the same name: one that is there says nothing of the save here.
+        for (const theirs of [1, 2]) fake.set("pluginStorage", "main", { _pluginStorage: { theirs } });
+        expect(await settleFlush(flushing)).toEqual({ discarded: [], refused: [] });
+        await sync.flushResources();
+        expect(fake.data("pluginStorage", "main")).toEqual({ _pluginStorage: { theirs: 2, ours: 1 } });
+        expect(alerts.normal).not.toHaveBeenCalled();
+    });
+
     it("tells the plugins which of their values gave way to the other device's, and only those", async () => {
         const row = rows["a plugin's data"];
         const discards: unknown[] = [];

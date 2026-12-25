@@ -5172,6 +5172,19 @@ async function recoverConflictedWork(
                 gaveWay.unsaved ||= unsaved;
             });
         inDoubt.delete(key);
+        if (
+            lost &&
+            doubt.baseRevision === null &&
+            item.kind === RESOURCE_KIND.characters &&
+            item.revision !== null &&
+            !persisted.has(key)
+        ) {
+            // A new character's id is its own, so one that is there is this client's create, changed by another writer
+            // since. (The playground's id is shared, but it starts from the same text.) What was typed here merges on
+            // it, and its chat list is read as after an answer.
+            persisted.set(key, { revision: item.revision, text: doubt.text, parts: doubt.parts });
+            queueCharacterRefresh(item.id, "listRefresh");
+        }
         if (mergeConcurrentChange(item, key, lost)) {
             if (gaveWay.unsaved) {
                 // The value may never have reached the server: a discard, although the rest was merged.
