@@ -75,8 +75,8 @@ type LineView = {
     character?: ResolvedEffectiveCharacter["character"];
 };
 
-async function processPinnedCommands(command: string, ref: ChatRef | null) {
-    let pipe: string | undefined = "";
+/** The commands of a line as written, cut at each `|` that separates two (`processMultiCommand`). */
+function splitLine(command: string): string[] {
     const splited: string[] = [];
     let lastIndex = 0;
     let quoteDepth = false;
@@ -94,6 +94,23 @@ async function processPinnedCommands(command: string, ref: ChatRef | null) {
         }
     }
     splited.push(command.slice(lastIndex));
+    return splited;
+}
+
+/** Whether a typed line consists of known commands only. Any other line is sent as text. */
+export function isCommandLine(line: string): boolean {
+    return (
+        line.startsWith("/") &&
+        splitLine(line).every((part) => {
+            const command = part.trim();
+            return isRetiredMultisend(command) || commandNames.has(commandParser(command, "").commandName);
+        })
+    );
+}
+
+async function processPinnedCommands(command: string, ref: ChatRef | null) {
+    let pipe: string | undefined = "";
+    const splited = splitLine(command);
     const view: LineView = {
         ids: null,
         shown: ref && splited.some(worksFromEnd) ? { last: findChat(ref)?.message.at(-1)?.chatId } : null,

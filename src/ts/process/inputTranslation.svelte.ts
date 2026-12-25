@@ -51,9 +51,16 @@ type TranslationRun = {
 
 /**
  * `key` is the chat of the press. `translated`: it waits for the reverse translation too, not only for files.
- * `submission` is the composer (`getSubmission`) at the press, with what has arrived for the send since.
+ * `command` tells whether the main box holds slash commands, which wait for no file. `submission` is the composer
+ * (`getSubmission`) at the press, with what has arrived for the send since.
  */
-type WaitingSend = { send: () => unknown; key: string | null; translated: boolean; submission?: string };
+type WaitingSend = {
+    send: () => unknown;
+    key: string | null;
+    translated: boolean;
+    command: () => boolean;
+    submission?: string;
+};
 
 /** What the loader of picked or pasted files (`postChatFile`) gets from the composer that waits for them. */
 export type AttachmentWait = {
@@ -170,7 +177,8 @@ export function createInputTranslation(deps: InputTranslationDependencies) {
 
     /** Sends what waits once its translation and the files are in. */
     function release() {
-        if (!waiting || (waiting.translated && active?.reverse) || filesArriving(deps.getChatKey())) return;
+        if (!waiting || (waiting.translated && active?.reverse)) return;
+        if (filesArriving(deps.getChatKey()) && !waiting.command()) return;
         const send = heldSend();
         if (!send) return loseSend();
         waiting = undefined;
@@ -215,9 +223,10 @@ export function createInputTranslation(deps: InputTranslationDependencies) {
 
     /**
      * Skip the remaining delay or join the pending reverse request. A failed draft retries on the next press.
-     * Files on their way are awaited too; without `translated` only they are. The last press counts.
+     * Files on their way are awaited too; without `translated` only they are. The last press counts. Slash commands
+     * (`command`) take no file, work on the chat as it is at the press and are no message that replaces a waiting one.
      */
-    function sendTranslated(send: () => unknown, translated = true) {
+    function sendTranslated(send: () => unknown, translated = true, command = () => false) {
         const key = deps.getChatKey();
         const retry = reverseDrafts.get(key);
         if (
@@ -231,9 +240,10 @@ export function createInputTranslation(deps: InputTranslationDependencies) {
             void run(true);
         }
         const awaited = translated && active?.reverse ? active : undefined;
+        if (!awaited && command()) return send();
         waiting = undefined;
         if (!awaited && !filesArriving(key)) return send();
-        waiting = { send, key, translated, submission: deps.getSubmission?.() };
+        waiting = { send, key, translated, command, submission: deps.getSubmission?.() };
         awaited?.flush?.();
     }
 

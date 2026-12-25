@@ -171,7 +171,7 @@
         refreshStaleChat,
     } from "src/ts/storage/resourceSync.svelte";
     import { createInputTranslation, handleComposerKeydown } from "src/ts/process/inputTranslation.svelte";
-    import { processMultiCommand } from "src/ts/process/command";
+    import { isCommandLine, processMultiCommand } from "src/ts/process/command";
     import { postChatFile } from "src/ts/process/files/multisend";
     import { getInlayMedia, getInlayObjectUrl } from "src/ts/process/files/inlays";
     import { composerPlaceholder } from "./composerPlaceholder";
@@ -1062,9 +1062,10 @@
             (composer.input || composer.files.length ? messages.at(-1) : continueTurn(messages))?.role === "char",
     );
 
+    const holdsCommands = () => isCommandLine(composer.input);
     /** A suggestion's send. Its text replaced the one that is translated, so it waits only for files. */
     async function send() {
-        return inputTranslation.sendTranslated(() => sendMain(false), false);
+        return inputTranslation.sendTranslated(() => sendMain(false), false, holdsCommands);
     }
     function sendDraft() {
         return inputTranslation.sendTranslated(sendDraftMessage, false);
@@ -1093,10 +1094,14 @@
     function submitTranslated(continueResponse: boolean) {
         const ref = currentChatRef();
         if (!ref || isScreenBusy(ref) || bindingIncomplete) return sendMain(continueResponse);
-        inputTranslation.sendTranslated(() => {
-            if (!continueResponse || canContinue) return sendMain(continueResponse);
-            alertToast(language.waitingSendEnded(false));
-        }, translatesInput);
+        inputTranslation.sendTranslated(
+            () => {
+                if (!continueResponse || canContinue) return sendMain(continueResponse);
+                alertToast(language.waitingSendEnded(false));
+            },
+            translatesInput,
+            holdsCommands,
+        );
     }
 
     /** Attaches picked or pasted files to `ref`'s composer, even if another chat is shown by then. */

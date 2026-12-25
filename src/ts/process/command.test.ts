@@ -64,7 +64,7 @@ vi.mock("./serverCommands", async () =>
     }),
 );
 
-import { processMultiCommand } from "./command";
+import { isCommandLine, processMultiCommand } from "./command";
 import { alertConfirm, alertError, alertMd, alertNormal, alertSelect } from "../alert";
 import { language } from "src/lang";
 import { isDebugLogEnabled, setDebugLogEnabled } from "../diagnostics/debugLog";
@@ -631,6 +631,24 @@ describe("messages and variables", () => {
         expect(await processMultiCommand("/pass before | /nosuchcommand {{chat}}", ref)).toBe(false);
         expect(load).toHaveBeenCalledTimes(1);
         expect(vi.mocked(risuChatParser).mock.calls.map(([text]) => text)).toEqual(["before"]);
+    });
+
+    it.each([
+        ["/cut 0", true],
+        ["/setvar key=hp 10 | /cut 0", true],
+        ['/pass "a | /nosuchcommand" | /echo', true],
+        ["/send a | /nosuchcommand", true],
+        ["/multisend a | /nosuchcommand", true],
+        ["/", false],
+        ["/nosuchcommand", false],
+        ["/sendmore x", false],
+        ["/pass before | /nosuchcommand", false],
+        ["/echo a |", false],
+    ])("knows before running it whether a line consists of commands: %s", async (line, commands) => {
+        expect(isCommandLine(line)).toBe(commands);
+        expect((await processMultiCommand(line, freshChat())) !== false).toBe(commands);
+        // Only a leading slash starts a command.
+        expect(isCommandLine(line.slice(1))).toBe(false);
     });
 
     it("leaves an older transcript window intact for an unknown slash line and hydrates for a known command", async () => {

@@ -346,6 +346,44 @@ describe("input translation", () => {
         expect(h.onSendEnded).toHaveBeenCalledTimes(notices);
     });
 
+    it("holds back a slash command for the translation that fills the main box, but for no file", async () => {
+        const h = draft(false);
+        const command = () => h.state.text.main.startsWith("/");
+        const press = () => {
+            const send = vi.fn(() => h.state.text.main);
+            h.runner.sendTranslated(send, true, command);
+            return send;
+        };
+        const file = upload(h);
+        h.state.text.main = "/cut -1";
+        expect(press()).toHaveBeenCalledOnce();
+
+        // The translation replaces the command, and the message then waits for the file.
+        const message = h.runner.run(true);
+        await h.finishDebounce();
+        const send = press();
+        expect(send).not.toHaveBeenCalled();
+        h.translations[0].resolve("Hello");
+        await message;
+        expect(send).not.toHaveBeenCalled();
+        file.resolve("file");
+        await file.attached;
+        expect(send).toHaveReturnedWith("Hello");
+
+        // A translation can also bring a command.
+        const later = upload(h);
+        h.state.text.translation = "/cut -2";
+        const translated = h.runner.run(true);
+        await h.finishDebounce();
+        const run = press();
+        h.translations[1].resolve("/cut -2");
+        await translated;
+        expect(run).toHaveReturnedWith("/cut -2");
+        later.resolve("later");
+        await later.attached;
+        expect(run).toHaveBeenCalledOnce();
+    });
+
     it("ends the send when loading a file throws, and holds back no later one", async () => {
         const h = draft(false);
         const file = upload(h);

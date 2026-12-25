@@ -141,8 +141,8 @@ reports and prompt editing.
 ### Send
 
 `DefaultChatScreen.svelte` routes Send and Continue through `submitTranslated` (`sendTranslated`, `sendContinue`). With
-input translation on, explicit sends flush, join or retry matching reverse drafts. Every composer send waits for files
-on their way. Other changes end the wait ([composer controls](chat-screen.md#composer-controls)).
+input translation on, explicit sends flush, join or retry matching reverse drafts. Every send but slash commands waits
+for files on their way. Other changes end the wait ([composer controls](chat-screen.md#composer-controls)).
 
 1. `sendMain` reserves the chat during slash dispatch. A handled command clears only unchanged input, invalidating
    translation if the chat is still displayed. An unknown command falls through only for unchanged text and an idle

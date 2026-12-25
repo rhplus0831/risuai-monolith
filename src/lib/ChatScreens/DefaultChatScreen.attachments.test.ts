@@ -45,6 +45,8 @@ vi.mock("src/ts/plugins/plugins.svelte", async () =>
 setupComposerTests(io, transcript);
 
 type Composer = Awaited<ReturnType<typeof mountHookComposer>>;
+/** The chat that is open after mounting. */
+const open = { chaId: "c", chatId: "a" };
 
 /** Picks a TXT file from the menu. It is read only once the returned function is called. */
 async function pickHeldTextFile(ui: Composer) {
@@ -118,6 +120,60 @@ it.each(["Send", "Draft hook"] as const)("waits for a text file that is still be
     expect(io.runInputHook.mock.calls.map(([, run]) => run.content)).toEqual([withFile]);
     hook.resolve("What does the file say?");
     await until(() => ui.draft()!.value === "What does the file say?");
+});
+
+it.each(["picture", "text file"] as const)(
+    "runs slash commands at the press, without the %s on its way",
+    async (kind) => {
+        const ui = await mountHookComposer({ configureChat: () => {} });
+        const { findChat } = await import("src/ts/storage/chatStore.svelte");
+        const uploads = await holdUploads();
+        const read = kind === "text file" ? await pickHeldTextFile(ui) : undefined;
+        if (!read) pastePicture(ui);
+        ui.type("/setvar key=hp 10 | /cut -1");
+        pressSend(ui);
+        await settle();
+        expect(findChat(open)!.message.map((message) => message.data)).toEqual(["earlier question"]);
+        expect(findChat(open)!.scriptstate).toEqual({ $hp: "10" });
+        expect(ui.input().value).toBe("");
+
+        if (read) read();
+        else uploads[0].resolve("photo");
+        await settle();
+        expect(attachments(ui)).toBe(read ? 0 : 1);
+        expect(ui.input().value).toMatch(read ? /^\{\{file::notes\.txt::[^}]+\}\}$/ : /^$/);
+        expect(findChat(open)!.message).toHaveLength(1);
+        expect(sentTexts()).toEqual([]);
+    },
+);
+
+it("waits for the picture with a line whose unknown command makes it a message", async () => {
+    const ui = await mountHookComposer({ configureChat: () => {} });
+    const uploads = await holdUploads();
+    pastePicture(ui);
+    ui.type("/setvar key=hp 10 | /wave");
+    pressSend(ui);
+    await settle();
+    expect(sentTexts()).toEqual([]);
+    uploads[0].resolve("photo");
+    await until(() => sentTexts().length > 0);
+    expect(sentTexts()).toEqual(["/setvar key=hp 10 | /wave{{inlayed::photo}}"]);
+});
+
+it("says that a waiting Draft was not sent when a slash command from the main box ran meanwhile", async () => {
+    const ui = await mountHookComposer();
+    const uploads = await holdUploads();
+    pastePicture(ui);
+    ui.type("/setvar key=hp 10");
+    ui.enter(ui.draft()!, "Look at this.");
+    ui.click(ui.sendDraft());
+    ui.sendKey();
+    await settle();
+    expect(ui.boxes()).toEqual(["", "Look at this.", ""]);
+    expect(io.alertToast).toHaveBeenCalledExactlyOnceWith(language.waitingSendEnded(false));
+    uploads[0].resolve("photo");
+    await settle();
+    expect(sentTexts()).toEqual([]);
 });
 
 it.each(["an edit", "another chat", "another persona", "another picture", "a removed attachment"] as const)(
@@ -198,7 +254,6 @@ it.each(["edits", "discards"] as const)("ends a waiting Send Draft when the pers
     expect(io.alertToast).not.toHaveBeenCalled();
 });
 
-const open = { chaId: "c", chatId: "a" };
 /** What ends a waiting send without a change to the message by the person. */
 const ends = {
     "the chat screen closes": (ui: Composer) => ui.remount(),
