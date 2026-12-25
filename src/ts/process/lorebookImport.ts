@@ -34,8 +34,8 @@ export function readLorebookFile(data: Uint8Array): loreBook[] | null {
 
 /**
  * `rows` as they can be appended to `list`: a folder key or an id that `list` already has is renewed, with
- * the members and links in `rows` that name it. Deleting a folder removes every row that names its key,
- * so a second copy of a folder must not share the key of the first.
+ * the members and links in `rows` that name it. Two folders with one key show the same entries, so a second
+ * copy of a folder needs a key of its own.
  */
 export function renewClashingLoreKeys(list: DeepReadonly<loreBook[]>, rows: readonly loreBook[]): loreBook[] {
     const listKeys = new Set(list.flatMap((row) => (row.mode === "folder" ? [row.key, row.folder] : [row.folder])));

@@ -1041,6 +1041,8 @@ export const languageEnglish = {
     name: "Name",
     folderName: "Folder Name",
     folderRemoveConfirm: "Delete this folder and all lorebook entries inside it?",
+    sharedFolderRemoveConfirm:
+        "Another folder holds the same lorebook entries, so they stay there. Delete only this folder?",
     emotion: "Emotion Name",
     value: "Value",
     reroll: "Regenerate",

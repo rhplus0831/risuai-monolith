@@ -89,10 +89,13 @@
   Every `LoreEntryFields` use passes [`onPopupUnsaved`](ui-theming.md#gui-primitives) (`lorePopupUnsaved`) for text it
   could not save ([Limitations](#limitations)).
 - `removeEntry` verifies click-time `recordValueIdentity` before deleting an entry or a folder and its direct members. A
-  folder owns members only through a nonempty string key (`folderKey`), so a keyless folder is deleted alone. Both
-  `LoreBookData` and `deleteSelected` cascade character lore deletions to the captured chat only when
+  folder owns members only through a nonempty string key (`folderKey`), so a keyless folder is deleted alone. So is one
+  whose entries another folder with the same key still shows (`folderShared`, a lorebook that was imported twice). The
+  question then says that they stay there, and nothing is deleted if that changed before the answer.
+- Both `LoreBookData` and `deleteSelected` cascade character lore deletions to the captured chat only when
   `chatFollowsHead(ref)`. Recheck the owner and fence after confirmation. Refuse deletion if the fenced chat links a
-  target. Otherwise remove matching `child` links in one `setChatMeta`.
+  target. Otherwise remove matching `child` links in one `setChatMeta`. A link stays while another entry of the list has
+  its id (`idsLostWith`).
 - Adding an entry to a keyless folder first gives the folder a `\uf000folder:` key, because activation skips folder rows
   by that prefix.
 
@@ -117,8 +120,8 @@
 - A malformed entry refuses the whole lorebook import, including all files selected together in the module editor.
   `prepareLorebookImport` requires string content, keys and comment. Missing keys and comments default to empty text.
 - `importLoreBook`, the module editor's import and `applyModule` append rows through `renewClashingLoreKeys`
-  (`lorebookImport.ts`). A folder or entry the list already has gets its own key or id, because deleting a folder removes
-  every row that names its key.
+  (`lorebookImport.ts`). A folder or entry the list already has gets its own key or id, because two folders with one key
+  show the same entries, and a link names the first entry with its id.
 - Character creation (`prepareNewCharacter`), lorebook file imports and module imports convert legacy entries below
   `bookVersion` 2 with `upgradeLorebook` (`shared/modules.ts`). It converts nonzero `activationPercent` values to
   `@@probability` lines. Later edits keep the content as written.

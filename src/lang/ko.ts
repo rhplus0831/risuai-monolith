@@ -983,6 +983,8 @@ export const languageKorean = {
     name: "이름",
     folderName: "폴더 이름",
     folderRemoveConfirm: "이 폴더와 안에 있는 로어북 항목을 모두 삭제할까요?",
+    sharedFolderRemoveConfirm:
+        "같은 로어북 항목이 다른 폴더에도 들어 있어, 항목은 그 폴더에 그대로 남습니다. 이 폴더만 삭제할까요?",
     emotion: "감정 이름",
     value: "값",
     reroll: "재생성",

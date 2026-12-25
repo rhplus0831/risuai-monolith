@@ -23,7 +23,14 @@
     import Check from "../../UI/GUI/CheckInput.svelte";
     import TextInput from "../../UI/GUI/TextInput.svelte";
     import LoreEntryFields from "./LoreEntryFields.svelte";
-    import LoreBookList, { folderKey, LORE_SELECTION, type LoreSelection, useLoreLinks } from "./LoreBookList.svelte";
+    import LoreBookList, {
+        folderKey,
+        folderShared,
+        idsLostWith,
+        LORE_SELECTION,
+        type LoreSelection,
+        useLoreLinks,
+    } from "./LoreBookList.svelte";
 
     /**
      * One lorebook row (an entry, a folder with its nested list, or a chat's `child` link) and its open body.
@@ -43,22 +50,22 @@
      * A folder without a key (`folderKey`) owns no entries: it shows no nested list, and its `+` button gives
      * it a key before adding the first entry.
      *
-     * Delete captures the entry's identity (`recordValueIdentity`) and primitives, a folder's member
-     * ids (`folder` equal to its key), whether it is in the selected character's `globalLore`, the chat ref,
-     * and the owner token before either dialog. A character entry whose ids the captured chat links
-     * (`child`) while the chat follows its head (`chatFollowsHead`) is not removed while that chat is
-     * fenced: the click is refused before the dialogs when the selected chat shows such a link, and
-     * again after them, once `ensureChatWindowLoaded` has the pinned chat and the owner token and
-     * head-following state still hold; otherwise `onRemove` (verifying the captured identity) and the removal of
-     * the matching links in one `setChatMeta` run together. A pinned chat, a chat that fails to load,
-     * or a replaced owner leaves pinned or unrelated chat links untouched. A chat-local row (a child
-     * link or a nested folder member included) is removed only through its list's draft, with no
-     * separate id cascade.
+     * Delete captures the entry's identity (`recordValueIdentity`) and primitives, whether a folder's members
+     * (`folder` equal to its key) stay in another folder (`folderShared`), the ids that go (`idsLostWith`), whether
+     * it is in the selected character's `globalLore`, the chat ref, and the owner token before either dialog. A
+     * character entry whose ids the captured chat links (`child`) while the chat follows its head
+     * (`chatFollowsHead`) is not removed while that chat is fenced: the click is refused before the dialogs when the
+     * selected chat shows such a link, and again after them, once `ensureChatWindowLoaded` has the pinned chat and
+     * the owner token and head-following state still hold; otherwise `onRemove` (verifying the captured identity)
+     * and the removal of the matching links in one `setChatMeta` run together. A pinned chat, a chat that fails to
+     * load, or a replaced owner leaves pinned or unrelated chat links untouched. A chat-local row (a child link or a
+     * nested folder member included) is removed only through its list's draft, with no separate id cascade.
      */
 
     interface Props {
         value: loreBook;
-        onRemove?: (expectedIdentity: symbol | null) => boolean | void;
+        /** `shared`: the question said that a folder's entries stay in another folder (`folderShared`). */
+        onRemove?: (expectedIdentity: symbol | null, shared?: boolean) => boolean | void;
         onClose?: (isDetail?: boolean) => void;
         onOpen?: (isDetail?: boolean) => void;
         onFolderActive?: (active: boolean) => void;
@@ -286,11 +293,10 @@
                     if (expectedIdentity === null) return;
                     // Keep only the entry's primitives and the chat address across the dialogs.
                     const key = folderKey(value);
-                    const members =
-                        key !== null ? (externalLoreBooks ?? []).filter((entry) => entry.folder === key) : [];
-                    const removedIds = new Set(
-                        [value, ...members].map((entry) => entry.id).filter((id): id is string => !!id),
-                    );
+                    const list = externalLoreBooks ?? [];
+                    const members = key !== null ? list.filter((entry) => entry.folder === key) : [];
+                    const shared = folderShared(list, value);
+                    const removedIds = idsLostWith(list, shared ? [value] : [value, ...members]);
                     const isCharacterEntry = !!selectedCharacter()?.globalLore.includes(value);
                     const chatTarget = currentChatRef();
                     const chatOwner = chatTarget ? chatOwnerToken(chatTarget.chaId) : null;
@@ -311,18 +317,19 @@
                     const unpin = cascades ? pinChat(chatTarget) : undefined;
                     try {
                         if (members.length > 0) {
-                            if (!(await alertConfirm(language.folderRemoveConfirm))) return;
+                            const question = shared ? language.sharedFolderRemoveConfirm : language.folderRemoveConfirm;
+                            if (!(await alertConfirm(question))) return;
                         }
                         if (!(await alertConfirm(removeMessage))) return;
                         if (!cascades || !chatTarget) {
-                            onRemove(expectedIdentity);
+                            onRemove(expectedIdentity, shared);
                             return;
                         }
 
                         try {
                             await ensureChatWindowLoaded(chatTarget);
                         } catch (error) {
-                            onRemove(expectedIdentity);
+                            onRemove(expectedIdentity, shared);
                             alertError(error);
                             return;
                         }
@@ -337,7 +344,7 @@
                             alertError(language.chatGenerating);
                             return;
                         }
-                        if (!onRemove(expectedIdentity) || !linked) return;
+                        if (!onRemove(expectedIdentity, shared) || !linked) return;
                         try {
                             setChatMeta(chatTarget, { localLore: localLore.filter((entry) => !isRemovedChild(entry)) });
                         } catch (error) {

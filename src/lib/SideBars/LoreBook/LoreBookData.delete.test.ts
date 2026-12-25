@@ -151,6 +151,42 @@ it.each([
     expect(findChat(ref)!.localLore).toEqual(links);
 });
 
+it("deleting one copy of a doubled folder or entry leaves the chat's link to the other", async () => {
+    // A lorebook that was imported twice holds every key and id twice.
+    const folder = entry("folder-id", { mode: "folder", key: "folder-key" });
+    const member = entry("member", { folder: "folder-key" });
+    const link = entry("member", { mode: "child", alwaysActive: true });
+    installFlatDatabaseWithChats({
+        characters: [
+            {
+                chaId: ref.chaId,
+                type: "character",
+                name: "Owner",
+                globalLore: [folder, member, folder, member],
+                chats: [{ id: ref.chatId, name: ref.chatId, note: "", message: [], localLore: [link] }],
+            },
+        ],
+    });
+    selectCharacter(ref.chaId);
+    selectChat(ref.chaId, ref.chatId);
+    instance = mount(LoreBookList, { target, props: { submenu: 0 } });
+    flushSync();
+    const rows = () =>
+        [...target.querySelectorAll<HTMLElement>("[data-risu-idgroup]")].filter((row) => row.querySelector("button"));
+    const deleteRow = async (row: HTMLElement) => {
+        [...row.querySelector(":scope > div")!.querySelectorAll("button")].at(-1)!.click();
+        await vi.advanceTimersByTimeAsync(0);
+        flushSync();
+        return { lore: characterList()[0].globalLore, links: findChat(ref)!.localLore };
+    };
+
+    expect(await deleteRow(rows()[1])).toEqual({ lore: [folder, member, member], links: [link] });
+    rows()[0].querySelector("button")!.click();
+    flushSync();
+    expect(await deleteRow(rows()[1])).toEqual({ lore: [folder, member], links: [link] });
+    expect(await deleteRow(rows()[1])).toEqual({ lore: [folder], links: [] });
+});
+
 it("preserves pinned chat child links on single and folder head deletes even when fenced", async () => {
     const single = entry("single-id");
     const folder = entry("folder-id", { mode: "folder", key: "folder-key" });

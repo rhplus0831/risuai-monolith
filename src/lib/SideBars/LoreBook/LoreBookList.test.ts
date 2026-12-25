@@ -495,6 +495,84 @@ describe("LoreBookList rows keyed by entry", () => {
         expect(unhandled).toEqual([]);
     });
 
+    describe("two folders with the same key", () => {
+        const names = (books: readonly Pick<loreBook, "comment">[]) => books.map((book) => book.comment);
+        const inside = (name: string, key = "k") => entry(name, { folder: key });
+        const questions = () => mocks.alertConfirm.mock.calls.map(([question]: unknown[]) => question);
+
+        it.each(["character", "chat", "module"] as const)(
+            "deletes one alone and leaves the entries in the other, which goes with them (%s)",
+            async (owner) => {
+                const lore = [folder("first", "k"), inside("a"), folder("second", "k"), inside("b"), entry("root")];
+                install({ alpha: owner === "character" ? lore : [] });
+                selectCharacter("alpha");
+                const ref = { chaId: "alpha", chatId: "k-alpha" };
+                selectChat(ref.chaId, ref.chatId);
+                if (owner === "chat") setChatMeta(ref, { localLore: lore });
+                const props = reactiveProps({ externalLoreBooks: lore });
+                render(owner === "module" ? props : { submenu: owner === "chat" ? 1 : 0 });
+                const list = () => {
+                    if (owner === "module") return props.externalLoreBooks;
+                    return owner === "chat" ? findChat(ref)!.localLore : globalLore("alpha");
+                };
+
+                removeButton(rows()[1]).click();
+                await settle();
+                expect(questions()).toEqual([language.sharedFolderRemoveConfirm, `${language.removeConfirm}second`]);
+                expect(names(list())).toEqual(["first", "a", "b", "root"]);
+                expect(labels(open(rows()[0]))).toEqual(["a", "b"]);
+
+                mocks.alertConfirm.mockClear();
+                removeButton(rows()[0]).click();
+                await settle();
+                expect(questions()).toEqual([language.folderRemoveConfirm, `${language.removeConfirm}first`]);
+                expect(names(list())).toEqual(["root"]);
+                expect(unhandled).toEqual([]);
+            },
+        );
+
+        it.each([
+            ["itself", [{ ...folder("copy", "k"), folder: "k" }]],
+            [
+                "a folder inside it",
+                [
+                    { ...folder("sub", "s"), folder: "k" },
+                    { ...folder("copy", "k"), folder: "s" },
+                ],
+            ],
+        ])("deletes the entries too when the other folder lies in %s", async (_, inner) => {
+            install({ alpha: [folder("outer", "k"), ...inner, inside("a"), entry("root")] });
+            selectCharacter("alpha");
+            render({ submenu: 0 });
+
+            removeButton(rows()[0]).click();
+            await settle();
+            expect(questions()).toEqual([language.folderRemoveConfirm, `${language.removeConfirm}outer`]);
+            expect(names(globalLore("alpha"))).not.toContain("a");
+            expect(labels()).toEqual(["root"]);
+        });
+
+        it("deletes nothing when the other folder came or went while the question was open", async () => {
+            install({ alpha: [folder("first", "k"), inside("a")] });
+            selectCharacter("alpha");
+            render({ submenu: 0 });
+            const answerAfter = async (change: () => void) => {
+                const answer = deferred<boolean>();
+                mocks.alertConfirm.mockReturnValueOnce(answer.promise);
+                removeButton(rows()[0]).click();
+                change();
+                flushSync();
+                answer.resolve(true);
+                await settle();
+            };
+
+            await answerAfter(() => globalLore("alpha").push(folder("second", "k")));
+            expect(names(globalLore("alpha"))).toEqual(["first", "a", "second"]);
+            await answerAfter(() => globalLore("alpha").splice(2, 1));
+            expect(names(globalLore("alpha"))).toEqual(["first", "a"]);
+        });
+    });
+
     it("removes nothing and deactivates no chat links when deletion is confirmed after a character switch", async () => {
         const link = entry("", { id: "linked", mode: "child", alwaysActive: true });
         installFlatDatabaseWithChats({
@@ -996,6 +1074,23 @@ describe("LoreBookList bulk selection", () => {
         expect(findChat(ref)?.localLore).toEqual([]);
         expect(fixture.fullReads()).toBe(0);
         expect(findChat(ref)?.message.map((row) => row.chatId)).toEqual(["m1"]);
+    });
+
+    it("keeps a chat's link in a bulk deletion while an entry with the same id stays", async () => {
+        const link = entry("", { id: "book", mode: "child", alwaysActive: true });
+        start([entry("Book", { id: "book" }), entry("Copy", { id: "book" })], [link]);
+        click(language.loreBulk.select);
+        for (const [left, links] of [
+            [["Copy"], [link]],
+            [[], []],
+        ]) {
+            boxes()[0].click();
+            flushSync();
+            click(language.loreBulk.deleteSelected);
+            await settle();
+            expect(globalLore(ref.chaId).map((book) => book.comment)).toEqual(left);
+            expect(findChat(ref)?.localLore).toEqual(links);
+        }
     });
 
     it("refuses a linked bulk deletion if a send starts before or during confirmation and permits a retry", async () => {

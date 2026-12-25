@@ -37,6 +37,29 @@
     }
 
     /**
+     * Whether another folder of `list` still shows the entries of `book`'s key without `book`: it has the same key
+     * (a lorebook that was imported twice) and does not lie inside `book`.
+     */
+    export function folderShared(list: readonly loreBook[], book: loreBook): boolean {
+        const key = folderKey(book);
+        const others = list.filter((other) => other !== book && folderKey(other) !== null);
+        const shown = new Set<string>();
+        for (let size = -1; size < shown.size;) {
+            size = shown.size;
+            for (const other of others) if (!other.folder || shown.has(other.folder)) shown.add(other.key);
+        }
+        return key !== null && shown.has(key);
+    }
+
+    /** The ids `list` no longer has without `removed`. A doubled lorebook holds each id twice. */
+    export function idsLostWith(list: readonly loreBook[], removed: Iterable<loreBook>): Set<string> {
+        const gone = new Set(removed);
+        const ids = new Set([...gone].map((book) => book.id).filter((id): id is string => !!id));
+        for (const book of list) if (!gone.has(book)) ids.delete(book.id);
+        return ids;
+    }
+
+    /**
      * The one filter of a recursive list: the outermost `LoreBookList` owns the query and the
      * matches; each nested (folder) list reads them and adds its folder to `chain`.
      */
@@ -131,8 +154,8 @@
      * A lorebook list: the selected character's (`submenu` 0), the selected chat's local draft (1), or
      * `externalLoreBooks` (a module's); a folder's entries are a nested list (`showFolder`, mounted by
      * `LoreBookData.svelte` for a folder that has a key, `folderKey`). `removeEntry` deletes by identity (a folder
-     * with its entries), returning whether it removed the entry, and does nothing when the shown list no longer
-     * holds it.
+     * with its entries, or alone when `folderShared`), returning whether it removed the entry, and does nothing when
+     * the shown list no longer holds it.
      *
      * Open details count only `mode !== "folder"` rows, and drag is off while any is open; a nested list owns its
      * members' open state. A membership change (an owner switch or a chat draft resync included) prunes stale open
@@ -716,7 +739,7 @@
         const chatTarget = !externalLoreBooks && submenu === 0 ? currentChatRef() : null;
         const chatOwner = chatTarget ? chatOwnerToken(chatTarget.chaId) : null;
         const linkedTo = (entries: Iterable<loreBook>) => {
-            const ids = new Set([...entries].map((book) => book.id).filter(Boolean));
+            const ids = idsLostWith(readBooks(), entries);
             return (entry: Pick<loreBook, "id" | "mode">) => entry.mode === "child" && !!entry.id && ids.has(entry.id);
         };
         if (
@@ -803,8 +826,11 @@
             if (item.folder === key && item.mode !== "child") item.alwaysActive = active;
         }
     };
-    /** Removes `book` (a folder with its entries) from the shown list when `expectedIdentity` matches; reports whether it was held and matched. */
-    const removeEntry = (book: loreBook, expectedIdentity: symbol | null): boolean => {
+    /**
+     * Removes `book` (a folder with its entries, or alone when `shared`, `folderShared` at the question) from the shown
+     * list when `expectedIdentity` matches; reports whether it was held and matched.
+     */
+    const removeEntry = (book: loreBook, expectedIdentity: symbol | null, shared = false): boolean => {
         if (expectedIdentity === null) return false;
         const lore = listHolding(book);
         if (!lore) return false;
@@ -814,10 +840,12 @@
             if (error instanceof DetachedWrapperError) return false;
             throw error;
         }
+        // The other folder came or went since the question, which said what happens to the entries.
+        if (folderShared(lore, book) !== shared) return false;
         if (openedRefs.has(book)) {
             onClose(book.mode !== "folder", book);
         }
-        const key = folderKey(book);
+        const key = shared ? null : folderKey(book);
         if (key !== null) {
             // Filter out the folder and all items belonging to it, in place (one write of the list)
             replaceRecordList(
@@ -992,7 +1020,7 @@
                             {ancestorHidden}
                             {openFolders}
                             isLastInContainer={book === lastVisibleItem}
-                            onRemove={(expectedIdentity) => removeEntry(book, expectedIdentity)}
+                            onRemove={(expectedIdentity, shared) => removeEntry(book, expectedIdentity, shared)}
                             onFolderActive={(active) => setFolderActive(book, active)}
                             onOpen={(isDetail = true) => onOpen(isDetail, book)}
                             onClose={(isDetail = true) => onClose(isDetail, book)}
@@ -1026,7 +1054,7 @@
                             {ancestorHidden}
                             {openFolders}
                             isLastInContainer={book === lastVisibleItem}
-                            onRemove={(expectedIdentity) => removeEntry(book, expectedIdentity)}
+                            onRemove={(expectedIdentity, shared) => removeEntry(book, expectedIdentity, shared)}
                             onFolderActive={(active) => setFolderActive(book, active)}
                             onOpen={(isDetail = true) => onOpen(isDetail, book)}
                             onClose={(isDetail = true) => onClose(isDetail, book)}
@@ -1060,7 +1088,7 @@
                             {ancestorHidden}
                             {openFolders}
                             isLastInContainer={book === lastVisibleItem}
-                            onRemove={(expectedIdentity) => removeEntry(book, expectedIdentity)}
+                            onRemove={(expectedIdentity, shared) => removeEntry(book, expectedIdentity, shared)}
                             onFolderActive={(active) => setFolderActive(book, active)}
                             onOpen={(isDetail = true) => onOpen(isDetail, book)}
                             onClose={(isDetail = true) => onClose(isDetail, book)}
