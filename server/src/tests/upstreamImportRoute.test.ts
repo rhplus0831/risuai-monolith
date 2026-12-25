@@ -466,6 +466,39 @@ describe("POST /api/backups/import-upstream/prepare and /commit", () => {
         expect(await readAsset(s, picture("named").asset)).toBe("named picture");
     });
 
+    it("keeps the pictures from the old browser through an older backup until the right one is loaded", async () => {
+        const s = await server();
+        const ids = ["early", "late"];
+        const moved = (id: string) => ({
+            name: id,
+            ext: "png",
+            type: "image",
+            asset: `assets/inlay_${id}.png`,
+            fromBrowser: true,
+        });
+        for (const id of ids) {
+            await writeAsset(s, moved(id).asset, `${id} picture`);
+            await s.create("inlays", id, moved(id));
+        }
+        for (const text of ["Look: {{inlay::early}}", "Look: {{inlay::early}} {{inlay::late}}"]) {
+            const db = structuredClone(UPSTREAM_FIXTURE_DATABASE);
+            db.characters[0].chats[0].message[0].data = text;
+            const bytes = buildArchive([
+                ["3f2a9c.png", PROFILE],
+                ["joy.png", JOY],
+                ["database.risudat", encodeUpstreamDatabase(db)],
+            ]);
+            const { token, report } = await prepare(s, bytes);
+            expect(report.excluded.map(({ code }: { code: string }) => code)).not.toContain("inlays-not-in-backup");
+            expect((await commitRequest(s, { token })).status).toBe(200);
+            await s.readEpoch();
+        }
+        for (const id of ids) {
+            expect(await (await s.get("inlays", id)).json()).toMatchObject({ data: moved(id) });
+            expect(await readAsset(s, moved(id).asset)).toBe(`${id} picture`);
+        }
+    });
+
     it("reports records with an unusable name as left out and extracts the rest", async () => {
         const s = await server();
         const prepared = await prepare(s, upstreamArchive([["n".repeat(300) + ".png", "long"]]));

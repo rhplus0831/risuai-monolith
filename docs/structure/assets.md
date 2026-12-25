@@ -156,7 +156,9 @@ The asset routes in `server/src/routes/storage.ts` `registerStorageRoutes` and `
 
 - Scheduled cleanup and `POST /api/assets/sweep` share `sweep`. Both need an hour of uptime and a complete scan from
   this process within the last hour. The scheduled pass selects files and orphan inlays past scan grace (`autoSweep` and
-  `autoReclaimGraceMs` are test options).
+  `autoReclaimGraceMs` are test options). It leaves an inlay moved here from the
+  [old browser](persistence.md#browser-local-import) (`fromBrowser`): the backup with the chats that name it can come
+  much later. A person can delete it on the Storage page.
 - `scanBaseline` stays in memory. It captures the epoch and both stores' write counts before the first chunk. A changed
   epoch blocks deletion. A changed write count triggers a [re-mark](#limitations). Each batch skips deletion while a
   chat history capture could have committed ahead of its write count.

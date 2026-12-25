@@ -49,8 +49,8 @@ import { beginMutationScope, flushResources } from "./resourceSync.svelte";
  *
  * While the server holds no character, nothing moves. Someone coming from RisuAI starts here first and
  * then loads a RisuAI backup, which replaces everything on the server, the grants included: what had
- * moved before that load would be gone with it, except the inlays its chats name. It all moves at the
- * first boot after it.
+ * moved before that load would be gone with it, except the inlays, which are marked for that
+ * (`InlayResource.fromBrowser`). It all moves at the first boot after it.
  */
 
 const LOCAL_PREFIX = "safe_plugin_";
@@ -203,7 +203,7 @@ async function importInlay(id: string, asset: InlayAsset): Promise<boolean> {
         console.warn(`[Import] Inlay ${id} exists on the server without its media; the browser copy is kept.`);
         return false;
     }
-    await setInlayAsset(id, asset);
+    await setInlayAsset(id, asset, { fromBrowser: true });
     const written = await getInlayMetadata(id);
     return written !== null && (await verifyInlay(id, written));
 }

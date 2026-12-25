@@ -574,7 +574,7 @@ function serialize<T>(id: string, task: () => Promise<T>): Promise<T> {
 
 /**
  * Writes an inlay's metadata. Same-id writes keep today's last-writer-wins semantics: a conflict
- * with another tab re-reads the record once and writes over it, retaining its creation time.
+ * with another tab re-reads the record once and writes over it, retaining its creation time and `fromBrowser`.
  * Callers hold the id's write queue (`serialize`). `check` throws to stop before each write.
  */
 async function putMeta(id: string, data: InlayResource, check?: () => void): Promise<void> {
@@ -587,6 +587,7 @@ async function putMeta(id: string, data: InlayResource, check?: () => void): Pro
         const created = current
             ? (current.data.created ?? knownCreated ?? suppliedCreated)
             : (suppliedCreated ?? Date.now());
+        if (current?.data.fromBrowser) fields.fromBrowser = true;
         const next = created === undefined ? fields : { ...fields, created };
         try {
             const saved = await putResource(RESOURCE_KIND.inlays, id, next, current?.revision ?? null, {
@@ -1057,13 +1058,18 @@ function toBytes(data: string | Blob): Promise<Uint8Array> | Uint8Array {
 }
 
 /** Stores an inlay given as a Blob or a data URI (or, for a signature, its JSON text). */
-export function setInlayAsset(id: string, img: InlayAsset): Promise<void> {
-    return serialize(id, () => storeInlayAsset(id, img));
+export function setInlayAsset(
+    id: string,
+    img: InlayAsset,
+    mark: Pick<InlayResource, "fromBrowser"> = {},
+): Promise<void> {
+    return serialize(id, () => storeInlayAsset(id, img, mark));
 }
 
-async function storeInlayAsset(id: string, img: InlayAsset) {
+async function storeInlayAsset(id: string, img: InlayAsset, mark: Pick<InlayResource, "fromBrowser">) {
     if (img.type === "signature") {
         await putMeta(id, {
+            ...mark,
             created: img.created,
             name: img.name,
             ext: img.ext,
@@ -1074,6 +1080,7 @@ async function storeInlayAsset(id: string, img: InlayAsset) {
     }
     const bytes = await toBytes(img.data);
     const meta: Omit<InlayResource, "asset" | "size"> = {
+        ...mark,
         created: img.created,
         name: img.name,
         ext: img.ext,

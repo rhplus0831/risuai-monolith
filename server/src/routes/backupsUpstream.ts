@@ -195,8 +195,8 @@ export function createUpstreamImportStaging(options: { ttlMs?: number } = {}) {
  * the declared upload before spooling and bytes to add or repair before the worker starts (507).
  * The rest runs in a worker (`importRunner.ts`, a heap-capped `worker_threads` thread; the event loop stays free): the
  * decode, the cold-storage reads, the conversion, the staged store and its validation, and the asset
- * extraction. It gets the live store's `inlays` records: the staged store takes over those that the
- * backup's chats name, so the commit installs them in its one transaction. The answer is NDJSON:
+ * extraction. It gets the live store's `inlays` records: the staged store takes over those that stay
+ * (`UpstreamConversionOptions.inlays`), so the commit installs them in its one transaction. The answer is NDJSON:
  * `{ phase, done, total }` lines (coalesced to the latest while the client reads), then
  * `{ token, report, selection }`, or one `{ error }` line for a backup the worker refused or could not
  * finish (out of memory included). The live store is not written. A client that leaves, or shutdown

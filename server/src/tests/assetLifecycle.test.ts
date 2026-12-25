@@ -1595,6 +1595,31 @@ it("keeps inlays that plugin storage or chat variables name only by their bare i
     expect(kept(unnamed)).toBe(false);
 });
 
+it("leaves an unnamed inlay from the old browser for a person to delete", async () => {
+    const f = fixture();
+    const inlay = (id: string, mark = {}) => {
+        f.asset(`assets/${id}`);
+        f.put("inlays", id, { asset: `assets/${id}`, type: "image", name: id, ext: "png", ...mark });
+    };
+    inlay("moved", { fromBrowser: true });
+    inlay("unnamed");
+    const kept = () => ["moved", "unnamed"].filter((id) => f.store.get(kinds.get("inlays")!, id) !== null);
+
+    const nextScan = startAssetSchedule(f.lifecycle);
+    await nextScan();
+    f.setNow(NOW + 9 * DAY);
+    await nextScan();
+    expect(f.lifecycle.report().complete, f.lifecycle.report().reasons.join("\n")).toBe(true);
+    expect(kept()).toEqual(["moved"]);
+
+    // The Storage page still lists it and can delete it.
+    expect(f.lifecycle.report().orphanInlays.records).toMatchObject([{ id: "moved", since: NOW }]);
+    expect(await f.lifecycle.sweep({ dryRun: false, keys: [], inlays: ["moved"] })).toMatchObject({
+        removedInlays: ["moved"],
+    });
+    expect(kept()).toEqual([]);
+});
+
 it("keeps an inlay whose bare id only a snapshot's plugin storage holds, and indexes no other text", async () => {
     const f = fixture();
     const id = randomUUID();

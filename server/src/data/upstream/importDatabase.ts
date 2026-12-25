@@ -20,7 +20,12 @@ import {
     oldJailbreak,
     oldMainPrompt,
 } from "../../../../shared/presetTemplates.ts";
-import { RESOURCE_KIND, type ResourceKindName, SINGLETON_RESOURCE_ID } from "../../../../shared/resources.ts";
+import {
+    type InlayResource,
+    RESOURCE_KIND,
+    type ResourceKindName,
+    SINGLETON_RESOURCE_ID,
+} from "../../../../shared/resources.ts";
 import {
     COLLECTION_FIELDS,
     COLLECTION_KIND,
@@ -110,7 +115,8 @@ export type UpstreamConversionOptions = {
     assetKeys?: ReadonlySet<string>;
     /**
      * The `inlays` records of this server. No backup holds inlays, and `browserLocalImport.ts` may have
-     * moved those of the old chats here before, so the ones that a chat of the backup names stay.
+     * moved those of the old chats here before. The ones that a chat of the backup names stay, and all
+     * from the old browser (`fromBrowser`), because a backup loaded after this one can name the rest.
      */
     inlays?: readonly { id: string; data: unknown }[];
     /** The `creation_date` of a character without one (default: `Date.now()`). */
@@ -342,7 +348,7 @@ export function convertUpstreamDatabase(db: unknown, options: UpstreamConversion
     }
 
     for (const { id, data } of options.inlays ?? []) {
-        if (library.inlays.has(id)) {
+        if (library.inlays.has(id) || (data as InlayResource).fromBrowser) {
             resources.push({ kind: RESOURCE_KIND.inlays, id, data });
         }
     }

@@ -120,6 +120,11 @@ export type InlayResource = {
     size?: number;
     /** A signature's JSON text */
     text?: string;
+    /**
+     * Moved here from the browser of an old version. The backup with the chats that name it can come much
+     * later, so the scheduled clean-up and the load of a RisuAI backup leave it.
+     */
+    fromBrowser?: true;
 };
 
 /** v3 plugin permission grants. Only the host's consent flow reads or writes this record. */

@@ -402,6 +402,20 @@ describe("setInlayAsset", () => {
         expect(fake.requests.filter((r) => r.method === "PUT" && r.path.endsWith("/lww")).length).toBe(3);
     });
 
+    test("keeps the mark of a picture from the old browser when a script's drawing replaces it", async () => {
+        const id = "assets/face.png";
+        const moved = { name: id, ext: "png", type: "image", asset: "assets/inlay_lost.png", fromBrowser: true };
+        fake.set("inlays", id, moved);
+        await I.writeInlayImage(makeImage(4, 2, true), { id });
+        expect(fake.data("inlays", id)).toEqual({
+            ...moved,
+            width: 4,
+            height: 2,
+            asset: expect.not.stringContaining("lost"),
+            size: expect.any(Number),
+        });
+    });
+
     test("propagates a 412 (the server was restored) instead of retrying", async () => {
         fake.restore("other-epoch");
         await expect(I.setInlayAsset("x", image(blobOf("x")))).rejects.toBeInstanceOf(

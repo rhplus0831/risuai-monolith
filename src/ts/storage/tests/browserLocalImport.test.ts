@@ -324,6 +324,7 @@ describe("inlays", () => {
             height: 1,
             asset: `assets/inlay_${await sha256("blob")}.png`,
             size: 4,
+            fromBrowser: true,
         });
         expect(fake.data<InlayResource>("inlays", "uri-id")!.asset).toBe(`assets/inlay_${await sha256("uri")}.png`);
         expect(fake.data<InlayResource>("inlays", "sig-id")).toEqual({
@@ -332,6 +333,7 @@ describe("inlays", () => {
             type: "signature",
             text: '{"s":1}',
             created: expect.any(Number),
+            fromBrowser: true,
         });
         expect(assets.size).toBe(2);
         expect([...table(INLAY).keys()]).toEqual(["junk"]);

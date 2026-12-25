@@ -337,7 +337,7 @@ type Roots = {
     tails: Set<string>;
     ids: Set<string>;
     owners: Map<string, Owner>;
-    inlays: Map<string, { asset: string | null; revision: string }>;
+    inlays: Map<string, { asset: string | null; revision: string; fromBrowser: boolean }>;
     inlayCharacters: Map<string, Set<string>>;
 };
 function roots(): Roots {
@@ -601,7 +601,10 @@ export function createAssetLifecycle(
     let completedMono = 0;
     let liveSelectedRows = 0;
     let candidates = new Map<string, { key: string; bytes: number; since: number }>();
-    let orphanCandidates = new Map<string, { asset: string | null; since: number; bytes: number; revision: string }>();
+    let orphanCandidates = new Map<
+        string,
+        { asset: string | null; since: number; bytes: number; revision: string; fromBrowser: boolean }
+    >();
 
     const unregisterRemoved = snapshots.onRemoved((id) => {
         if (closed || !ledger) return;
@@ -773,6 +776,7 @@ export function createAssetLifecycle(
                                         ? normalizedKey(value.asset)
                                         : null,
                                 revision: scannedResourceRevision(epoch, Number(row.scanRowid), Number(row.revision)),
+                                fromBrowser: isPlainObject(value) && value.fromBrowser === true,
                             });
                         }
                     }
@@ -1127,6 +1131,7 @@ export function createAssetLifecycle(
                             since: item.since!,
                             bytes: item.bytes,
                             revision: root.inlays.get(item.id)!.revision,
+                            fromBrowser: root.inlays.get(item.id)!.fromBrowser,
                         },
                     ]),
             );
@@ -1727,7 +1732,10 @@ export function createAssetLifecycle(
             ) {
                 const cutoff = wallNow() - autoGrace;
                 const dueKeys = [...candidates.values()].filter((item) => item.since <= cutoff).map((item) => item.key);
-                const dueInlays = [...orphanCandidates].filter(([, item]) => item.since <= cutoff).map(([id]) => id);
+                // Nothing names an inlay from the old browser before the backup with its chats is loaded.
+                const dueInlays = [...orphanCandidates]
+                    .filter(([, item]) => item.since <= cutoff && !item.fromBrowser)
+                    .map(([id]) => id);
                 if (dueKeys.length > 0 || dueInlays.length > 0) {
                     await sweep({
                         dryRun: false,

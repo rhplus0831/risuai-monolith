@@ -158,7 +158,7 @@ local deletion, permission revocations, and restore handling.
 - While the server holds no character (the Playground's own record does not count), everything stays in the browser
   untouched. A RisuAI backup loaded after the first start replaces everything on the server, the permission grants
   included, so the data moves at the first boot after that load. Of what had moved before, only the
-  [inlays its chats name](backup-sync-hub.md#upstream-library-import) stay.
+  [inlays](backup-sync-hub.md#upstream-library-import) stay.
 - With the IndexedDB driver and a complete listing, skip absent databases. Otherwise probe all legacy stores through
   LocalForage. Opens overlap. Imports and verification run in order.
 - Plugin storage and settings bound each flush and verification read separately (`waitForResourceFlush` in

@@ -125,7 +125,8 @@ reports and prompt editing.
   `server/src/prompt/postProcess.ts` handles replies (`runInlayScreen`).
 - `src/ts/process/files/inlays.ts` stores inlays (`setInlayAsset`, `getInlayAsset`, `listInlayAssets`,
   `removeInlayAsset`, `getInlayMedia`, `getInlayObjectUrl`, `verifyInlay`, `repairInlayMedia`).
-  - `putMeta` preserves `created` on rewrites and conflict retries. New ids take the supplied timestamp or current time.
+  - `putMeta` preserves `created` and `fromBrowser` on rewrites and conflict retries. New ids take the supplied
+    timestamp or current time.
   - [Plugin](plugin-sandbox.md#invariants) `createInlay` calls `createInlayFromData` with bytes or a base64 raster data
     URL (1 byte to 32 MiB, matching format, name ≤ 200 UTF-16 units). `writeInlayImage` redraws as PNG ≤ 1024² pixels.
     Preserve `check` before each asset and metadata dispatch (`beforeDispatch`) and `signal` on asset requests.
