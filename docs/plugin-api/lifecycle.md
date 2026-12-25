@@ -134,6 +134,10 @@ and from Settings > Plugins > Permissions. A permission allowed there is not ask
 until the plugin's script changes; an update shows the list again with the previous version's permissions checked. So
 a call that needs consent may resolve without any prompt.
 
+Reads of characters, chats, lore and cached translations request `db` automatically. If your script names a hook
+registration and one of these reads, the user is asked at the plugin's start, so that the first send does not run
+without what your hook reads.
+
 The database and character/chat setters request `dbWrite` automatically. The host captures their targets at API
 entry, before consent. Denial logs a warning and resolves to `undefined` without writing.
 
@@ -152,8 +156,9 @@ hooks need at startup.
 
 Permission answers are cached until unload, reset, or revocation. When there is no cached answer, the APIs that use
 periodic reconfirmation can prompt again after three days for a non-standing grant. The call goes on meanwhile. Only a
-No takes the permission back, and restarts the plugins. This applies to the database read and write APIs, replacer and
-chat listener registration, provider invocation, and `readInlay` and `createInlay`.
+No takes the permission back, and restarts the plugins. This applies to `getDatabase`, `getChats`, the database write
+APIs, replacer and chat listener registration, provider invocation, and `readInlay` and `createInlay`. The other reads
+ask once for each version of your script.
 Both inlay APIs return `null` when the `inlay` permission is denied. See [creating an image inlay](assets-theming.md#creating-an-image-inlay).
 `requestPluginPermission(name)` checks without requesting periodic reconfirmation. An unknown name resolves to
 `false` without prompting.

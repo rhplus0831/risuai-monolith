@@ -1258,7 +1258,7 @@ export const languageKorean = {
         "이 목록이 열려 있는 동안 다른 곳에서 플러그인 권한이 초기화되었거나 변경되었습니다. 목록을 다시 열어 주세요.",
     pluginPermissionNames: {
         fetchLogs: "요청 로그 읽기",
-        db: "전체 데이터베이스 읽기",
+        db: "캐릭터, 채팅, 설정 읽기 (전체 데이터베이스)",
         dbWrite: "데이터베이스 수정 (캐릭터, 채팅, 모듈, 설정)",
         mainDom: "메인 화면 DOM 접근",
         replacer: "채팅 내용과 요청 본문 치환",
@@ -4969,8 +4969,7 @@ export const languageKorean = {
             "이 템플릿에서는 적용되지 않습니다. 템플릿에 로어북이 채팅과 동적 구간 앞에 하나만 있고, 동적 구간 카드가 존재하며, 캐시 포인트가 없어야 합니다.",
     },
     fetchLogConsent: "플러그인 {}에서 요청 로그를 열람하려고 합니다. 민감한 정보가 포함될 수 있습니다.\n\n허용할까요?",
-    getFullDatabaseConsent:
-        "플러그인 {}에서 전체 데이터베이스에 접근하려고 합니다. 민감한 데이터가 포함될 수 있습니다.\n\n허용할까요?",
+    getFullDatabaseConsent: "플러그인 {}에서 캐릭터, 채팅, 로어북, 저장된 번역, 설정을 읽으려고 합니다.\n\n허용할까요?",
     dbWriteConsent: "플러그인 {}에서 캐릭터, 채팅, 모듈, 설정 등 데이터베이스를 수정하려고 합니다.\n\n허용할까요?",
     mainDomAccessConsent:
         "플러그인 {}에서 메인 화면 DOM(Document)에 직접 접근하려고 합니다. 보안상 위험할 수 있습니다.\n\n허용할까요?",

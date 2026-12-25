@@ -193,9 +193,12 @@ const full = await Risuai.getDatabase(["characters"]);
 // Risuai.getDatabase() requests all allowed keys and every active chat in full
 ```
 
-`getDatabase(includeOnly = "all", options?)` accepts an array of keys or `"all"`. Both it and
-`getChats(chaId, options?)` require `db` permission and return `null` on denial. Archived groups stay in storage.
+`getDatabase(includeOnly = "all", options?)` accepts an array of keys or `"all"`. Archived groups stay in storage.
 Plugin character lists and `characterOrder` omit them, and a group `chaId` is treated as missing.
+
+Every read of characters, chats, lore or cached translations requires the `db` permission. On denial
+`getCurrentLorebookEntries()` and `searchTranslationCache()` return an empty array, `parseRisuChat()` returns the text
+unchanged, and the other calls return `null`.
 
 With `{ chats: "summaries" }`, each returned character has `chatSummaries` instead of `chats` and `chatPage`. There is one `{ id, name, lastMessageAt? }` entry per active chat (a chat in the Trash is left out) in the character's chat order. Loaded chats supply their current name and final-message time; unloaded chats supply the summary already held by this tab. `lastMessageAt` is absent when no finite time is known. There is no message count. This mode uses data the tab already holds. It avoids flushing writes, pinning, and loading chats, inside or outside a hook. All other fields keep their usual behavior, including derived `lastInteraction`, the hook's captured preset settings, and refusal when a required preset is gone. `options` must be an object when supplied; `options.chats` may be `undefined`, `"full"` (the default), or `"summaries"`. Invalid values reject with an `Error` naming the value.
 
@@ -308,7 +311,8 @@ if (character) {
 }
 ```
 
-`getCharacter()` resolves to `undefined` when no visible character is selected outside a hook or chat instance.
+`getCharacter()` resolves to `undefined` when no visible character is selected outside a hook or chat instance, and to
+`null` without the `db` permission.
 Its legacy alias is `getChar()`. The legacy alias for `setCharacter(character)` is `setChar(character)`.
 
 **Inside a chat-bound hook**, the current character and chat are the hook's targets. The hook retains them if the
@@ -335,7 +339,8 @@ The result includes entries before lore activation and token budget filtering.
 message index or use the default `-1`. Options also include `role`, `runVar`, `rmVar`, `tokenizeAccurate`,
 and `cbsConditions` (`firstmsg` and `chatRole`). With `processRegex: true`, the parsed text goes through
 the server's process pipeline and the tab's read-only process handlers. A chat not yet saved on the server
-skips that pipeline. `runVar: true` enables CBS variable writes except in a read-only transform.
+skips that pipeline. `runVar: true` enables CBS variable writes except in a read-only transform. It requires the
+`dbWrite` permission too.
 
 ```javascript
 const greeting = await Risuai.parseRisuChat("Hello, {{user}}", { processRegex: true });
@@ -361,7 +366,7 @@ if (chat) {
 }
 ```
 
-Indexed getters return `null` for missing entries. In the main instance outside a hook,
+Indexed getters return `null` for missing entries and without the `db` permission. In the main instance outside a hook,
 `getCurrentCharacterIndex()` returns `-1` if no visible character is selected, and
 `getCurrentChatIndex()` rejects if there is no visible character.
 

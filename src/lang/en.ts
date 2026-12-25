@@ -1259,7 +1259,7 @@ export const languageEnglish = {
         "The plugin's permissions were reset or changed elsewhere while this list was open. Open the list again.",
     pluginPermissionNames: {
         fetchLogs: "Read the request logs",
-        db: "Read the full database",
+        db: "Read your characters, chats and settings (full database)",
         dbWrite: "Modify the database (characters, chats, modules, settings)",
         mainDom: "Access the main document",
         replacer: "Replace chat content and request bodies",
@@ -5665,7 +5665,7 @@ export const languageEnglish = {
     },
     fetchLogConsent: "Plugin {} wants to read request logs, which may include sensitive information.\n\nAllow this?",
     getFullDatabaseConsent:
-        "Plugin {} wants to read the full database, which may include sensitive data.\n\nAllow this?",
+        "Plugin {} wants to read your characters, chats, lorebooks, saved translations and settings.\n\nAllow this?",
     dbWriteConsent:
         "Plugin {} wants to modify your database (characters, chats, modules, and settings).\n\nAllow this?",
     mainDomAccessConsent:

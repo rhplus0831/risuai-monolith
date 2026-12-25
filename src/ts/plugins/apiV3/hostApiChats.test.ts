@@ -1152,8 +1152,9 @@ describe("lazy loading", () => {
             });
             expect(chatStore.hasChatPin(refK)).toBe(false);
             const parsing: Promise<string> = api.parseRisuChat("text");
-            expect(chatStore.hasChatPin(refK)).toBe(true);
+            await vi.waitFor(() => expect(chatStore.hasChatPin(refK)).toBe(true));
             await started;
+            expect(chatStore.findChat(refK)).toBeUndefined();
             // The server no longer has the chat by the time it answers the load.
             if (outcome === "finds its chat gone") reads.chats.delete("c/k");
             release();
@@ -1235,7 +1236,7 @@ describe("lazy loading", () => {
         unloadD();
         const holding = holdReads();
         const getting = api.getCharacterFromIndex(1);
-        await Promise.resolve();
+        await holding.started;
         chatStore.installCharacterChats("d", [chat("kd", "KD replaced")] as any, { firstMsgIndex: -1 });
         holding.release();
         await expect(getting).rejects.toThrow(/character/);

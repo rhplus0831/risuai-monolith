@@ -34,8 +34,9 @@
 
 - Character reads expose `oaiTTSConfig.credentialId`, never a TTS key. Character setters drop any incoming
   `oaiTTSConfig.apiKey` through `shared/characters.ts` `normalizeCharacter` in the tab and server.
-- `getDatabase` and `getChats` return `null` on denied `db` consent. A full database read captures its character ids
-  **after** consent. `buildDatabaseSubset` filters characters and `characterOrder` to surviving members. Inside hooks
+- Reads of characters, chats, lore and cached translations capture their target, then ask for `db`. Denial gives `null`,
+  `[]` for lists and the unchanged text for `parseRisuChat`. A full database read captures its character ids **after**
+  consent. `buildDatabaseSubset` filters characters and `characterOrder` to surviving members. Inside hooks
   `withChatsLoaded` loads their active chats. Outside hooks `withDetachedDatabaseChats` flushes queued saves before
   reading unloaded bodies. Failed saves or detached reads fall back to loading while save admission still holds.
 - `getChar`, `getCharacter` and `getCharacterFromIndex` capture one id before yielding and use the same loading paths.

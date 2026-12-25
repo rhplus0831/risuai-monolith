@@ -312,11 +312,13 @@ try {
                     grants: {
                         ...records.pluginPermissions.data.grants,
                         [`${hash}_replacer`]: true,
+                        [`${hash}_db`]: true,
                         [`${hash}_dbWrite`]: true,
                     },
                     lastGrantTime: {
                         ...records.pluginPermissions.data.lastGrantTime,
                         [`${pluginName}_replacer_lastGrantTime`]: Date.now(),
+                        [`${pluginName}_db_lastGrantTime`]: Date.now(),
                         [`${pluginName}_dbWrite_lastGrantTime`]: Date.now(),
                     },
                 },

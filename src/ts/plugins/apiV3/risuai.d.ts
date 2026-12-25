@@ -1418,15 +1418,15 @@ interface RisuaiPluginAPI {
      * A chat-bound hook uses its target character and reports its chat as `chatPage`. Outside a hook,
      * a chat instance uses its fixed chat and the main instance follows the tab selection.
      * Chats include readable, read-only `memos`, the person's own notes (see getChatFromIndex).
-     * @returns Current character object
+     * @returns Current character object, or null without the `db` permission
      *
      * @example
      * ```typescript
      * const char = await risuai.getCharacter();
-     * console.log(`Current character: ${char.name}`);
+     * if (char) console.log(`Current character: ${char.name}`);
      * ```
      */
-    getCharacter(): Promise<PluginRead<any>>;
+    getCharacter(): Promise<PluginRead<any>|null>;
 
     /**
      * Sets the current character. Its chats use the same read-baseline rules as setChatToIndex.
@@ -1448,7 +1448,7 @@ interface RisuaiPluginAPI {
     /**
      * @deprecated Use getCharacter() instead
      */
-    getChar(): Promise<PluginRead<any>>;
+    getChar(): Promise<PluginRead<any>|null>;
 
     /**
      * @deprecated Use setCharacter() instead
@@ -1464,7 +1464,7 @@ interface RisuaiPluginAPI {
      * Character indexes skip archived group chats. An index saved before groups were archived may
      * now name another character. Re-resolve it by chaId before use.
      * @param index - Character index
-     * @returns Character object or null if not found
+     * @returns Character object, or null if not found or without the `db` permission
      */
     getCharacterFromIndex(index: number): Promise<PluginRead<any>|null>;
 
@@ -1489,7 +1489,7 @@ interface RisuaiPluginAPI {
      * It is readable and read-only: writes never change it, and chats a plugin creates start without memos.
      * @param characterIndex - Character index
      * @param chatIndex - Chat index
-     * @returns Chat object or null if not found
+     * @returns Chat object, or null if not found or without the `db` permission
      */
     getChatFromIndex(characterIndex: number, chatIndex: number): Promise<PluginRead<any>|null>;
 
@@ -1503,7 +1503,7 @@ interface RisuaiPluginAPI {
      * saved on the server it is skipped and the CBS-parsed text is returned.
      * @param text - Text containing CBS macros
      * @param options - Parser context options
-     * @returns Parsed text
+     * @returns Parsed text, or the text unchanged without the `db` permission
      *
      * @example
      * ```typescript
@@ -1523,7 +1523,10 @@ interface RisuaiPluginAPI {
          * plugin handlers; skipped for a chat not yet saved on the server).
          */
         processRegex?: boolean;
-        /** Enable chat variable writes from CBS macros; forced off in read-only transform/display continuations. */
+        /**
+         * Enable chat variable writes from CBS macros. Needs the `dbWrite` permission too; forced off
+         * without it and in read-only transform/display continuations.
+         */
         runVar?: boolean;
         /** Remove unresolved variable macros. */
         rmVar?: boolean;
@@ -1573,7 +1576,8 @@ interface RisuaiPluginAPI {
      *
      * This does not apply lorebook activation or token budget filtering.
      *
-     * @returns Raw lorebook entries from the current character/chat/module sources
+     * @returns Raw lorebook entries from the current character/chat/module sources; empty without the
+     * `db` permission
      */
     getCurrentLorebookEntries(): Promise<any[]>;
 
@@ -2384,7 +2388,7 @@ interface RisuaiPluginAPI {
      * Only entries made with the current translator preset, languages, and translator note are
      * searched; each key is the translated source text.
      * @param partialKey - A substring to match against cache keys
-     * @returns Array of matching cache entries with key and value
+     * @returns Array of matching cache entries with key and value; empty without the `db` permission
      */
     searchTranslationCache(partialKey: string): Promise<{key: string, value: string}[]>;
 
@@ -2392,7 +2396,7 @@ interface RisuaiPluginAPI {
      * Gets a single entry from the LLM translation cache by exact key, as translated with the current
      * translator preset, languages, and translator note
      * @param key - The exact cache key to look up (the source text)
-     * @returns The cached translation or null if not found
+     * @returns The cached translation, or null if not found or without the `db` permission
      */
     getTranslationCache(key: string): Promise<string | null>;
 

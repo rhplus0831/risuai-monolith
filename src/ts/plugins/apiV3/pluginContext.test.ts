@@ -179,7 +179,7 @@ vi.mock("src/ts/storage/serverAuth", () => {
 });
 
 import * as chatStore from "src/ts/storage/chatStore.svelte";
-import { characterList, removeCharacter } from "src/ts/storage/characterStore.svelte";
+import { characterList, removeCharacter, updateCharacter } from "src/ts/storage/characterStore.svelte";
 import {
     selectCharacter,
     selectedIndex,
@@ -199,6 +199,8 @@ import { noteChannelCallbacks } from "src/ts/network/generationJobs";
 import { requestChatData, requestChatDataMain } from "src/ts/process/request/request";
 import { captureTransform, serverProcessScript } from "src/ts/parser/transformClient";
 import { getModuleLorebooks } from "src/ts/process/modules";
+import * as translator from "src/ts/translator/translator";
+import { language } from "src/lang";
 import { risuChatParser, risuChatParserScoped } from "src/ts/parser/parser.svelte";
 import { pluginHooks } from "../pluginHooks";
 import { capturePluginContext, invokeHook, PluginTargetGoneError, type PluginCallContext } from "./pluginContext";
@@ -912,6 +914,104 @@ describe("settings inside a hook", () => {
             expect(settings.plugins.map((plugin: any) => plugin.name)).toEqual(installed);
         },
     );
+});
+
+describe("the reads that need the db permission", () => {
+    const text = "{{lastmessage}}";
+    /** Every call that hands out characters, chats, lore or cached translations, and its answer after a No. */
+    const reads: Record<string, [(api: CapturedApi) => Promise<unknown>, unknown]> = {
+        getDatabase: [(api) => api.getDatabase(["characters"]), null],
+        getChats: [(api) => api.getChats("b"), null],
+        getChar: [(api) => api.getChar(), null],
+        getCharacter: [(api) => api.getCharacter(), null],
+        getCharacterFromIndex: [(api) => api.getCharacterFromIndex(1), null],
+        getChatFromIndex: [(api) => api.getChatFromIndex(1, 1), null],
+        getCurrentLorebookEntries: [(api) => api.getCurrentLorebookEntries(), []],
+        parseRisuChat: [(api) => api.parseRisuChat(text), text],
+        searchTranslationCache: [(api) => api.searchTranslationCache("hello"), []],
+        getTranslationCache: [(api) => api.getTranslationCache("hello"), null],
+    };
+    async function readAll(api: CapturedApi, except: string[] = []) {
+        const answers: Record<string, unknown> = {};
+        for (const [name, [read]] of Object.entries(reads)) {
+            if (!except.includes(name)) answers[name] = plain(await read(api));
+        }
+        return answers;
+    }
+
+    beforeEach(() => {
+        vi.mocked(getModuleLorebooks).mockReturnValue([{ content: "hello from the lorebook" } as loreBook]);
+        vi.mocked(risuChatParser).mockReturnValue("hello from the parser");
+        vi.spyOn(translator, "searchLLMCache").mockResolvedValue([{ key: "hello", value: "hello from the cache" }]);
+        vi.spyOn(translator, "getLLMCache").mockResolvedValue("hello from the cache");
+        grants.value = false;
+        onTestFinished(() => {
+            vi.mocked(getModuleLorebooks).mockReturnValue([]);
+            vi.mocked(risuChatParser).mockImplementation((text) => text);
+        });
+    });
+
+    it("hand out nothing after a No, outside a hook and inside one", async () => {
+        const refused = Object.fromEntries(Object.entries(reads).map(([name, [, answer]]) => [name, answer]));
+        alerts.confirm.mockResolvedValue(false);
+        const api = await makeApi();
+        expect(await readAll(api)).toEqual(refused);
+        expect(alerts.confirm).toHaveBeenCalledTimes(1);
+
+        const hooked = await makeApi();
+        alerts.confirm.mockResolvedValueOnce(true);
+        let answers: unknown;
+        const listener = await listenerOf(hooked, async () => (answers = await readAll(hooked)));
+        await invokeHook(listener, capturePluginContext(refB1), listenerArg);
+        expect(answers).toEqual(refused);
+        expect(risuChatParserScoped).not.toHaveBeenCalled();
+    });
+
+    it("hand out their data after a Yes, which is asked for once", async () => {
+        const api = await makeApi();
+        // The two that asked already wait for a save this suite's server never answers.
+        for (const [name, answer] of Object.entries(await readAll(api, ["getDatabase", "getChats"]))) {
+            expect(JSON.stringify(answer), name).toContain("hello from");
+        }
+        expect(alerts.confirm).toHaveBeenCalledExactlyOnceWith(
+            expect.stringContaining(language.getFullDatabaseConsent.split("{}")[1]),
+            language.pluginConsentNote,
+        );
+    });
+
+    it("read what was selected at the call, found again after the answer", async () => {
+        const api = await makeApi();
+        const prompts = heldPrompts(1);
+        const running = Promise.all([api.getChar(), api.getCurrentLorebookEntries(), api.parseRisuChat(text)]);
+        const consent = await prompts.shown(0, running);
+        selectCharacter("b");
+        updateCharacter("a", { desc: "changed meanwhile" });
+        consent(true);
+        const [char, lore, parsed] = await running;
+        expect(char).toMatchObject({ chaId: "a", desc: "changed meanwhile" });
+        expect(lore).toMatchObject([{ content: "hello from the lorebook" }]);
+        expect(parsed).toBe("hello from the parser");
+        expect(vi.mocked(risuChatParser).mock.calls[0][1]).toMatchObject({ chatRef: { chaId: "a", chatId: "a0" } });
+    });
+
+    it("parseRisuChat sets variables only with the dbWrite permission too", async () => {
+        const api = await makeApi();
+        const runs = async () => {
+            vi.mocked(risuChatParser).mockClear();
+            expect(await api.parseRisuChat(text, { runVar: true })).toBe("hello from the parser");
+            return vi.mocked(risuChatParser).mock.calls[0][1]!.runVar;
+        };
+        expect(await api.requestPluginPermission("db")).toBe(true);
+        alerts.confirm.mockClear().mockResolvedValue(false);
+        expect(await runs()).toBe(false);
+        expect(alerts.confirm).toHaveBeenCalledExactlyOnceWith(
+            expect.stringContaining(language.dbWriteConsent.split("{}")[1]),
+            language.pluginConsentNote,
+        );
+        grants.value = true;
+        expect(await (await makeApi()).parseRisuChat(text, { runVar: true })).toBe("hello from the parser");
+        expect(vi.mocked(risuChatParser).mock.lastCall![1]!.runVar).toBe(true);
+    });
 });
 
 describe("the theme getters", () => {

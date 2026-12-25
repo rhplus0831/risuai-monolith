@@ -687,6 +687,16 @@ describe("periodic permissions", () => {
         expect(restart).not.toHaveBeenCalled();
     });
 
+    it("asks about a due Yes at getDatabase also after a read that asks once", async () => {
+        const { api, plugin } = await makeApi("script-both-reads");
+        grants.add("h(script-both-reads)_db");
+        times.set(`${plugin.name}_db_lastGrantTime`, 1);
+        await api.getTranslationCache("text");
+        expect(confirm).not.toHaveBeenCalled();
+        expect(await api.getDatabase()).not.toBeNull();
+        expect(confirm).toHaveBeenCalledTimes(1);
+    });
+
     it("notes when db or replacer was allowed whatever asked, so a periodic call does not ask again at once", async () => {
         const { api, plugin } = await makeApi("script-once");
         expect(await api.requestPluginPermission("db")).toBe(true);
@@ -712,6 +722,51 @@ describe("periodic permissions", () => {
         expect(await api.readInlay("x")).toEqual(readInlayFixture);
         expect(confirm).not.toHaveBeenCalled();
         expect(recorded).not.toHaveBeenCalled();
+    });
+});
+
+describe("the question about the database at a plugin's start", () => {
+    const hook = 'risuai.addRisuReplacer("beforeRequest", (messages) => messages);';
+    const read = "async function memory() { return await risuai.getCharacterFromIndex(0); }";
+
+    it("opens once when the script names a hook and a read, and holds nothing", async () => {
+        let answer!: (allowed: boolean) => void;
+        confirm.mockReturnValueOnce(new Promise<boolean>((resolve) => (answer = resolve)));
+        const { api, plugin } = await makeApi(`${hook}\n${read}`);
+        const countAsStarted = vi.fn();
+        Object.assign(getV3PluginInstance(plugin.name)!.host, { countAsStarted });
+        await vi.waitFor(() =>
+            expect(confirm).toHaveBeenCalledExactlyOnceWith(language.getFullDatabaseConsent.replace("{}", plugin.name)),
+        );
+        expect(countAsStarted).not.toHaveBeenCalled();
+
+        // The plugin's own read waits for the same question, and then the start does too.
+        const reading = api.getDatabase();
+        await vi.waitFor(() => expect(countAsStarted).toHaveBeenCalled());
+        answer(true);
+        expect(await reading).not.toBeNull();
+        expect(confirm).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+        ["only a hook", hook],
+        ["only a read", read],
+        ["a name that only contains one", `${hook} risuai.getCurrentCharacterIndex(); getChatList();`],
+    ])("does not open for a script with %s", async (_case, script) => {
+        await makeApi(script);
+        await vi.dynamicImportSettled();
+        expect(confirm).not.toHaveBeenCalled();
+    });
+
+    it.each(["granted", "refused"])("does not open again when it was %s", async (answered) => {
+        confirm.mockResolvedValue(answered === "granted");
+        const script = `${hook}\n${read}`;
+        const { plugin } = await makeApi(script);
+        await vi.waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+        if (answered === "granted") grants.add(`h(${script})_db`);
+        await loadV3Plugins([plugin]);
+        await vi.dynamicImportSettled();
+        expect(confirm).toHaveBeenCalledTimes(1);
     });
 });
 
@@ -1316,6 +1371,8 @@ describe("dbWrite", () => {
 
     it("refuses all six setters in a read-only transform continuation before asking for consent", async () => {
         const { api, plugin } = await makeApi();
+        // The setters' arguments are read first.
+        grants.add("h(script-a)_db");
         grants.add("h(script-a)_replacer");
         times.set(`${plugin.name}_replacer_lastGrantTime`, now);
         const before = new Set(pluginHooks.chatOutput);

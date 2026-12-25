@@ -5,7 +5,8 @@ Part of the [Risuai Plugin Development Guide](README.md).
 ## Await Calls and Handle Missing Data
 
 Host API calls and methods on host wrappers return promises. Handle a missing value or denied permission before
-using the result. In this example, `getCharacter()` can resolve to `undefined` when there is no selection.
+using the result. In this example, `getCharacter()` can resolve to `undefined` when there is no selection, and to
+`null` without the `db` permission.
 
 ```javascript
 try {

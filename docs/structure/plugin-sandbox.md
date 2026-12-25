@@ -222,6 +222,8 @@ replacers, script modes, body interceptors, `chatOutput`, providers and plugin M
   on an unchanged target.
 - `stillCurrent` checks replacement at confirmation. Each write attempt, including after conflict, rechecks target and
   reset count (`StalePermissionListError`). `importPlugin` rechecks the installed script after review.
+- `executePluginV3` asks for `db` at the start of a script that names a hook registration and a database read
+  (`hookCalls`, `databaseReads`). The question holds nothing.
 - Live `pluginPermissions` changes queue `refreshPluginPermissions` with grant writes. Its 30 s read deadline begins
   after sign-in. Timeout retains grants and frees the queue. `bootstrap.ts` retries up to three times, 5 s apart. Boot
   migration and conflict reads are separate.

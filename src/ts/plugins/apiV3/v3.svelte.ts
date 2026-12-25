@@ -1392,8 +1392,16 @@ const HOOK_QUESTION_MS = 20_000;
 /** Permissions some calls ask about again after three days: every Yes to them is dated, whichever call asked. */
 const reconfirmedPermissions = new Set(["db", "dbWrite", "replacer", "provider", "inlay"]);
 
-/** Whether a check asks nobody (every check of a chat instance), holds a hook for a while, or waits for the answer. */
-type ConsentMode = "silent" | "hook" | "wait";
+/**
+ * Whether a check asks nobody (every check of a chat instance), holds a hook for a while, waits for the answer, or
+ * holds nothing (the question a plugin's start opens).
+ */
+type ConsentMode = "silent" | "hook" | "wait" | "start";
+/**
+ * `"periodically"`: ask again about a grant older than three days. `"once"`: ask once per script version, and let a
+ * grant pass without caching the answer, so that a later periodic check of the page still asks.
+ */
+type Reconfirm = boolean | "periodically" | "once";
 
 /** `asked` resolves once a question holds the check. `refusedStart`: that lasted too long for a plugin still starting. */
 type PendingCheck = { answer: Promise<boolean>; asked: Promise<void>; refusedStart?: boolean };
@@ -1421,7 +1429,7 @@ const checkPluginConsent = (
     plugin: PluginIdentity,
     permission: string,
     prompt: () => string,
-    reconfirm: boolean | "periodically",
+    reconfirm: Reconfirm,
     mode: ConsentMode,
 ): Promise<boolean> => {
     if (mode === "silent") return silentPluginConsent(plugin, permission);
@@ -1445,8 +1453,8 @@ const checkPluginConsent = (
         pendingPermissionChecks.set(pendingKey, check);
     }
     const host = getV3PluginInstance(plugin.name)?.host;
-    void check.asked.then(() => host?.countAsStarted?.());
-    if (mode === "wait") return check.answer;
+    if (mode !== "start") void check.asked.then(() => host?.countAsStarted?.());
+    if (mode !== "hook") return check.answer;
     const outOfTime = check.asked.then(hookPatienceEnds).then(() => {
         // While a hook runs, the plugin's own start looks like one. A late Yes then starts the plugin again.
         if (host?.isStarting?.()) check.refusedStart = true;
@@ -1470,7 +1478,7 @@ async function hookPatienceEnds(): Promise<void> {
 const getPluginPermission = (
     plugin: PluginIdentity,
     permissionDesc: PluginPermission,
-    reconfirm: boolean | "periodically",
+    reconfirm: Reconfirm,
     mode: ConsentMode,
 ): Promise<boolean> => {
     if (!Object.hasOwn(permissionConsentTexts, permissionDesc)) return Promise.resolve(false);
@@ -1537,7 +1545,7 @@ const decidePluginConsent = async (
     plugin: PluginIdentity,
     permission: string,
     prompt: () => string,
-    reconfirm: boolean | "periodically",
+    reconfirm: Reconfirm,
     generation: number,
     asked: () => void,
 ): Promise<boolean> => {
@@ -1565,7 +1573,7 @@ const decidePluginConsent = async (
 
     const declined = declinedQuestions.has(permissionAnswerKey(plugin.name, grantKey));
     if (held || refused || declined) {
-        permissionAnswers.set(answerKey, { granted: held, grantKey });
+        if (!held || reconfirm !== "once") permissionAnswers.set(answerKey, { granted: held, grantKey });
         if (held && requiresReconfirm && !declined) ask().catch(console.error);
         return held;
     }
@@ -3783,7 +3791,7 @@ export const makeRisuaiAPIV3 = (
         return instance.runningHooks > 0 && instance.runningProviders === 0 ? "hook" : "wait";
     };
     /** Every permission check of this API. */
-    const permission = (permissionDesc: PluginPermission, reconfirm: boolean | "periodically" = false) =>
+    const permission = (permissionDesc: PluginPermission, reconfirm: Reconfirm = false) =>
         getPluginPermission(identity, permissionDesc, reconfirm, consentMode());
     /** The installation prompt waits for the person: only where a question may. */
     const installHandler = () => (consentMode() === "wait" ? handlePluginInstallViaPlugin : declinePluginInstalls);
@@ -3824,6 +3832,7 @@ export const makeRisuaiAPIV3 = (
               : pluginCharacter(selection.characterId)?.chaId;
         const missing = indexed ? null : undefined;
         if (chaId === undefined) return missing;
+        if (!(await permission("db", "once"))) return null;
         const read = (detached?: ReadonlyMap<string, ReadonlyMap<string, Chat>>, revisionOf?: DetachedRevisionOf) => {
             const character = context ? contextMember(context).character : pluginCharacter(chaId);
             if (!character) return missing;
@@ -4510,6 +4519,7 @@ export const makeRisuaiAPIV3 = (
             if (chaId === undefined || chatId === undefined) {
                 return null;
             }
+            if (!(await permission("db", "once"))) return null;
             const ref = { chaId, chatId };
             const release = pinChat(ref);
             try {
@@ -4530,6 +4540,7 @@ export const makeRisuaiAPIV3 = (
          * Keeps the hook's chat, presets, and persona through chat loading and parsing via
          * `src/ts/parser/parser.svelte.ts:risuChatParserScoped`. A missing preset or persona also
          * throws `PluginTargetGoneError`. Without context, captures the selected chat before loading.
+         * Without `db` the text comes back unchanged. `runVar` needs `dbWrite` too.
          */
         parseRisuChat: async (
             text: string,
@@ -4551,19 +4562,22 @@ export const makeRisuaiAPIV3 = (
                 contextMember(context);
             }
             const ref = context ? context.chatRef : currentChatRef();
+            const chaId = ref?.chaId ?? selection.characterId;
+            const owner = ref ? chatOwnerToken(ref.chaId) : "";
+            if (!(await permission("db", "once"))) return text;
+            const runVar = !readOnly && options?.runVar && (await permission("dbWrite", "once"));
             // Held until the parse and its regex stage are done with the chat.
             const release = ref ? pinChat(ref) : undefined;
             try {
                 if (ref) {
                     // The same chat after the load: deleted or replaced meanwhile (even under the same
                     // ids) refuses the call.
-                    const owner = chatOwnerToken(ref.chaId);
                     checkPluginChat(ref, owner);
                     const loaded = await ensureChatLoaded(ref);
                     checkPluginChat(ref, owner, !!loaded);
                 }
                 const target = context ? contextTarget(context) : undefined;
-                const char = target?.character ?? pluginCharacter(ref?.chaId ?? selection.characterId);
+                const char = target?.character ?? pluginCharacter(chaId);
                 if (!char) {
                     throw new Error("No character selected");
                 }
@@ -4588,7 +4602,7 @@ export const makeRisuaiAPIV3 = (
                     chatRef,
                     chatID,
                     role,
-                    runVar: readOnly ? false : options?.runVar,
+                    runVar,
                     rmVar: options?.rmVar,
                     tokenizeAccurate: options?.tokenizeAccurate,
                     cbsConditions,
@@ -4719,11 +4733,13 @@ export const makeRisuaiAPIV3 = (
                 contextMember(context);
             }
             const ref = context ? context.chatRef : currentChatRef();
+            const chaId = ref?.chaId ?? selection.characterId;
+            const owner = ref ? chatOwnerToken(ref.chaId) : "";
+            if (!(await permission("db", "once"))) return [];
             if (!ref) {
-                const char = pluginCharacter(selection.characterId);
+                const char = pluginCharacter(chaId);
                 return char ? $state.snapshot([...(char.globalLore ?? []), ...getModuleLorebooks()]) : [];
             }
-            const owner = chatOwnerToken(ref.chaId);
             const release = pinChat(ref);
             try {
                 checkPluginChat(ref, owner);
@@ -5193,10 +5209,10 @@ export const makeRisuaiAPIV3 = (
         _keySafeLocalStorage: (index: number) => safeLocalStorage.key(index),
         _keysSafeLocalStorage: () => safeLocalStorage.keys(),
         searchTranslationCache: async (partialKey: string) => {
-            return searchLLMCache(partialKey);
+            return (await permission("db", "once")) ? searchLLMCache(partialKey) : [];
         },
         getTranslationCache: async (key: string) => {
-            return getLLMCache(key);
+            return (await permission("db", "once")) ? getLLMCache(key) : null;
         },
         _getAliases: () => {
             return {
@@ -5991,9 +6007,17 @@ export async function loadV3Plugins(plugins: RisuPlugin[]) {
     }
 }
 
+/** The calls that register what runs while a send, request, message or speech waits, by their names in a script. */
+const hookCalls =
+    /\b(addRisuScriptHandler|addRisuReplacer|addRisuChatListener|addTTSPreprocessor|addTTSPostprocessor|registerBodyIntercepter|registerMCP)\b/;
+/** The reads that need `db`, likewise. */
+const databaseReads =
+    /\b(getDatabase|getChats|getChar|getCharacter|getCharacterFromIndex|getChatFromIndex|getCurrentLorebookEntries|parseRisuChat|searchTranslationCache|getTranslationCache)\b/;
+
 /**
  * Starts at most one sandbox per internal name. Resolution means the iframe was installed, not
- * that guest startup settled; boot observes `SandboxHost.startup` separately.
+ * that guest startup settled; boot observes `SandboxHost.startup` separately. A script that names a hook
+ * and a database read asks for `db` now, so that the first send does not run without what the hook reads.
  */
 export async function executePluginV3(plugin: RisuPlugin, previous?: ScriptFingerprint) {
     const executableScript =
@@ -6042,6 +6066,9 @@ export async function executePluginV3(plugin: RisuPlugin, previous?: ScriptFinge
         host,
         record,
     });
+    if (hookCalls.test(plugin.script) && databaseReads.test(plugin.script)) {
+        getPluginPermission(identity, "db", "once", "start").catch(console.error);
+    }
     debugLog(`[RisuAI Plugin: ${plugin.name}] Loaded API V3 plugin.`);
 }
 
