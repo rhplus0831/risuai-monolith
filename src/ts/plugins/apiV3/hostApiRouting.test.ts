@@ -207,8 +207,8 @@ describe("the routing table: settings keys", () => {
             expect(get(CustomCSSStore)).toBe("");
 
             await api[setter]({ textTheme: "highcontrast" });
-            expect(css("--FontColorBold")).toBe("#8BE9FD");
-            expect(css("--FontColorItalic")).toBe("#F1FA8C");
+            expect(css("--FontColorBold")).toBe("#155e75");
+            expect(css("--FontColorItalic")).toBe("#4d5a00");
 
             await api[setter]({ customCSS: ".chattext { color: red; }" });
             expect(get(CustomCSSStore)).toBe(".chattext { color: red; }");

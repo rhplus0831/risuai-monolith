@@ -329,12 +329,13 @@ export function updateTextThemeAndCSS() {
                 root.style.setProperty("--FontColorQuote1", "#8BE9FD");
                 root.style.setProperty("--FontColorQuote2", "#FFB86C");
             } else {
+                // The pale tones of a dark scheme cannot be read on a light page: the same hues, darker.
                 root.style.setProperty("--FontColorStandard", "#0f172a");
-                root.style.setProperty("--FontColorItalic", "#8C8D93");
+                root.style.setProperty("--FontColorItalic", "#57585c");
                 root.style.setProperty("--FontColorBold", "#0f172a");
-                root.style.setProperty("--FontColorItalicBold", "#8C8D93");
-                root.style.setProperty("--FontColorQuote1", "#8BE9FD");
-                root.style.setProperty("--FontColorQuote2", "#FFB86C");
+                root.style.setProperty("--FontColorItalicBold", "#57585c");
+                root.style.setProperty("--FontColorQuote1", "#155e75");
+                root.style.setProperty("--FontColorQuote2", "#9a3412");
             }
             break;
         }
@@ -348,11 +349,11 @@ export function updateTextThemeAndCSS() {
                 root.style.setProperty("--FontColorQuote2", "#FFB86C");
             } else {
                 root.style.setProperty("--FontColorStandard", "#0f172a");
-                root.style.setProperty("--FontColorItalic", "#F1FA8C");
-                root.style.setProperty("--FontColorBold", "#8BE9FD");
-                root.style.setProperty("--FontColorItalicBold", "#FFB86C");
-                root.style.setProperty("--FontColorQuote1", "#8BE9FD");
-                root.style.setProperty("--FontColorQuote2", "#FFB86C");
+                root.style.setProperty("--FontColorItalic", "#4d5a00");
+                root.style.setProperty("--FontColorBold", "#155e75");
+                root.style.setProperty("--FontColorItalicBold", "#9a3412");
+                root.style.setProperty("--FontColorQuote1", "#155e75");
+                root.style.setProperty("--FontColorQuote2", "#9a3412");
             }
             break;
         }

@@ -395,6 +395,8 @@ Look for component contracts in their `<script>` headers and module contracts in
   after a path change or unmount.
 - `src/lib/Others/MonacoEditor.test.ts` stubs Monaco and its workers to check the editor options.
   `src/lib/Others/PopupEditor.backdrop.test.ts` drives presses across the editor boundary.
+- `src/lib/ChatScreens/Chat.colors.test.ts` compiles the real `src/styles.css` and computes the contrast of every text
+  of a mounted row, for each color scheme preset and built-in text color setting.
 - `OocPanel.test.ts` mocks the OOC module and stands in for `ChatBody` with `tests/OocChatBodyStub.svelte`.
   `OocBookmarkLayers.svelte` mounts bookmarks and OOC together for Escape priority.
 - `GenerationProgressWindow.test.ts` drives the window from the real progress store with fake `Date` and intervals, and
