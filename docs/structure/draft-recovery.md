@@ -91,8 +91,8 @@
   in that cycle. Creates alone wait for IndexedDB, bounded to 200 ms by `waitForCreateJournal`; chat prefixes also
   require [split confirmation](#split-confirmation).
 - A record layer's `before` (`journalBefore`) is the patch back to the saved copy its edit was made on, empty when the
-  edit was set back by hand to that copy. It is left out when it could hold a header the journal may not store, or when
-  the row fits only without it.
+  edit was set back by hand to that copy. It is left out when it could hold a header the journal may not store, when the
+  row lacks an unanswered save for that reason (`before` would deny it), or when the row fits only without it.
 - Later outcomes and changes outside a cycle use the 500 ms journal timer. After a failed transaction automatic retries
   start at 1 s and double up to 30 s until a write commits. Pre-dispatch and split confirmation flushes can still run
   immediately. `visibilitychange` to hidden and `pagehide` flush even during a running save, including deferred large

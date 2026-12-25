@@ -1,4 +1,5 @@
 import { IDBObjectStore } from "fake-indexeddb";
+import { language } from "src/lang";
 import { get } from "svelte/store";
 import { describe, expect, it, vi } from "vitest";
 import type { ChatOp } from "../../shared/chats.ts";
@@ -1257,6 +1258,83 @@ describe("boot recovery of work left hours or days ago", () => {
             page = await reload();
             await flush();
             expect(page.recoveryDrafts.entries).toMatchObject([{ target: "c\0chat" }]);
+        },
+    );
+
+    // A text that names a header is never in the journal, because the header can hold a key.
+    const KEY = "Bearer key";
+    const HEADER = `header::Authorization=${KEY}`;
+    const model = (id: string, params = "") => ({ id, internalId: id, name: id, params });
+    /** The entry of a start after a header was saved without an answer and taken out again on a closed page. */
+    async function headerEntry(add: (page: Page) => void, takeOut: (page: Page) => void, hours: number) {
+        server.set("customModels", "main", [model("First"), model("Second")]);
+        const providers = server.record("providers", "main")!.data;
+        server.set("providers", "main", { ...providers, additionalParams: [["top_k", "40"]] });
+        const page = await boot();
+        await flush();
+        server.dropNextBatchResponse = true;
+        server.beforeNextBatch = () => void (server.failNext = { status: 0, times: 100, match: batchPath });
+        add(page);
+        await vi.advanceTimersByTimeAsync(500);
+        await drain();
+        const saved = ["customModels", "providers"].map((kind) => server.record(kind, "main")!.data);
+        expect(JSON.stringify(saved)).toContain(KEY);
+        takeOut(page);
+        expect(JSON.stringify(await hideUnsent())).not.toContain(KEY);
+        server.failNext = null;
+        vi.setSystemTime(Date.now() + hours * HOUR);
+        const { recoveryDrafts } = await reload();
+        await flush();
+        return recoveryDrafts.entries[0];
+    }
+
+    const HEADERS: Record<
+        string,
+        { kind: string; add: (page: Page) => void; takeOut: (page: Page) => void; asked: string[]; applied: object }
+    > = {
+        "custom model": {
+            kind: "customModels",
+            add: ({ settings }) => (settings.customModels[0].params = HEADER),
+            takeOut: ({ settings }) => (settings.customModels[0].params = ""),
+            asked: ["First"],
+            applied: [model("First"), model("Second")],
+        },
+        "custom model that got a new name with it": {
+            kind: "customModels",
+            add: ({ settings }) => Object.assign(settings.customModels[0], { name: "New", params: HEADER }),
+            takeOut: ({ settings }) => (settings.customModels[0].params = ""),
+            asked: ["New"],
+            applied: [{ ...model("First"), name: "New" }, model("Second")],
+        },
+        "custom model beside another one that changed since": {
+            kind: "customModels",
+            add: ({ settings }) => (settings.customModels[0].params = HEADER),
+            takeOut: ({ settings }) => {
+                settings.customModels[0].params = "";
+                settings.customModels[1].name = "New";
+            },
+            asked: ["First", "New"],
+            applied: [model("First"), { ...model("Second"), name: "New" }],
+        },
+        provider: {
+            kind: "providers",
+            add: ({ settings }) => settings.providers.additionalParams.push(["header::Authorization", KEY]),
+            takeOut: ({ settings }) => settings.providers.additionalParams.pop(),
+            asked: [language.additionalParams],
+            applied: { additionalParams: [["top_k", "40"]] },
+        },
+    };
+    it.each(Object.keys(HEADERS).flatMap((name) => [1, 49].map((hours) => [name, hours] as const)))(
+        "lists the header line taken out of a %s after a save without an answer, and Apply removes it (%i hours later)",
+        async (name, hours) => {
+            const { kind, add, takeOut, asked, applied } = HEADERS[name];
+            const entry = await headerEntry(add, takeOut, hours);
+            expect(entry).toMatchObject({ target: `${kind}\0main` });
+            const { applyRecoveryDraft, recoveryDraftReplacements } = await import("./storage/journalRecovery");
+            const { units, names } = await recoveryDraftReplacements(entry);
+            expect(names).toEqual(asked);
+            await applyRecoveryDraft(entry, units);
+            expect(server.record(kind, "main")!.data).toMatchObject(applied);
         },
     );
 

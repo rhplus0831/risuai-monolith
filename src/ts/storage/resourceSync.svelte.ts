@@ -1000,13 +1000,15 @@ function refreshJournalRecord(key: string, view: JournalRecordView, lookup: type
               : undefined));
     const held = projection !== undefined || (kind === RESOURCE_KIND.characters && (current || sent));
     const intent = held ? journalOperation(text, current?.revision ?? null) : undefined;
+    // The row leaves out a save that names a header, but it can have landed. `before` would deny that.
+    const base = !sent || isJournalEligible({ scope: "record", kind, text: sent.text }) ? current : undefined;
     const latest =
         !refused &&
         intent &&
         (sent
             ? intent.text !== sent.text || intent.baseRevision !== sent.baseRevision
             : intent.text !== (current?.text ?? null))
-            ? { ...intent, ...journalBefore(kind, projection, current) }
+            ? { ...intent, ...journalBefore(kind, projection, base) }
             : undefined;
     view.desired = {
         sent,

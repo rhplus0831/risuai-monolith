@@ -767,6 +767,30 @@ describe("resource save journal", () => {
         expect(JSON.stringify(row)).not.toContain(secret);
     });
 
+    it.each([
+        ["temperature=1", ""],
+        // The journal cannot hold this one, so nothing in the row would tell that the server may have it.
+        ["header::Authorization=never-journal-this-key", undefined],
+    ])(
+        "leads back to the saved copy after a save without an answer only when it holds that save (%s)",
+        async (params, before) => {
+            const { fake, sync, settings } = await boot();
+            const models = (params: string) => [{ id: "custom", internalId: "custom", name: "Custom", params }];
+            settings.customModels = models("") as any;
+            await sync.flushResources();
+            await flushJournal();
+
+            fake.holdNextBatch = true;
+            settings.customModels = models(params) as any;
+            await vi.advanceTimersByTimeAsync(SAVE_DEBOUNCE_MS);
+            settings.customModels = models("") as any;
+            await flushJournal();
+            const [row] = await rows();
+            expect((row.layers as any).latest.value.before).toBe(before);
+            expect(JSON.stringify(row)).not.toContain("never-journal-this-key");
+        },
+    );
+
     it("does not draft credential-bearing `providers` text (a `header::` parameter) discarded by a conflict", async () => {
         const { fake, settings, sync } = await boot();
         const base = fake.record("providers", "main")!;
