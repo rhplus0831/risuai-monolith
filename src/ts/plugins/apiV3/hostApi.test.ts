@@ -1400,7 +1400,7 @@ describe("registration cleanup ownership", () => {
         );
         const baseline = instance.unloadCallbacks.length;
         const callback = vi.fn(async () => "unchanged");
-        api.addRisuScriptHandler("output", callback);
+        await api.addRisuScriptHandler("output", callback);
         expect(instance.unloadCallbacks).toHaveLength(baseline + 1);
         api.removeRisuScriptHandler("output", callback);
         expect(instance.unloadCallbacks).toHaveLength(baseline);

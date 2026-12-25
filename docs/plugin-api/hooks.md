@@ -6,7 +6,8 @@ Part of the [Risuai Plugin Development Guide](README.md).
 
 Use `addRisuScriptHandler(mode, handler)` to transform text. Each handler receives the previous result.
 Return a string to replace it, including `""` to clear it, or return `null` or `undefined` to keep it.
-Removal takes the same mode and function you registered.
+Removal takes the same mode and function you registered. Registration requires the `replacer` permission. On denial it
+registers nothing.
 
 ```javascript
 const displayHandler = async (content) => {
@@ -153,7 +154,8 @@ await Risuai.addTTSPostprocessor(({ audio }) => {
 - **60 seconds per hook.** The pipeline logs a timeout, discards the result, and continues. The callback itself
   can still be running, so manage cancellation for any network or audio work it starts.
 - **Short-circuit.** A hook that returns `{ skip: true }` stops the pipeline and aborts the TTS for that message. Later hooks are not called.
-- **No permission prompt.** TTS hooks register in the main instance.
+- **Permission.** Registration requires `replacer`. On denial it registers nothing. TTS hooks register in the main
+  instance.
 - **Auto-cleanup.** Hooks registered by a plugin are removed automatically when the plugin unloads.
 
 ## Body Interceptors

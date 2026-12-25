@@ -138,6 +138,9 @@ Reads of characters, chats, lore and cached translations request `db` automatica
 registration and one of these reads, the user is asked at the plugin's start, so that the first send does not run
 without what your hook reads.
 
+Registering a script handler, replacer, chat listener, TTS hook or body interceptor requests `replacer`. Removing a
+hook while the question is open withdraws it.
+
 The database and character/chat setters request `dbWrite` automatically. The host captures their targets at API
 entry, before consent. Denial logs a warning and resolves to `undefined` without writing.
 
@@ -158,7 +161,7 @@ Permission answers are cached until unload, reset, or revocation. When there is 
 periodic reconfirmation can prompt again after three days for a non-standing grant. The call goes on meanwhile. Only a
 No takes the permission back, and restarts the plugins. This applies to `getDatabase`, `getChats`, the database write
 APIs, replacer and chat listener registration, provider invocation, and `readInlay` and `createInlay`. The other reads
-ask once for each version of your script.
+and hook registrations ask once for each version of your script.
 Both inlay APIs return `null` when the `inlay` permission is denied. See [creating an image inlay](assets-theming.md#creating-an-image-inlay).
 `requestPluginPermission(name)` checks without requesting periodic reconfirmation. An unknown name resolves to
 `false` without prompting.

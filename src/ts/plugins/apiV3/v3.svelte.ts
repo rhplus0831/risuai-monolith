@@ -192,6 +192,7 @@ import {
     additionalSettingsMenu,
     bodyIntercepterStore,
     chatPanelStore,
+    ReloadGUIPointer,
     type MenuDef,
 } from "src/ts/stores.svelte";
 import { v4 } from "uuid";
@@ -1147,8 +1148,8 @@ type StorageDiscardedEvent = {
     customStorage: boolean;
 };
 
-/** Answers given this page load, cleared on unload, reset, or removal of their persisted grant. */
-const permissionAnswers = new Map<string, { granted: boolean; grantKey: string }>();
+/** Answers given this page load, cleared on unload, reset, or removal of their persisted grant. `late`: a call waited for it. */
+const permissionAnswers = new Map<string, { granted: boolean; grantKey: string; late?: boolean }>();
 /**
  * Questions of this page load answered No or closed without an answer, by plugin and grant key. An unload keeps
  * them, so a plugin cannot bring a question back by reloading itself; a reset, a saved permission list or a later
@@ -1579,7 +1580,14 @@ const decidePluginConsent = async (
     }
     const answer = ask();
     asked();
-    return answer;
+    const granted = await answer;
+    if (granted && permission === "replacer") {
+        // Its chat instances were refused silently: they lack the hooks that the main instance registers now.
+        for (const instance of [...liveChatInstances]) {
+            if (instance.main.name === plugin.name) void disposeChatInstance(instance);
+        }
+    }
+    return granted;
 };
 
 /** Opens the question and takes in its answer. `held`: it is about a grant that is due and counts meanwhile. */
@@ -1597,7 +1605,7 @@ const askPluginConsent = async (
     const reply = await confirmPluginConsent(plugin.name, prompt, keys, isCurrent);
     if (!isCurrent()) return false;
     if (reply === "yes") {
-        const answer = { granted: true, grantKey };
+        const answer = { granted: true, grantKey, late: !held };
         permissionAnswers.set(answerKey, answer);
         try {
             await recordPermissionGrants(
@@ -1619,7 +1627,7 @@ const askPluginConsent = async (
     }
     if (reply !== "saved") declinedQuestions.set(permissionAnswerKey(plugin.name, grantKey), reply);
     const granted = !questionRefused(plugin.name, grantKey) && hasPermissionGrant(grantKey);
-    permissionAnswers.set(answerKey, { granted, grantKey });
+    permissionAnswers.set(answerKey, { granted, grantKey, late: !held });
     if (reply === "no") {
         // The refused call does not wait for the save. Only a reset voids the No, not an unload of the plugin.
         const resets = getPermissionResetCount(plugin.name);
@@ -4021,6 +4029,17 @@ export const makeRisuaiAPIV3 = (
         return wrapped as unknown as F;
     };
     const registered = <F extends Function>(hook: F): F => (hookWrappers.get(hook) as unknown as F) ?? hook;
+    /**
+     * Asks for `replacer` and returns the hook to register, or nothing after a No, an unload, or a removal of the
+     * same hook meanwhile: its unload cleanup is the claim which that removal drops.
+     */
+    const permittedHook = async <F extends Function>(api: string, kind: string, func: F, reconfirm: Reconfirm) => {
+        if (refuseRegistration(api)) return;
+        const claimed = () => cleanupRegistrations.get(kind)?.has(func) === true;
+        if (!claimed()) retainCleanup(kind, func, () => {});
+        const granted = await permission("replacer", reconfirm);
+        return granted && !refuseRegistration(api) && claimed() ? withContext(func) : undefined;
+    };
     return {
         //Older API names, kept for compatibility
         risuFetch: async (url, options) => {
@@ -4186,38 +4205,39 @@ export const makeRisuaiAPIV3 = (
             }
         },
         addTTSPreprocessor: async (func: TTSHookFn<BeforeTTSContext, BeforeTTSResult>) => {
-            if (refuseRegistration("addTTSPreprocessor") || chat) return;
-            const hook = withContext(func);
+            const hook = chat ? undefined : await permittedHook("addTTSPreprocessor", "ttsPre", func, "once");
+            if (!hook) return;
             registerTTSPreprocessor(hook);
             retainCleanup("ttsPre", func, () => unregisterTTSPreprocessor(hook));
         },
         addTTSPostprocessor: async (func: TTSHookFn<AfterTTSContext, AfterTTSResult>) => {
-            if (refuseRegistration("addTTSPostprocessor") || chat) return;
-            const hook = withContext(func);
+            const hook = chat ? undefined : await permittedHook("addTTSPostprocessor", "ttsPost", func, "once");
+            if (!hook) return;
             registerTTSPostprocessor(hook);
             retainCleanup("ttsPost", func, () => unregisterTTSPostprocessor(hook));
         },
-        addRisuScriptHandler: (name: ScriptMode, func: EditFunction) => {
-            if (refuseRegistration("addRisuScriptHandler")) return;
-            const handler = withContext(func);
+        addRisuScriptHandler: async (name: ScriptMode, func: EditFunction) => {
+            if (!instance.hooks["edit" + name]) throw `script handler named ${name} not found`;
+            const handler = await permittedHook("addRisuScriptHandler", "edit" + name, func, "once");
+            if (!handler) return;
             addRisuScriptHandler(instance.hooks, name, handler);
             recordHookOwner(handler, contextOwner, hookOwnerMetadata, ("edit" + name) as PluginHookKind);
             retainCleanup("edit" + name, func, () => instance.hooks["edit" + name]?.delete(handler));
+            // Messages drawn while the question was open lack it, and a registration alone draws nothing again.
+            const answer = permissionAnswers.get(permissionAnswerKey(identity.name, "replacer"));
+            if (!chat && answer?.late && instance.hooks.editdisplay.has(handler)) {
+                ReloadGUIPointer.update((pointer) => pointer + 1);
+            }
         },
         removeRisuScriptHandler: (name: ScriptMode, func: EditFunction) => {
             forgetCleanup("edit" + name, func);
             removeRisuScriptHandler(instance.hooks, name, registered(func));
         },
         addRisuReplacer: async (name: string, func: Function) => {
-            if (refuseRegistration("addRisuReplacer")) return;
-            //permission check for replacer
-            const conf = await permission("replacer", "periodically");
-            if (!conf || refuseRegistration("addRisuReplacer")) {
-                return;
-            }
+            const replacer = (await permittedHook("addRisuReplacer", "replacer" + name, func, "periodically")) as any;
+            if (!replacer) return;
             // Removed when the plugin unloads: the registry is not reset on reload, and a replacer of an
             // unloaded plugin would call into its terminated sandbox.
-            const replacer = withContext(func) as any;
             addRisuReplacer(instance.hooks, name, replacer);
             retainCleanup("replacer" + name, func, () => instance.hooks["replacer" + name]?.delete(replacer));
         },
@@ -4226,13 +4246,8 @@ export const makeRisuaiAPIV3 = (
             removeRisuReplacer(instance.hooks, name, registered(func));
         },
         addRisuChatListener: async (mode: "output", func: Function) => {
-            if (refuseRegistration("addRisuChatListener")) return;
-            //permission check, lets use same as replacer
-            const conf = await permission("replacer", "periodically");
-            if (!conf || refuseRegistration("addRisuChatListener")) {
-                return;
-            }
-            const listener = withContext(func) as any;
+            const listener = await permittedHook("addRisuChatListener", "listener" + mode, func as any, "periodically");
+            if (!listener) return;
             addRisuChatListener(instance.hooks, mode, listener);
             retainCleanup("listener" + mode, func, () => removeRisuChatListener(instance.hooks, mode, listener));
         },

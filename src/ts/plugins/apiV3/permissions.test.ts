@@ -113,6 +113,7 @@ vi.mock("src/ts/process/files/inlays", async () =>
 import {
     disposeChatInstance,
     executePluginV3,
+    getChatInstance,
     getV3PluginInstance,
     loadV3Plugins,
     resetPluginPermissions,
@@ -120,7 +121,7 @@ import {
     startChatInstance,
     type ChatPluginInstance,
 } from "./v3.svelte";
-import { bodyIntercepterStore, chatPanelStore } from "src/ts/stores.svelte";
+import { bodyIntercepterStore, chatPanelStore, ReloadGUIPointer } from "src/ts/stores.svelte";
 import { hasPermissionGrant, revokePermissionGrants, StalePermissionListError } from "./permissionStore";
 import { hasher } from "src/ts/parser/parser.svelte";
 import { alertError, alertNormal, openAlertDialog } from "src/ts/alert";
@@ -382,6 +383,24 @@ describe("chat instance permissions and dialogs", () => {
         expect(mainAnswer.mock.calls).toEqual([[true], [true]]);
         expect(await main.requestPluginPermission("fetchLogs")).toBe(true);
         expect(confirm).toHaveBeenCalledTimes(1);
+    });
+
+    it("ends with a late Yes, because it could not register what the main instance registers now", async () => {
+        const { name } = instance.main;
+        const listed = () => getChatInstance(name, instance.chatRef);
+        await chat.addRisuScriptHandler("output", vi.fn());
+        expect(instance.record.hooks.editoutput.size).toBe(0);
+        expect(confirm).not.toHaveBeenCalled();
+        await main.requestPluginPermission("fetchLogs");
+        expect(listed()).toBe(instance);
+        await main.addRisuScriptHandler("output", vi.fn());
+        expect(listed()).toBeUndefined();
+
+        const replacement = startChatInstance(instance.main, instance.chatRef);
+        await captured.api!.addRisuScriptHandler("output", vi.fn());
+        await main.addRisuScriptHandler("output", vi.fn());
+        expect(replacement.record.hooks.editoutput.size).toBe(1);
+        expect(listed()).toBe(replacement);
     });
 
     it("honors a grant due for reconfirmation until the main instance denies it", async () => {
@@ -758,6 +777,25 @@ describe("the question about the database at a plugin's start", () => {
         expect(confirm).not.toHaveBeenCalled();
     });
 
+    it("comes once per plugin and permission when several plugins start for the first time", async () => {
+        confirm.mockImplementation(() => new Promise<boolean>(() => {}));
+        const names: string[] = [];
+        for (const script of ["addRisuScriptHandler getChar one", "addRisuScriptHandler getChar two"]) {
+            const { api, plugin } = await makeApi(script);
+            names.push(plugin.name);
+            for (const mode of ["output", "display"]) void api.addRisuScriptHandler(mode, vi.fn());
+            void api.addTTSPreprocessor(vi.fn());
+            void api.addRisuReplacer("beforeRequest", vi.fn());
+            void api.getChar();
+            void api.getDatabase();
+        }
+        const asked = () => confirm.mock.calls.map(([question]) => question).sort();
+        const texts = [language.getFullDatabaseConsent, language.replacerPermissionConsent];
+        await vi.waitFor(() =>
+            expect(asked()).toEqual(names.flatMap((name) => texts.map((text) => text.replace("{}", name))).sort()),
+        );
+    });
+
     it.each(["granted", "refused"])("does not open again when it was %s", async (answered) => {
         confirm.mockResolvedValue(answered === "granted");
         const script = `${hook}\n${read}`;
@@ -941,6 +979,87 @@ describe("a question while a hook waits", () => {
         expect(held).not.toHaveBeenCalled();
         await vi.advanceTimersByTimeAsync(1);
         expect(held).toHaveBeenCalledExactlyOnceWith(false);
+    });
+});
+
+describe("hooks into messages and speech", () => {
+    /** Holds the next question open until the returned function answers it. */
+    function openQuestion() {
+        let answer!: (allowed: boolean) => void;
+        confirm.mockReturnValueOnce(new Promise<boolean>((resolve) => (answer = resolve)));
+        return answer;
+    }
+    const asked = () => vi.waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+
+    it.each([
+        ["addRisuScriptHandler", ["output"], () => [...pluginHooks.editoutput]],
+        ["addTTSPreprocessor", [], getTTSPreprocessors],
+        ["addTTSPostprocessor", [], getTTSPostprocessors],
+    ] as const)("%s needs replacer, asked for once, and registers nothing after a No", async (register, args, all) => {
+        const before = all();
+        confirm.mockResolvedValue(false);
+        const { api, plugin } = await makeApi("script-refused-hook");
+        expect(await api[register](...args, vi.fn())).toBeUndefined();
+        expect(all()).toEqual(before);
+        expect(confirm).toHaveBeenCalledExactlyOnceWith(language.replacerPermissionConsent.replace("{}", plugin.name));
+
+        // A Yes from long ago, given for a replacer, counts without a question.
+        const { api: allowed, plugin: old } = await makeApi("script-allowed-hook");
+        grants.add("h(script-allowed-hook)_replacer");
+        times.set(`${old.name}_replacer_lastGrantTime`, Date.now() - 30 * 24 * 60 * 60 * 1000);
+        await allowed[register](...args, vi.fn());
+        expect(all()).toHaveLength(before.length + 1);
+        expect(confirm).toHaveBeenCalledTimes(1);
+    });
+
+    it("refuses an unknown script handler mode before it asks", async () => {
+        const { api } = await makeApi("script-unknown-mode");
+        await expect((async () => api.addRisuScriptHandler("nope", vi.fn()))()).rejects.toBe(
+            "script handler named nope not found",
+        );
+        expect(confirm).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ["RisuScriptHandler", "output", () => pluginHooks.editoutput],
+        ["RisuReplacer", "beforeRequest", () => pluginHooks.replacerbeforeRequest],
+        ["RisuChatListener", "output", () => pluginHooks.chatOutput],
+    ] as const)("keeps the order of a plugin's %ss, without one removed meanwhile", async (kind, mode, all) => {
+        const before = new Set<Function>(all());
+        const answer = openQuestion();
+        const { api } = await makeApi("script-late-hooks");
+        const ran: string[] = [];
+        const hooks = ["first", "removed", "last"].map((name) => () => ran.push(name));
+        const adding = hooks.map((hook) => api[`add${kind}`](mode, hook));
+        await asked();
+        api[`remove${kind}`](mode, hooks[1]);
+        answer(true);
+        await Promise.all(adding);
+        for (const hook of all()) if (!before.has(hook)) await (hook as () => unknown)();
+        expect(ran).toEqual(["first", "last"]);
+        expect(confirm).toHaveBeenCalledTimes(1);
+    });
+
+    it("draws the chat again once a display handler registers after a late Yes", async () => {
+        const before = pluginHooks.editdisplay.size;
+        const registeredAtRedraw: number[] = [];
+        onTestFinished(
+            ReloadGUIPointer.subscribe(() => registeredAtRedraw.push(pluginHooks.editdisplay.size - before)),
+        );
+        const answer = openQuestion();
+        const { api } = await makeApi("script-late-display");
+        const adding = api.addRisuScriptHandler("display", vi.fn());
+        await asked();
+        expect(registeredAtRedraw).toEqual([0]);
+        answer(true);
+        await adding;
+        expect(registeredAtRedraw).toEqual([0, 1]);
+
+        // At a start with the saved Yes nothing was drawn without it.
+        grants.add("h(script-early-display)_replacer");
+        const { api: early } = await makeApi("script-early-display");
+        await early.addRisuScriptHandler("display", vi.fn());
+        expect(registeredAtRedraw).toEqual([0, 1]);
     });
 });
 

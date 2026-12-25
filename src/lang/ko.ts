@@ -1261,7 +1261,7 @@ export const languageKorean = {
         db: "캐릭터, 채팅, 설정 읽기 (전체 데이터베이스)",
         dbWrite: "데이터베이스 수정 (캐릭터, 채팅, 모듈, 설정)",
         mainDom: "메인 화면 DOM 접근",
-        replacer: "채팅 내용과 요청 본문 치환",
+        replacer: "메시지, AI 요청, 음성(TTS) 읽기 및 변경",
         provider: "AI 모델 제공자로 동작",
         sendChat: "사용자를 대신해 채팅 메시지 전송",
         inlay: "인레이 에셋 읽기",
@@ -4974,7 +4974,7 @@ export const languageKorean = {
     mainDomAccessConsent:
         "플러그인 {}에서 메인 화면 DOM(Document)에 직접 접근하려고 합니다. 보안상 위험할 수 있습니다.\n\n허용할까요?",
     replacerPermissionConsent:
-        "플러그인 {}에서 채팅 내용과 요청 본문을 수정·치환하려고 합니다. 대화 내용이 바뀔 수 있습니다.\n\n허용할까요?",
+        "플러그인 {}에서 메시지와 답변, AI에 보내는 요청, 음성(TTS)으로 읽는 텍스트를 읽고 변경하려고 합니다.\n\n허용할까요?",
     providerPermissionConsent:
         "플러그인 {}에서 AI 모델 제공자로 동작해 외부 API 요청을 보내려고 합니다.\n\n허용할까요?",
     inlayPermissionConsent: "플러그인 {}에서 첨부된 인레이 미디어 파일을 읽거나 수정하려고 합니다.\n\n허용할까요?",

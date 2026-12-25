@@ -2010,8 +2010,8 @@ interface RisuaiPluginAPI {
      * Hooks use the shared 60-second callback allowance. A timed-out result is
      * discarded and the next hook runs; the hook itself is not cancelled.
      *
-     * Applies to all providers (including 'webspeech'). No permission prompt.
-     * Auto-unregistered when the plugin unloads.
+     * Applies to all providers (including 'webspeech'). Auto-unregistered when the plugin unloads.
+     * Requires the `replacer` permission; nothing is registered if the user declines.
      *
      * @example
      * ```typescript
@@ -2030,7 +2030,7 @@ interface RisuaiPluginAPI {
      * The hook receives the raw encoded audio bytes and may return replacement
      * audio (with optional new mimeType) or `{ skip: true }` to suppress playback.
      *
-     * Sequential pipeline and timeout semantics identical to `addTTSPreprocessor`.
+     * Permission, sequential pipeline and timeout semantics identical to `addTTSPreprocessor`.
      * Timed-out hooks should self-manage cancellation of their audio work.
      *
      * Skipped for the 'webspeech' provider (browser-native synthesis does not
@@ -2059,6 +2059,7 @@ interface RisuaiPluginAPI {
      * returns "", createInlay returns null, and parseRisuChat forces runVar off. Plugin storage and this plugin's own
      * arguments remain writable. Job-callback hooks keep their normal write behavior, but an
      * overlapping transform on the same plugin instance conservatively refuses their writes too.
+     * Requires the `replacer` permission; nothing is registered if the user declines.
      * @param mode - Handler mode
      * @param func - Handler function
      *

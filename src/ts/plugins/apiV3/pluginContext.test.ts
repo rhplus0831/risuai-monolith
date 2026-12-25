@@ -1147,7 +1147,7 @@ describe("the runners", () => {
         const api = await makeApi();
         const entered = deferred<void>();
         const release = deferred<void>();
-        api.addRisuScriptHandler("process", async (text: string) => {
+        await api.addRisuScriptHandler("process", async (text: string) => {
             entered.resolve();
             await release.promise;
             return text;
@@ -1185,7 +1185,7 @@ describe("the runners", () => {
 
     it("a script handler run by the server transform's continuation gets the context the caller passes, else one captured at entry", async () => {
         const api = await makeApi();
-        api.addRisuScriptHandler("process", async (data: string) => {
+        await api.addRisuScriptHandler("process", async (data: string) => {
             const { temperature } = await api.getDatabase(["temperature"]);
             await api.setDatabaseLite({ temperature: temperature + 1 });
             return `${data}:${temperature}:${where(api).join("/")}`;
@@ -1272,7 +1272,7 @@ describe("the host functions that forward the hook's target", () => {
         const other = await makeApi();
         const seen: string[] = [];
         // Another plugin's `process` handler: it sees the context only if `parseRisuChat` passed it on.
-        other.addRisuScriptHandler("process", async (data: string) => {
+        await other.addRisuScriptHandler("process", async (data: string) => {
             const { temperature } = await other.getDatabase(["temperature"]);
             seen.push(`process ${where(other).join("/")} ${temperature} ${data}`);
             return `${data}+`;
@@ -1778,7 +1778,7 @@ describe("unload and reload", () => {
         const old = await reload(plugin);
         const gate = deferred<void>();
         const oldListener = await listenerOf(old, () => gate.promise);
-        old.addRisuScriptHandler("output", async (data: string) => data);
+        await old.addRisuScriptHandler("output", async (data: string) => data);
         await old.addRisuReplacer("beforeRequest", async (formated: any[]) => formated);
         await old.addRisuReplacer("afterRequest", async (content: string) => content);
         expect(pluginHooks.editoutput.size).toBe(1);

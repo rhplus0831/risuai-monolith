@@ -3,7 +3,7 @@ import { startProvider } from "./tests/provider";
 import type { WebSocketRoute } from "@playwright/test";
 import type { GenerationEvent } from "../shared/jobs.ts";
 import type { Chat, Message } from "../shared/database.ts";
-import type { ResourceReadRequest, ResourceRecord } from "../shared/resources.ts";
+import type { PluginPermissionGrants, ResourceReadRequest, ResourceRecord } from "../shared/resources.ts";
 import type { MemoryEvent } from "../shared/structuredMemory.ts";
 import { memorySourceHashFields, memorySourceHashOf } from "../shared/structuredMemory.ts";
 import type { TransformRequest, TransformResponse, TransformTarget } from "../shared/transform.ts";
@@ -442,7 +442,10 @@ test("a v3 display handler reuses unchanged reloads and invalidates after a plug
         {
             beforeSeed: async ({ s, remember }) => {
                 const installed = await remember("plugins");
-                await remember("pluginPermissions");
+                const permissions = await remember("pluginPermissions");
+                const { grants, lastGrantTime } = permissions.data as Partial<PluginPermissionGrants>;
+                // Script handlers need it: a question would cover the chat.
+                const grant = `${createHash("sha256").update(plugin.script).digest("hex")}_replacer`;
                 await batch(s, {
                     ops: [
                         {
@@ -450,6 +453,12 @@ test("a v3 display handler reuses unchanged reloads and invalidates after a plug
                             id: "main",
                             baseRevision: installed.revision,
                             data: [...(installed.data as unknown[]), plugin],
+                        },
+                        {
+                            kind: "pluginPermissions",
+                            id: "main",
+                            baseRevision: permissions.revision,
+                            data: { grants: { ...grants, [grant]: true }, lastGrantTime: { ...lastGrantTime } },
                         },
                     ],
                 });

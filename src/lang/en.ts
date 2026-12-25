@@ -1262,7 +1262,7 @@ export const languageEnglish = {
         db: "Read your characters, chats and settings (full database)",
         dbWrite: "Modify the database (characters, chats, modules, settings)",
         mainDom: "Access the main document",
-        replacer: "Replace chat content and request bodies",
+        replacer: "Read and change messages, AI requests and speech",
         provider: "Act as an AI provider",
         sendChat: "Send chat messages on your behalf",
         inlay: "Read inlay assets",
@@ -5670,7 +5670,8 @@ export const languageEnglish = {
         "Plugin {} wants to modify your database (characters, chats, modules, and settings).\n\nAllow this?",
     mainDomAccessConsent:
         "Plugin {} wants direct access to the main app document, which can be a security risk.\n\nAllow this?",
-    replacerPermissionConsent: "Plugin {} wants to modify chat content and request bodies.\n\nAllow this?",
+    replacerPermissionConsent:
+        "Plugin {} wants to read and change your messages, the replies, requests to the AI and the text read aloud.\n\nAllow this?",
     providerPermissionConsent:
         "Plugin {} wants to act as an AI model provider and make external API requests.\n\nAllow this?",
     inlayPermissionConsent: "Plugin {} wants to read or modify inlay media files.\n\nAllow this?",

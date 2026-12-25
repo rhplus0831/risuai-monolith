@@ -68,6 +68,8 @@
 - On startup failure or readiness timeout, `failChatInstance` prevents new starts for this plugin until reload and
   disposes unbound siblings. Bound siblings serve their jobs through the last release. See `disposeChatInstance` for
   teardown.
+- A plugin's first Yes for `replacer` disposes its chat instances (`decidePluginConsent`). They were refused silently
+  and would never match the main instance's hook counts.
 - Chat or character removal reaches the instance through `onChatRemoved`. A trash mark hides a chat from the active view
   and the next selection-dependent call checks that membership. Reload disposes chat instances with the main instance. A
   later send can start them again.

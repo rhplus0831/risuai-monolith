@@ -315,7 +315,8 @@ replacers, script modes, body interceptors, `chatOutput`, providers and plugin M
   unloading, its own `onUnload` callbacks included. The guest sees only the error's message, because RPC answers carry
   no error name.
 - Give new UI and hooks `addPluginUnloadCallback` cleanup. Check `refuseRegistration` at entry and after consent so
-  unloaded instances cannot register. Sanitize external HTML and URLs.
+  unloaded instances cannot register. Sanitize external HTML and URLs. A hook into messages or speech goes through
+  `permittedHook`, which asks for `replacer` and drops a hook removed meanwhile.
 - `setDatabase`, `setDatabaseLite`, `setChar`, `setCharacter`, `setCharacterToIndex` and `setChatToIndex` require
   `dbWrite` (`periodically`). `refuseDbWrite` follows `refuseTransformWrite`, before validation, loading or install
   prompts. Refusal warns and writes nothing.

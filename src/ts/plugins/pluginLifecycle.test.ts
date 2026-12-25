@@ -422,7 +422,7 @@ describe("plugin reload lifecycle", () => {
         const calls: string[] = [];
         async function registerInstance(record: PluginInstanceRecord, label: string) {
             const api: Api = makeRisuaiAPIV3(document.createElement("iframe"), entry, entry, record);
-            api.addRisuScriptHandler("output", () => label + " script");
+            await api.addRisuScriptHandler("output", () => label + " script");
             await api.addRisuReplacer("afterRequest", () => label + " replacer");
             await api.addRisuChatListener("output", () => calls.push(label + " listener"));
             api.registerSetting(label, () => calls.push(label + " setting"));
@@ -482,7 +482,8 @@ describe("plugin reload lifecycle", () => {
         ];
         async function registerAll(api: Api, callback: typeof late) {
             api.addProvider(name, callback);
-            for (const mode of ["input", "output", "process", "display"]) api.addRisuScriptHandler(mode, callback);
+            for (const mode of ["input", "output", "process", "display"])
+                await api.addRisuScriptHandler(mode, callback);
             await api.addRisuReplacer("beforeRequest", callback);
             await api.addRisuReplacer("afterRequest", callback);
             await api.addRisuChatListener("output", callback);
@@ -578,13 +579,17 @@ describe("plugin reload lifecycle", () => {
         vi.spyOn(SandboxHost.prototype, "run").mockImplementation((frame) => {
             iframe = frame as HTMLIFrameElement;
             expect(document.body.contains(iframe)).toBe(true);
-            harness.hosts[0].api.addRisuScriptHandler("output", (text: string) => text);
+            const { api } = harness.hosts[0];
+            void api.addRisuScriptHandler("output", (text: string) => text);
+            api.registerSetting("failed-start", () => {});
+            expect(additionalSettingsMenu).toHaveLength(1);
             throw error;
         });
 
         try {
             await expect(executePluginV3(entry)).rejects.toBe(error);
             expect.soft(pluginHooks.editoutput.size).toBe(0);
+            expect.soft(additionalSettingsMenu).toHaveLength(0);
             expect.soft(getV3PluginInstance(entry.name)).toBeUndefined();
             expect.soft(document.body.contains(iframe)).toBe(false);
             expect.soft(harness.hosts[0].terminate).toHaveBeenCalledTimes(1);
@@ -760,7 +765,7 @@ describe("plugin reload lifecycle", () => {
             settings.plugins = [plugin("keeper"), plugin("retired")];
             await loadPlugins();
             const old = host("retired");
-            old.api.addRisuScriptHandler("output", async () => "retired");
+            await old.api.addRisuScriptHandler("output", async () => "retired");
             await old.api.addRisuReplacer("beforeRequest", async () => []);
             await old.api.addRisuChatListener("output", async () => {});
             await register(old.api, "retired");

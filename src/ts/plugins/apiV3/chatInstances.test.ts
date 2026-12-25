@@ -21,6 +21,10 @@ vi.mock("./factory", async (original) => ({
     SandboxHost: (await import("./tests/controlledSandbox")).ControlledSandbox,
 }));
 vi.mock("src/ts/globalApi.svelte", async () => (await import("src/ts/tests/globalApiMock")).createGlobalApiMock());
+// Script handlers need the replacer permission.
+vi.mock("./permissionStore", async () =>
+    (await import("./tests/permissionStoreMock")).createPermissionStoreMock({ hasPermissionGrant: () => true }),
+);
 
 const plugin: RisuPlugin = {
     name: "Chat plugin",
@@ -66,8 +70,8 @@ afterEach(async () => {
 it("waits for every main hook entry even after the chat script has settled", async () => {
     await loadV3Plugins([plugin]);
     const main = sandboxes[0].api;
-    main.addRisuScriptHandler("output", () => "first");
-    main.addRisuScriptHandler("output", () => "second");
+    await main.addRisuScriptHandler("output", () => "first");
+    await main.addRisuScriptHandler("output", () => "second");
     const send = ensureChatInstances(a);
     const [chat] = send.instances;
     const ready = vi.fn();
@@ -75,11 +79,11 @@ it("waits for every main hook entry even after the chat script has settled", asy
     await chat.start;
     await vi.advanceTimersByTimeAsync(0);
     expect(ready).not.toHaveBeenCalled();
-    sandboxes[1].api.addRisuScriptHandler("output", () => "one");
+    await sandboxes[1].api.addRisuScriptHandler("output", () => "one");
     await vi.advanceTimersByTimeAsync(0);
     expect(chatInstanceReady(chat)).toBe(false);
     expect(ready).not.toHaveBeenCalled();
-    sandboxes[1].api.addRisuScriptHandler("output", () => "two");
+    await sandboxes[1].api.addRisuScriptHandler("output", () => "two");
     await vi.advanceTimersByTimeAsync(0);
     expect(ready).toHaveBeenCalledOnce();
     expect(chatInstanceReady(chat)).toBe(true);
@@ -90,14 +94,14 @@ it("waits for every main hook entry even after the chat script has settled", asy
         "first",
         "second",
     ]);
-    main.addRisuScriptHandler("input", () => "new hook");
+    await main.addRisuScriptHandler("input", () => "new hook");
     expect(ensureChatInstances(a).wait).toBeDefined();
 });
 
 it("falls back to the main instances after one 15-second wait and skips later waits", async () => {
     await loadV3Plugins([plugin, { ...plugin, name: "Second plugin" }]);
-    sandboxes[0].api.addRisuScriptHandler("output", () => "first main");
-    sandboxes[1].api.addRisuScriptHandler("output", () => "second main");
+    await sandboxes[0].api.addRisuScriptHandler("output", () => "first main");
+    await sandboxes[1].api.addRisuScriptHandler("output", () => "second main");
     const send = ensureChatInstances(a);
     const finished = vi.fn();
     void send.wait!.then(finished);
@@ -136,24 +140,24 @@ it("starts no chat sandbox when chat instances are disabled despite instance-loc
 it("walks the main hooks when a hook added after chat readiness prevents binding", async () => {
     await loadV3Plugins([plugin]);
     const main = sandboxes[0].api;
-    main.addRisuScriptHandler("output", () => "main");
+    await main.addRisuScriptHandler("output", () => "main");
     const send = ensureChatInstances(a);
-    sandboxes[1].api.addRisuScriptHandler("output", () => "chat");
+    await sandboxes[1].api.addRisuScriptHandler("output", () => "chat");
     await send.wait;
     expect(chatInstanceReady(send.instances[0])).toBe(true);
 
-    main.addRisuScriptHandler("output", () => "late main");
+    await main.addRisuScriptHandler("output", () => "late main");
     expect(send.bind("job-a")).toBe(false);
     expect(await output("job-a")).toEqual(["main", "late main"]);
 });
 
 it("keeps the first binding for a job and releases its work in one unbind", async () => {
     await loadV3Plugins([plugin]);
-    sandboxes[0].api.addRisuScriptHandler("output", () => "main");
+    await sandboxes[0].api.addRisuScriptHandler("output", () => "main");
     const first = ensureChatInstances(a);
     const second = ensureChatInstances(b);
-    sandboxes[1].api.addRisuScriptHandler("output", () => "chat A");
-    sandboxes[2].api.addRisuScriptHandler("output", () => "chat B");
+    await sandboxes[1].api.addRisuScriptHandler("output", () => "chat A");
+    await sandboxes[2].api.addRisuScriptHandler("output", () => "chat B");
     await Promise.all([first.wait, second.wait]);
 
     expect(first.bind("job-a")).toBe(true);
@@ -167,7 +171,7 @@ it("keeps the first binding for a job and releases its work in one unbind", asyn
 
 it("walks the main hooks as soon as a bound chat begins disposal", async () => {
     await loadV3Plugins([plugin]);
-    sandboxes[0].api.addRisuScriptHandler("output", () => "main");
+    await sandboxes[0].api.addRisuScriptHandler("output", () => "main");
     const send = ensureChatInstances(a);
     const guest = sandboxes[1];
     const [instance] = send.instances;
@@ -190,10 +194,10 @@ it("walks the main hooks as soon as a bound chat begins disposal", async () => {
 
 it("keeps a bound chat serving its job until release when another chat fails startup", async () => {
     await loadV3Plugins([plugin]);
-    sandboxes[0].api.addRisuScriptHandler("output", () => "main");
+    await sandboxes[0].api.addRisuScriptHandler("output", () => "main");
     const first = ensureChatInstances(a);
     const guest = sandboxes[1];
-    guest.api.addRisuScriptHandler("output", () => "chat A");
+    await guest.api.addRisuScriptHandler("output", () => "chat A");
     await first.wait;
     expect(first.bind("job-a")).toBe(true);
 
@@ -321,16 +325,19 @@ it("disposes just the removed chat and then its siblings when the character goes
 
 it("unloads a failed guest, clears its registrations and refuses later starts", async () => {
     await loadV3Plugins([plugin]);
-    guestStartup.mockResolvedValueOnce("failed");
+    let fail!: (value: "failed") => void;
+    guestStartup.mockReturnValueOnce(new Promise((resolve) => (fail = resolve)));
     const send = ensureChatInstances(a);
     const host = sandboxes[1];
     const unload = vi.fn();
     host.api.onUnload(unload);
-    host.api.addRisuScriptHandler("output", () => "from failed guest");
+    await host.api.addRisuScriptHandler("output", () => "from failed guest");
+    expect(send.instances[0].record.hooks.editoutput.size).toBe(1);
+    fail("failed");
     await vi.advanceTimersByTimeAsync(0);
     expect(unload).toHaveBeenCalledOnce();
     expect(host.terminate).toHaveBeenCalledOnce();
-    host.api.addRisuScriptHandler("output", () => "too late");
+    await host.api.addRisuScriptHandler("output", () => "too late");
     expect(send.instances[0].record.hooks.editoutput.size).toBe(0);
     expect(getChatInstance(plugin.name, a)).toBeUndefined();
     expect(ensureChatInstances(b).instances).toEqual([]);
@@ -339,8 +346,8 @@ it("unloads a failed guest, clears its registrations and refuses later starts", 
 it("replaces every sandbox on reload but reuses hook digests for unchanged scripts and languages", async () => {
     const first = { ...plugin, name: "First", script: "const a = 1;" };
     const second = { ...plugin, name: "Second", script: "const b = 2;" };
-    const register = (guests = sandboxes.slice(-2)) => {
-        for (const guest of guests) guest.api.addRisuScriptHandler("display", () => "");
+    const register = async (guests = sandboxes.slice(-2)) => {
+        for (const guest of guests) await guest.api.addRisuScriptHandler("display", () => "");
         return Array.from(
             jobHooks("editdisplay"),
             (hook: FingerprintedHook) => hook.transformFingerprint?.scriptDigest,
@@ -349,7 +356,7 @@ it("replaces every sandbox on reload but reuses hook digests for unchanged scrip
     await loadV3Plugins([plugin, first, second]);
     const mains = sandboxes.slice(-2);
     await ensureChatInstances(a).wait;
-    const original = register(mains);
+    const original = await register(mains);
     expect(original).toHaveLength(2);
     for (const value of original) expect(value).toMatch(/^[a-f0-9]{64}$/);
     const previous = [...sandboxes];
@@ -358,13 +365,13 @@ it("replaces every sandbox on reload but reuses hook digests for unchanged scrip
     await loadV3Plugins([{ ...first }, { ...second }]);
     for (const guest of previous) expect(guest.terminate).toHaveBeenCalledOnce();
     expect(sandboxes).toHaveLength(8);
-    expect(register()).toEqual(original);
+    expect(await register()).toEqual(original);
 
     await loadV3Plugins([
         { ...first, script: "const a = 3;" },
         { ...second, scriptLanguage: "typescript" },
     ]);
-    const changed = register();
+    const changed = await register();
     expect(changed).toHaveLength(2);
     for (const value of changed) {
         expect(value).toMatch(/^[a-f0-9]{64}$/);

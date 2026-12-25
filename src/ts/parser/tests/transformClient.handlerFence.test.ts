@@ -44,6 +44,12 @@ vi.mock("../../plugins/apiV3/pluginContext", async (importOriginal) => ({
         ref ? { chatRef: ref, presetId: "preset-1", modelPresetId: "model-1", personaId: "persona-1" } : undefined,
     invokeHook: (hook: (text: string) => unknown, _context: unknown, text: string) => hook(text),
 }));
+// Script handlers need the replacer permission.
+vi.mock("../../plugins/apiV3/permissionStore", async () =>
+    (await import("../../plugins/apiV3/tests/permissionStoreMock")).createPermissionStoreMock({
+        hasPermissionGrant: () => true,
+    }),
+);
 vi.mock("../../globalApi.svelte", async () => (await import("../../tests/globalApiMock")).createGlobalApiMock());
 vi.mock("../../storage/chatStore.svelte", async () =>
     (await import("../../storage/tests/chatStoreMock")).createChatStoreMock({
@@ -231,7 +237,7 @@ describe("transformClient handler-change retry recovery", () => {
             const ref = newChat();
             const page = await bootWithHook();
             let hold: ReturnType<typeof deferred<void>> | null = null;
-            page.api.addRisuScriptHandler(display, async (text) => {
+            await page.api.addRisuScriptHandler(display, async (text) => {
                 if (hold) await hold.promise;
                 return `${text}:${await page.api.getArgument("suffix")}`;
             });
@@ -287,7 +293,7 @@ describe("transformClient handler-change retry recovery", () => {
         const ref = newChat();
         const page = await bootWithHook();
         let hold: ReturnType<typeof deferred<void>> | null = null;
-        page.api.addRisuScriptHandler(display, async (text) => {
+        await page.api.addRisuScriptHandler(display, async (text) => {
             if (hold) await hold.promise;
             return `${text}:${await page.api.getArgument("suffix")}`;
         });

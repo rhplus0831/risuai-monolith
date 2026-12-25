@@ -214,7 +214,7 @@ describe("pluginWorkIdle", () => {
     it("is false while a wrapped hook runs; a hook that throws synchronously settles at once", async () => {
         const { api } = await makeApi();
         const gate = deferred<string>();
-        api.addRisuScriptHandler("input", () => gate.promise);
+        await api.addRisuScriptHandler("input", () => gate.promise);
         const [handler] = [...pluginHooks.editinput];
 
         const running = handler("text");
@@ -225,7 +225,7 @@ describe("pluginWorkIdle", () => {
         expect(pluginWorkIdle()).toBe(true);
         expect(changed).toHaveBeenCalled();
 
-        api.addRisuScriptHandler("output", () => {
+        await api.addRisuScriptHandler("output", () => {
             throw new Error("sync failure");
         });
         const [thrower] = [...pluginHooks.editoutput];
@@ -409,11 +409,11 @@ describe("activity by plugin", () => {
         const first = deferred<string>();
         const second = deferred<string>();
         const other = deferred<string>();
-        a.api.addRisuScriptHandler(
+        await a.api.addRisuScriptHandler(
             "input",
             vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise),
         );
-        b.api.addRisuScriptHandler("output", () => other.promise);
+        await b.api.addRisuScriptHandler("output", () => other.promise);
         const [input] = pluginHooks.editinput;
         const [output] = pluginHooks.editoutput;
         const runningFirst = input("first");
@@ -467,7 +467,7 @@ describe("activity by plugin", () => {
             expect(activity.mock.calls).toEqual([[a.plugin.name], [a.plugin.name], [b.plugin.name]]);
             expect(changed).toHaveBeenCalledTimes(3);
 
-            a.api.addRisuScriptHandler("input", () => gate.promise);
+            await a.api.addRisuScriptHandler("input", () => gate.promise);
             const [handler] = pluginHooks.editinput;
             activity.mockClear();
             changed.mockClear();
