@@ -208,8 +208,8 @@ replacers, script modes, body interceptors, `chatOutput`, providers and plugin M
 - A Yes that a plugin can use only from a new start (`restartForMore`, `makeNewFrames`) restarts plugins once no plugin
   window is open, because a restart empties it. A No restarts them at once.
 - `onPluginWorkChange` retries the `pluginWorkIdle` check, repeated inside the reload chain. It includes chat instances
-  through termination. Until the runtime loads, `plugins.svelte.ts` checks `anyLocalSend` and
-  `generationPluginWorkActive`.
+  through termination, but no sandbox of a plugin that has left the list: a question it has open must not hold up its
+  removal. Until the runtime loads, `plugins.svelte.ts` checks `anyLocalSend` and `generationPluginWorkActive`.
 - Host plugin reload (`reloadPluginsWhenIdle`) and page reload (`bootPluginLoadOutcome`) report `applied`, `failed` or
   `pluginsOff` independently of guest startup. See [limitations](#limitations).
 

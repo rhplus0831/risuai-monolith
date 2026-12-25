@@ -65,6 +65,7 @@ import * as chatStore from "src/ts/storage/chatStore.svelte";
 import type { Chat } from "../../../../shared/database";
 import * as resourceSync from "src/ts/storage/resourceSync.svelte";
 import { installFlatDatabase, installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
+import { settings } from "src/ts/storage/settingsViews.svelte";
 import { selectCharacter } from "src/ts/storage/selection.svelte";
 import { pluginHooks, type EditFunction, type PluginProviderArgument } from "../pluginHooks";
 import { invokeHook } from "./pluginContext";
@@ -100,6 +101,7 @@ async function makeApi(): Promise<{ api: CapturedApi; plugin: any }> {
     const nextSandbox = sandboxes.length;
     const plugin = { name: `idle-test-${++counter}`, script: `script ${counter}`, version: "3.0" };
     harness.db.plugins = [plugin];
+    settings.plugins.push(plugin as any);
     await executePluginV3(plugin as any);
     const api = sandboxes[nextSandbox]?.api;
     expect(api).toBeTruthy();
@@ -121,6 +123,7 @@ const argument = (): PluginProviderArgument => ({
 
 beforeEach(() => {
     sandboxes.length = 0;
+    settings.plugins = [];
     harness.confirm.mockReset().mockResolvedValue(true);
     changed = vi.fn<() => void>();
     unsubscribe = onPluginWorkChange(changed);
@@ -317,6 +320,23 @@ describe("pluginWorkIdle", () => {
         noteChannelCallbacks(0);
         send(chatA)();
         expect(changed).not.toHaveBeenCalled();
+    });
+
+    it("does not wait for a plugin that was removed from the list, as another device can do", async () => {
+        const { plugin } = await makeApi();
+        const [host] = sandboxes;
+        // The plugin waits for the answer to a question.
+        host.idle = false;
+        settings.plugins = [{ ...plugin, enabled: false }];
+        expect(pluginWorkIdle()).toBe(false);
+        settings.plugins = [];
+        expect(pluginWorkIdle()).toBe(true);
+
+        // A send goes on with the hooks that it began with.
+        const release = send(chatA);
+        expect(pluginWorkIdle()).toBe(false);
+        release();
+        expect(pluginWorkIdle()).toBe(true);
     });
 
     it("stays busy until the last of two sends ends, and reports idle at that final release", () => {

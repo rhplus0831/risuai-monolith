@@ -1101,15 +1101,18 @@ const sandboxIdle = ({ host }: { host: SandboxHost }): boolean => host.isIdle?.(
  * (`src/ts/process/localSends.ts`), no job that may still call hooks (`src/ts/network/generationJobs.ts`),
  * no host hook invocation (including a provider awaiting permission), and every sandbox idle
  * (`src/ts/plugins/apiV3/factory.ts:SandboxHost.isIdle`), the chat instances' included. Work with no
- * end keeps reload waiting.
+ * end keeps reload waiting. The sandbox of a plugin that is no longer in the list does not count: a
+ * question that it has open would hold up the reload that removes it.
  */
 export function pluginWorkIdle(): boolean {
+    const mayEnd = (name: string, sandbox: { host: SandboxHost }) =>
+        sandboxIdle(sandbox) || !settings.plugins?.some((plugin) => plugin.name === name);
     return (
         !get(anyLocalSend) &&
         !generationPluginWorkActive() &&
         runningHostHooks === 0 &&
-        v3PluginInstances.every(sandboxIdle) &&
-        [...liveChatInstances].every(sandboxIdle)
+        v3PluginInstances.every((instance) => mayEnd(instance.name, instance)) &&
+        [...liveChatInstances].every((chat) => mayEnd(chat.main.name, chat))
     );
 }
 
