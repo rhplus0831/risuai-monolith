@@ -136,8 +136,8 @@ const snapshot = (draft?: Omit<ComposerDraft, "draft"> & { draft?: string }): Co
 });
 /** What stays in the boxes of a failed send that has arrived after all. */
 function leftBySend(value: ComposerValue): ComposerValue {
-    const { pair } = value;
-    const rest = besideSent(value);
+    const { pair, hookDraft } = value;
+    const rest = { ...besideSent(value), hookDraft };
     if (!pair) return rest;
     if (rest.input) return { ...rest, pair };
     // The main box went with its send, and so did its original. One typed since has no translation yet.
@@ -160,11 +160,11 @@ const goesOnWith = (later: ComposerValue, text: ComposerValue) =>
  * A translated one names its original.
  */
 function isSentText({ role, data, translation }: DeepReadonly<Message>, text: ComposerValue, whole = false): boolean {
-    const { input, draft, translate, files, pair } = text;
+    const { input, draft, translate, files, pair, hookDraft } = text;
     // Without a language the main box still shows the translation of an earlier text.
     const main = pair && pair.language === undefined ? "" : input;
-    // A Draft may have been edited, so it does not count as sent with what it was made from.
-    const [sent, original] = draft ? [draft, ""] : [main || translate, translate];
+    // An edited Draft does not count as sent with what it was made from.
+    const [sent, original] = draft ? [draft, hookDraft ? input : ""] : [main || translate, translate];
     const holds = (message: string, typed: string) =>
         whole ? message === composerSendText({ input: typed, files }) : message.startsWith(typed);
     const sentFiles = inlayClaimIds({ input: data });
@@ -248,6 +248,8 @@ function dropKept(key: string) {
 // Keep translation pairs on this page through Settings and catalog visits; a stored text carries its own (`pairOf`).
 // The screen owns requests and sends.
 const reverseDrafts = new Map<string | null, ReverseDraft>();
+// The Draft hook's last result per chat: a Draft with other text holds the user's own words. Kept like the pairs.
+const hookDrafts = new Map<string, string>();
 let watchingVisibility = false;
 
 function watchVisibility() {
@@ -442,10 +444,14 @@ export function createComposer({
         const { fileTags, language } = pair;
         return { pair: { fileTagsLength: fileTags.length, ...(language === undefined ? {} : { language }) } };
     }
-    /** Links boxes again whose text came from storage. The next Send or edit translates what is missing, not this. */
+    /** Marks a Draft that is still as its hook wrote it, to be made anew without a question. */
+    const hookMark = (key: string, { draft }: ComposerDraft): Pick<ComposerValue, "hookDraft"> =>
+        draft !== "" && draft === hookDrafts.get(key) ? { hookDraft: true } : {};
+    /** Takes over what a stored text tells of its boxes. The next Send or edit translates what is missing, not this. */
     function linkBoxes(key: string, value: ComposerValue) {
-        const { input: destination, translate: source, pair } = value;
+        const { input: destination, draft, translate: source, pair, hookDraft } = value;
         if (pair) reverseDrafts.set(key, { source, destination, fileTags: fileTagsOf(value), language: pair.language });
+        if (draft && hookDraft) hookDrafts.set(key, draft);
     }
     /** The draft with the ids of the failed send whose text it still holds, if any; `state` while nothing changed. */
     function withIds(key: string, draft: ComposerDraft): ComposerValue {
@@ -456,6 +462,7 @@ export function createComposer({
         return {
             ...draft,
             ...pairOf(key, draft),
+            ...hookMark(key, draft),
             ...(retry === undefined
                 ? {}
                 : {
@@ -689,6 +696,7 @@ export function createComposer({
                 {
                     ...snapshot(send.snapshot),
                     ...pairOf(key, send.snapshot),
+                    ...hookMark(key, send.snapshot),
                     state: "sending",
                     userMessageId: send.userMessageId,
                     ...requestIdentity(send.requestId),
@@ -884,7 +892,7 @@ export function createComposer({
             // The restored draft replaces the hand-off at once, so neither an edit nor clearing the
             // composer can bring the send's text back later. A dropped attachment drops both ids.
             const { state, ...sent } = handoff;
-            const withoutIds = { ...snapshot(live), ...pairOf(key, live) };
+            const withoutIds = { ...snapshot(live), ...pairOf(key, live), ...hookMark(key, live) };
             const restored: ComposerValue = unchanged ? handoff : complete ? sent : withoutIds;
             void persist(key, restored, edit, handoff.userMessageId);
             // The draft holds the unload warning itself until it is written.
@@ -1132,6 +1140,7 @@ export function createComposer({
             destroy,
             textRevision,
             reverseDrafts,
+            hookDrafts,
             removed,
         },
     );

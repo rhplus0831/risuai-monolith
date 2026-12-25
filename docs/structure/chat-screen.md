@@ -143,8 +143,8 @@ message jumps, navigation, greeting controls and screenshot export.
   chat with a Draft hook shows the main box alone.
 - `sendMakesDraft` tells when the main Send runs the Draft hook. The button then reads Create Draft and the card's
   Recreate button, which calls `sendTranslated`, is enabled. A leading `/` keeps the Send icon.
-- `hookDrafts` keeps the hook's last result per chat until the page reloads. A Draft with other text (`draftEdited`)
-  asks before a new run or Discard; one restored by a reload counts as edited.
+- `hookDrafts` keeps the hook's last result per chat. A Draft with other text (`draftEdited`) asks before a new run or
+  Discard. The [stored text](draft-recovery.md#composer-api) remembers an unchanged one (`hookDraft`).
 - A finished hook moves focus into the Draft (`focusDraftForReview`). Send Draft and Discard return it to the main box
   (`focusMainAfterDraft`). Focus held outside the composer stays there. A touch device moves focus only from a composer
   textarea.

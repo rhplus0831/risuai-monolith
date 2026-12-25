@@ -1083,35 +1083,62 @@ it.each(["main Send", "Recreate Draft", "Discard Draft"] as const)(
     },
 );
 
-it("remakes and discards an untouched Draft at once, also after the screen was left and reopened", async () => {
-    const ui = await draftedComposer();
-    await ui.remount();
+it.each([
+    "the screen was left and reopened",
+    "a page reload",
+    "Apply brought it back",
+    "its Send was lost with the page",
+])("remakes and discards an untouched Draft at once, also after %s", async (way) => {
+    const drafted = await draftedComposer();
+    let ui: Awaited<ReturnType<typeof mountHookComposer>> = drafted;
+    if (way === "its Send was lost with the page") {
+        io.createJob.mockImplementationOnce(() => new Promise(() => {}));
+        drafted.click(drafted.sendDraft());
+        await until(() => io.createJob.mock.calls.length === 1);
+    }
+    if (way === "the screen was left and reopened") await drafted.remount();
+    else {
+        drafted.hide();
+        const stored = await drive(drafted.journal.readComposer(a));
+        ui = await mountHookComposer({ reload: true });
+        io.runInputHook.mockResolvedValue("second draft");
+        if (way === "Apply brought it back") {
+            await until(() => ui.draft()?.value === "first draft");
+            ui.enter(ui.input(), "");
+            ui.enter(ui.draft()!, "");
+            await drive(ui.journal.fileComposer(a, stored!, Date.now()));
+            const [entry] = await drive(ui.journal.listDrafts());
+            const { applyRecoveryDraft } = await import("src/ts/storage/journalRecovery");
+            await drive(applyRecoveryDraft(entry));
+        }
+    }
     await until(() => ui.draft()?.value === "first draft");
-    ui.click(ui.cardAction(language.inputHooks.remakeDraft));
+    const press = (label: string) => ui.click(draftCard(ui).querySelector(`button[aria-label="${label}"]`));
+    press(language.inputHooks.remakeDraft);
     await until(() => ui.draft()!.value === "second draft");
-    ui.click(ui.cardAction(language.inputHooks.discardDraft));
+    press(language.inputHooks.discardDraft);
     expect(ui.boxes()).toEqual(["original main", "", ""]);
     expect(io.confirm).not.toHaveBeenCalled();
 });
 
-it("asks about a Draft restored by a page reload and drops a yes given after the chat was switched", async () => {
+it("asks about an edited Draft after a page reload and drops a yes given after the chat was switched", async () => {
     const drafted = await draftedComposer();
+    drafted.enter(drafted.draft()!, "first draft in my words");
     drafted.hide();
     await drive(drafted.journal.readComposer(a));
-    // The page no longer knows whether the hook or the user wrote this text.
     const ui = await mountHookComposer({ reload: true });
-    await until(() => ui.draft()?.value === "first draft");
+    await until(() => ui.draft()?.value === "first draft in my words");
     let answer!: (yes: boolean) => void;
     io.confirm.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
     ui.click(draftCard(ui).querySelector(`button[aria-label="${language.inputHooks.discardDraft}"]`));
-    expect(ui.draft()!.value).toBe("first draft");
+    expect(ui.draft()!.value).toBe("first draft in my words");
     selectChat("c", "b");
     flushSync();
     answer(true);
     await drive(Promise.resolve());
     selectChat("c", "a");
     flushSync();
-    expect(ui.boxes()).toEqual(["original main", "first draft", ""]);
+    expect(ui.boxes()).toEqual(["original main", "first draft in my words", ""]);
 });
 
 /** An edited Draft whose question is open while an attached text file is still being read. */

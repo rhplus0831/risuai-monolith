@@ -278,6 +278,8 @@ export type ComposerValue = {
      * files attached behind the translation end that box: their length tells them (`fileTagsOf`).
      */
     pair?: { fileTagsLength: number; language?: string };
+    /** The Draft is still as its hook wrote it. */
+    hookDraft?: true;
 };
 
 /**
@@ -494,6 +496,7 @@ function checkComposerValue(value: unknown): value is ComposerValue {
             (isPlainObject(value.pair) &&
                 Number.isSafeInteger(value.pair.fileTagsLength) &&
                 (value.pair.language === undefined || isString(value.pair.language)))) &&
+        (value.hookDraft === undefined || value.hookDraft === true) &&
         (value.sent === undefined || (value.sent === "draft" && isString(value.userMessageId))) &&
         isString(value.translate) &&
         Array.isArray(value.files) &&

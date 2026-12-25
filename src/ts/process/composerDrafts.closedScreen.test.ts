@@ -138,9 +138,13 @@ describe("durable composers", () => {
                 translate: first,
                 pair: { fileTagsLength: notes.length, language: "ko" },
             };
-            /** Fills the boxes, and links them as their translation did. */
-            function fill(value: ReturnType<typeof createComposer>, { pair, ...text }: Partial<ComposerValue>) {
+            /** Fills the boxes, and links them as their translation and the Draft hook did. */
+            function fill(
+                value: ReturnType<typeof createComposer>,
+                { pair, hookDraft, ...text }: Partial<ComposerValue>,
+            ) {
                 Object.assign(value, text);
+                if (hookDraft) value.hookDrafts.set(a, value.draft);
                 value.reverseDrafts.clear();
                 if (!pair) return;
                 const { input: destination, translate: source } = value;
@@ -264,6 +268,12 @@ describe("durable composers", () => {
                     { input: "Original", draft: first },
                     { data: "Another Draft", translation: { text: "Original" } },
                     true,
+                ],
+                [
+                    "sent another Draft of it while the one here was as its hook wrote it",
+                    { input: first, draft: "Draft by the hook", hookDraft: true },
+                    { data: "Another Draft", translation: { text: first } },
+                    false,
                 ],
             ])("tells what became of text typed here when the other window %s", async (_, text, sent, filed) => {
                 const arrive = holdChat("Sent long ago", first, "Hello");

@@ -1144,7 +1144,8 @@ describe("durable composers", () => {
             // The Draft box stays when the main box is sent, and is journaled again only after a pause.
             ["left in the box by an ordinary send whose page was lost", true],
         ])("keeps Draft text %s", async (_, pageLost) => {
-            const saved = { ...nothing, input: "Sent text", draft: "Unsent draft", userMessageId: "landed-message" };
+            const draft = { draft: "Unsent draft", hookDraft: true as const };
+            const saved = { ...nothing, input: "Sent text", ...draft, userMessageId: "landed-message" };
             if (pageLost) await drive(journal.putComposerSend(a, { ...saved, state: "sending" }));
             else await drive(journal.putComposer(a, saved));
             const next = screen();
@@ -1152,7 +1153,7 @@ describe("durable composers", () => {
             await drive(next.value.restore(a, landed));
             expect(boxes(next.value)).toEqual({ ...nothing, draft: "Unsent draft" });
             const stored = await drive(journal.readComposer(a));
-            expect(stored).toMatchObject({ input: "", draft: "Unsent draft" });
+            expect(stored).toMatchObject({ input: "", ...draft });
             expect(stored).not.toHaveProperty("userMessageId");
             expect(await drive(journal.readComposerSend(a))).toBeNull();
         });
@@ -1509,19 +1510,22 @@ describe("durable composers", () => {
             expect(listed).not.toMatchObject([{ value: { pair: { language: expect.anything() } } }]);
         });
 
-        it("keeps its original over two reloads when the attachment of its failed send is gone", async () => {
+        it("keeps its original and an untouched Draft over two reloads when the file of its failed send is gone", async () => {
             const both = { input: "[첫 문장.]", translate: "첫 문장." };
+            const draft = { draft: "By the hook", hookDraft: true as const };
             const pair = { fileTagsLength: 0, language: "ko" };
-            const send = { ...both, files: ["gone"], pair, state: "sending" as const, userMessageId: "failed" };
-            await drive(journal.putComposerSend(a, send));
+            const send = { ...both, ...draft, files: ["gone"], pair, state: "sending" as const };
+            await drive(journal.putComposerSend(a, { ...send, userMessageId: "failed" }));
             const { value: first } = screen();
             const { value: second } = screen();
             for (const page of [first, second]) {
                 page.reverseDrafts.clear();
+                page.hookDrafts.clear();
                 page.switchTo(a);
                 await drive(page.restore(a, { landed: async () => false, inlayExists: async () => false }));
                 await settle();
                 expect(snapshot(page)).toEqual({ ...both, files: [] });
+                expect(await drive(journal.readComposer(a))).toMatchObject({ files: [], ...draft });
             }
             const sent = { translated: [], input: both.input, original: both.translate };
             expect(await pressSend(second)).toEqual(sent);

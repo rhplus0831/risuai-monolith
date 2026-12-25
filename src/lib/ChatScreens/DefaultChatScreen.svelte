@@ -1,11 +1,3 @@
-<script module lang="ts">
-    /**
-     * The Draft hook's last result per chat key: a Draft with other text holds the user's own words. Module
-     * state, because the screen unmounts for Settings. A page reload empties it, and then any Draft may.
-     */
-    const hookDrafts = new Map<string, string>();
-</script>
-
 <script lang="ts">
     import { getModelInfoForMode } from "src/ts/model/modellist";
     import { selectedCharacter, characterList } from "src/ts/storage/characterStore.svelte";
@@ -1173,7 +1165,7 @@
     /** Whether replacing or dropping this chat's Draft would lose text the hook did not write. */
     function draftEdited(key: string) {
         const { draft } = composer.at(key);
-        return draft.trim() !== "" && draft !== hookDrafts.get(key);
+        return draft.trim() !== "" && draft !== composer.hookDrafts.get(key);
     }
 
     /** Asks before an edited Draft goes. A yes counts only while the same chat shows the same Draft. */
@@ -1234,7 +1226,7 @@
                 return;
             }
             composer.at(key).draft = result;
-            hookDrafts.set(key, result);
+            composer.hookDrafts.set(key, result);
             await tick();
             if (chatShown && chatKey === key && displayGeneration === display) focusDraftForReview();
         } catch (error) {
