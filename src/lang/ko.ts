@@ -50,6 +50,15 @@ export const languageKorean = {
         duplicate: "이미 허용한 도메인입니다.",
         limit: "도메인은 최대 100개까지 허용할 수 있습니다. 화면 설정에서 기존 도메인을 삭제한 뒤 추가해 주세요.",
     },
+    remoteMedia: {
+        ask: "다음 서버에서 이미지, 소리, 글꼴을 불러올까요?",
+        warning:
+            "이 서버에는 IP 주소와, 캐릭터가 주소에 넣은 글이 전달됩니다. 페르소나나 이 채팅의 일부가 포함될 수 있습니다.",
+        example: "주소 예: {address}",
+        load: "불러오기",
+        refuse: "불러오지 않기",
+        notLoaded: "{host}에서 불러오지 않았습니다. 눌러서 선택해 주세요.",
+    },
     oocPanel: {
         title: "OOC 세션",
         close: "OOC 세션 닫기",

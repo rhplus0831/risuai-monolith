@@ -78,6 +78,15 @@ export const languageEnglish = {
         duplicate: "This domain is already allowed.",
         limit: "You can allow up to 100 domains. Remove one in Display settings to add another.",
     },
+    remoteMedia: {
+        ask: "Load pictures, sounds and fonts from these servers?",
+        warning:
+            "These servers see your IP address and any text the character puts in the address. That can include your persona or parts of this chat.",
+        example: "Example address: {address}",
+        load: "Load these",
+        refuse: "Don't load",
+        notLoaded: "Not loaded from {host}. Tap to choose.",
+    },
     oocPanel: {
         title: "OOC session",
         close: "Close OOC session",
