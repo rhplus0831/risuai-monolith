@@ -462,7 +462,7 @@ describe("boot journal recovery", () => {
         server.releaseBatchResponse!();
         await drain();
         await flush();
-        expect(ops("ui")).toEqual([
+        expect(writes("ui", base.data)).toEqual([
             { kind: "ui", id: "main", baseRevision: base.revision, data: { ...base.data, theme: "sent" } },
             { kind: "ui", id: "main", baseRevision: acknowledged, data: { ...base.data, theme: "newer" } },
         ]);
@@ -538,6 +538,29 @@ describe("boot journal recovery", () => {
             firstMessage: "theirs",
         });
         expect(asked).toEqual([]);
+    });
+
+    it("applies a change made after a recovered one and leaves the field another device changed", async () => {
+        const first = await boot();
+        await flush();
+        await unanswered(first, () => (first.settings.ui.customBackground = "recovered"), false);
+        await hideUnsent();
+        const second = await reload();
+        await flush();
+        const ui = () => server.record("ui", "main")!.data as Record<string, unknown>;
+        expect(ui().customBackground).toBe("recovered");
+
+        second.settings.ui.customBackground = "typed";
+        await hideUnsent();
+        server.set("ui", "main", { ...ui(), customCSS: "theirs" });
+        const third = await reload();
+        await flush();
+        const [draft] = third.recoveryDrafts.entries;
+        const recovery = await import("./storage/journalRecovery");
+        expect((await recovery.recoveryDraftReplacements(draft)).units).toEqual([]);
+        await recovery.applyRecoveryDraft(draft, []);
+        await flush();
+        expect(ui()).toMatchObject({ customBackground: "typed", customCSS: "theirs" });
     });
 
     it("applies a module set back by hand and leaves the ones another device changed and deleted", async () => {

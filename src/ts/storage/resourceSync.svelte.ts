@@ -427,7 +427,7 @@ const externalRevisions = new Map<string, string>();
  */
 const pluginStorageBaselines = new WeakMap<Persisted, { revision: number; record: unknown }>();
 
-type InDoubtRecord = { baseRevision: string | null; text: string; parts: RecordParts | null };
+type InDoubtRecord = { baseRevision: string | null; text: string; parts?: RecordParts | null };
 
 class InDoubtRecords extends Map<string, InDoubtRecord> {
     override set(key: string, value: InDoubtRecord): this {
@@ -1632,7 +1632,8 @@ export function adoptRecoveredRecord(
         ) {
             throw new Error("Only an unresolved update on the held base can be recovered as in doubt");
         }
-        inDoubt.set(entry.target, { baseRevision: held.revision, text: unresolvedSent.text, parts: null });
+        // Its parts are left open, not null: once saved, it is the base that the next change is journaled against.
+        inDoubt.set(entry.target, { baseRevision: held.revision, text: unresolvedSent.text });
     }
     journalRecords.set(entry.target, { epoch: entry.epoch, desired: {}, written });
     // Do not start a timer before the service worker can request another reload. Startup's marks
