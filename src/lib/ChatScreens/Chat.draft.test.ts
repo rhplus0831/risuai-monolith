@@ -256,6 +256,9 @@ function mountRow(overrides: RowOverrides = {}) {
     };
 }
 
+const saveButton = (target: HTMLElement) =>
+    [...target.querySelectorAll("button")].find(({ textContent }) => textContent?.trim() === language.partialEdit.save);
+
 function outsideEdit(text: string) {
     const data = safeStructuredClone(findChat(ref)) as ChatRecord;
     data.message[0].data = text;
@@ -945,6 +948,45 @@ describe("original message draft", () => {
             expect(ui.textarea().value).toBe("Typed text");
         },
     );
+
+    it.each([{ theme: "mobilechat" }, { theme: "customHTML", guiHTML: "<div><risutextbox></risutextbox></div>" }])(
+        "saves by a button beside Cancel in the theme $theme, which draws no pencil",
+        async ({ theme, guiHTML }) => {
+            const ui = render(theme);
+            Object.assign(settings.ui, { disableAutoPopupMessageEditor: true, clickToEdit: true, guiHTML });
+            flushSync();
+            await ui.instance.whenRendered();
+            ui.target.querySelector<HTMLElement>(".chattext")!.click();
+            flushSync();
+            ui.type("Typed text");
+            expect(ui.save()).toBeNull();
+            const save = () => saveButton(ui.target)!;
+            const stream = { characterId: ref.chaId, id: ref.chatId };
+            noteRemoteStreaming([{ ...stream, streaming: [{ messageId: "a", generationId: theme, seq: 0 }] }]);
+            flushSync();
+            expect(save().disabled).toBe(true);
+            noteRemoteStreaming([{ ...stream, streaming: [] }]);
+            flushSync();
+            save().click();
+            flushSync();
+            expect(ui.textarea()).toBeNull();
+            expect(ui.stored()).toBe("Typed text");
+            expect(unsavedEditorDrafts()).toEqual([]);
+        },
+    );
+
+    it.each([
+        { theme: "" },
+        { theme: "cardboard" },
+        { theme: "customHTML", guiHTML: "<div><risutextbox></risutextbox><risubuttons></risubuttons></div>" },
+    ])("leaves saving to the pencil that the theme '$theme' draws", ({ theme, guiHTML }) => {
+        const ui = render(theme);
+        Object.assign(settings.ui, { disableAutoPopupMessageEditor: true, guiHTML });
+        flushSync();
+        ui.toggle();
+        expect(ui.textarea()).not.toBeNull();
+        expect(saveButton(ui.target)).toBeUndefined();
+    });
 
     it("discards the text on Cancel in a bookmark preview", () => {
         const ui = render("", { chatRef: ref, messageId: undefined, bookmarkMessageId: "a" });

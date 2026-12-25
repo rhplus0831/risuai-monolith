@@ -2303,7 +2303,8 @@
     </div>
 {/snippet}
 
-{#snippet textBox()}
+<!-- `withSave`: the layout draws no row of buttons, whose pencil saves the open editor elsewhere. -->
+{#snippet textBox(withSave = false)}
     {#if editTranslationMode}
         {#if translationChangedElsewhere}
             <div class="text-sm text-textcolor2 mb-2" role="status">{language.translationEditorChangedElsewhere}</div>
@@ -2320,7 +2321,21 @@
     {/if}
     {#if editMode}
         {@render messageEditorNotice()}
-        <div class="flex justify-end">{@render cancelEditButton(cancelOriginalEdit)}</div>
+        <div class="flex justify-end">
+            {#if withSave}
+                <button
+                    class="text-sm p-1 text-textcolor2 border-darkborderc float-end mr-2 my-1 rounded-md transition-all flex justify-center items-center enabled:hover:ring-darkbutton enabled:hover:ring-3 enabled:hover:text-textcolor disabled:opacity-50 disabled:cursor-not-allowed"
+                    disabled={originalEditControlDisabled}
+                    onclick={toggleOriginalEdit}
+                >
+                    {@render lucideIcon("pencil", 20)}
+                    <span class="ml-1">
+                        {language.partialEdit.save}
+                    </span>
+                </button>
+            {/if}
+            {@render cancelEditButton(cancelOriginalEdit)}
+        </div>
         {#each messageDraft ? [messageDraft] : [] as original (original)}
             <AutoresizeArea
                 bind:value={
@@ -3024,7 +3039,7 @@
             {@render renderChilds(dom)}
         </button>
     {:else if dom.tagName === "RISUTEXTBOX"}
-        {@render textBox()}
+        {@render textBox(!dom.ownerDocument.querySelector("risubuttons"))}
     {:else if dom.tagName === "RISUICON"}
         {@render senderIcon()}
     {:else if dom.tagName === "RISUBUTTONS"}
@@ -3083,7 +3098,7 @@
                     data-message-surface={surface.type}
                     style={surface.style}
                 >
-                    <p class="text-gray-800">{@render textBox()}</p>
+                    <p class="text-gray-800">{@render textBox(true)}</p>
                     {#if rowMessage?.time}
                         <span class="text-xs text-textcolor2 mt-1 block">
                             {new Intl.DateTimeFormat(undefined, {
