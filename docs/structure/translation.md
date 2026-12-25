@@ -236,9 +236,10 @@ starts at the same chat revision. Each run keeps its own provider settings, dead
    returns only ids with runs in flight and never replaces a stale hand-edited translation. The job's `translating`
    notice reaches `src/ts/network/jobChannel.ts`, which calls `followStoredTranslations` in
    `src/ts/translator/storedTranslation.svelte.ts` for those ids.
-2. Follow requests use the same POST and refresh flow. See `requestStoredTranslation` for joining, retrying and why a
-   follow skips the save barrier. `follow.report` queues an `alertError` notice behind any question, so it cannot
-   replace the next send's question.
+2. Follow requests use the same POST and refresh flow, with `follow: true`. See `requestStoredTranslation` for joining,
+   retrying and why a follow skips the save barrier. One that comes after a token limit cut its run off gets that
+   failure (`cutOffEnds` in the runner) instead of a second paid run. `follow.report` queues an `alertError` notice
+   behind any question, so it cannot replace the next send's question.
 3. Notices are best effort: a tab disconnected when the job sent one gets no follow request and no failure alert. Its
    row still shows the run from the feed once connected (after a reload or on another device too), keeps a `failed` end
    it saw as the row's failure ([server progress and cancel](#server-progress-and-cancel)), and gets the stored

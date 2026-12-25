@@ -12,7 +12,7 @@ import { limitedBody } from "./limitedBody.ts";
 
 export { TRANSLATE_MESSAGE_PATH };
 
-/** The body holds ids, a flag and a hash only. */
+/** The body holds ids, flags and a hash only. */
 const MAX_TRANSLATE_BODY_BYTES = 16 * 1024;
 
 const ID_FIELDS = ["characterId", "chatId", "messageId", "presetId", "modelPresetId", "personaId"] as const;
@@ -29,6 +29,9 @@ function parseTranslateMessage(body: Record<string, unknown>): TranslateMessageR
     if (body.replaces !== undefined && body.replaces !== null && typeof body.replaces !== "string") {
         return "replaces must be a string or null";
     }
+    if (body.follow !== undefined && typeof body.follow !== "boolean") {
+        return "follow must be a boolean";
+    }
     return {
         characterId: body.characterId as string,
         chatId: body.chatId as string,
@@ -38,6 +41,7 @@ function parseTranslateMessage(body: Record<string, unknown>): TranslateMessageR
         personaId: body.personaId as string,
         force: body.force === true,
         replaces: body.replaces as string | null | undefined,
+        follow: body.follow === true,
     };
 }
 
@@ -45,9 +49,9 @@ function parseTranslateMessage(body: Record<string, unknown>): TranslateMessageR
  * `POST /api/translate/message`: translates one stored message on the server
  * (`server/src/translation/runner.ts`) and answers `{ outcome, translation }` as JSON (`applied`,
  * `ignored` with `translation: null`, or `fresh`). The body is
- * `{ characterId, chatId, messageId, presetId, modelPresetId, personaId, force?, replaces? }`, the ids the
- * chat displays with (`chatDisplayIds`). Authenticated before the body is read, rate-limited, the body
- * capped at 16 KiB (413; malformed bodies are 400), the resource epoch checked (412 `EpochMismatch`).
+ * `{ characterId, chatId, messageId, presetId, modelPresetId, personaId, force?, replaces?, follow? }`, the
+ * ids the chat displays with (`chatDisplayIds`). Authenticated before the body is read, rate-limited, the
+ * body capped at 16 KiB (413; malformed bodies are 400), the resource epoch checked (412 `EpochMismatch`).
  * The run does not end when the tab goes away. 404 for a chat, message, preset, model preset, or
  * persona that is gone; 409 `chatTrashed`, `generating` (a generation owns the message),
  * `chatBindingMismatch` (an id that is not the chat's bound one), `characterVersionGone` with

@@ -501,6 +501,10 @@ describe("POST /api/translate/message with the Echo model", () => {
             status: 400,
             body: { error: "replaces must be a string or null" },
         });
+        expect(await translate(req("r", { follow: "yes" }))).toMatchObject({
+            status: 400,
+            body: { error: "follow must be a boolean" },
+        });
         expect(await translate([])).toMatchObject({ status: 400, body: { error: "The body must be an object" } });
         expect(await translate(req("r"), "stale")).toMatchObject({
             status: 412,
@@ -693,7 +697,8 @@ describe("POST /api/translate/message with the Echo model", () => {
                     error: 'The translation was cut off at the output limit, so it was not saved. Raise "Translation Response Size" of the step "Step 1" in the translator preset.',
                 },
             });
-            // Nothing is asked for a second time.
+            // Nothing is asked for a second time, also not by a follow that comes after the run's end.
+            expect(await translate(req("r", { follow: true }))).toMatchObject({ status: 502 });
             expect(provider).toHaveBeenCalledTimes(1);
             expect((await message("r")).translation).toBeUndefined();
 

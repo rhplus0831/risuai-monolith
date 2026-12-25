@@ -67,6 +67,8 @@ import type { TokenCounter } from "../prompt/tokens.ts";
 export const TRANSLATION_DEADLINE_MS = 10 * 60_000;
 /** Translations running at once; one more is refused (429). */
 export const MAX_RUNNING_TRANSLATIONS = 16;
+/** Ends of cut off runs kept for a late follow, the oldest dropped first. */
+const MAX_CUT_OFF_ENDS = 100;
 /** How long `drain` waits for work that is still settling after its run ended. */
 const DRAIN_WAIT_MS = 5000;
 
@@ -85,6 +87,8 @@ export type TranslateMessageRequest = {
     force: boolean;
     /** With `force`: the translation the user agreed to replace (`TranslateMessageBody.replaces`). */
     replaces?: string | null;
+    /** The tab follows a run that a hand-off started (`TranslateMessageBody.follow`). */
+    follow?: boolean;
 };
 
 /** Runner failures returned to the route; resource epoch admission (412) belongs to the HTTP boundary. */
@@ -118,6 +122,9 @@ class TranslationEnd extends Error {
         this.status = status;
     }
 }
+
+/** A token limit cut the translation of a single text off. */
+class TranslationCutOff extends TranslationEnd {}
 
 class TranslationSuperseded extends Error {}
 
@@ -197,6 +204,7 @@ export type TranslationRunner = ReturnType<typeof createTranslationRunner>;
  *   and the current text matches the run's source. A newer source ends the old run as ignored.
  *   Once that result settles, the new request enters admission again, including the trash and
  *   capacity checks. A request for a fresh stored translation returns it without a run unless forced.
+ *   A `follow` of a run that a token limit cut off gets that end while the text is the same.
  * - A run is not tied to the HTTP request: it runs to its end when the tab goes away, bounded by
  *   `TRANSLATION_DEADLINE_MS`. Maintenance (`pause`) and shutdown (`beginShutdown`) end every run at
  *   once (503) and refuse new ones. An ended run settles its callers at once and never writes: the
@@ -234,6 +242,8 @@ export function createTranslationRunner(deps: {
     const runs = new Map<string, Run>();
     /** The work of every run that has not settled yet, also after its run ended. */
     const working = new Set<Promise<unknown>>();
+    /** By message, how its last run ended when a token limit cut it off, for a follow that arrives after it. */
+    const cutOffEnds = new Map<string, { sourceHash: string; result: TranslateMessageResult }>();
     let paused = false;
     let closed = false;
 
@@ -552,7 +562,7 @@ export function createTranslationRunner(deps: {
                         const { name } = translatorStepsToRun(preset.steps)[step.index - 1];
                         return {
                             text: response.type === "success" ? response.result : "",
-                            error: new TranslationEnd(502, llmMessages.cutOff.translation(name)),
+                            error: new TranslationCutOff(502, llmMessages.cutOff.translation(name)),
                         };
                     }
                     if (response.type === "fail") {
@@ -767,6 +777,11 @@ export function createTranslationRunner(deps: {
                 translation: structuredClone(message.translation!),
             });
         }
+        const sourceHash = translationSourceHash(message.data);
+        const cutOffEnd = cutOffEnds.get(key);
+        if (request.follow && cutOffEnd?.sourceHash === sourceHash) {
+            return Promise.resolve(cutOffEnd.result);
+        }
         if (message.translation?.edited === true) {
             // Only a hand edit the user agreed to replace may go. The tab asks about the one named here.
             const edit = translationTextHash(message)!;
@@ -806,15 +821,25 @@ export function createTranslationRunner(deps: {
                 once: true,
             });
         });
+        cutOffEnds.delete(key);
         const done = work(request, scope, message, life, epoch, runId, progress).then(
             (result) => result,
-            (error) => settle(request, controller.signal.aborted ? controller.signal.reason : error),
+            (error) => {
+                const end = controller.signal.aborted ? controller.signal.reason : error;
+                const result = settle(request, end);
+                if (end instanceof TranslationCutOff) {
+                    cutOffEnds.set(key, { sourceHash, result });
+                    const [oldest] = cutOffEnds.keys();
+                    if (cutOffEnds.size > MAX_CUT_OFF_ENDS) cutOffEnds.delete(oldest);
+                }
+                return result;
+            },
         );
         working.add(done);
         void done.finally(() => working.delete(done));
         const run: Run = {
             controller,
-            sourceHash: translationSourceHash(message.data),
+            sourceHash,
             result: Promise.race([done, ended]),
             progress,
             cancelled: false,

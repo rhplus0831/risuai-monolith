@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from "vitest";
 import { translationSourceHash } from "../../../shared/translation/hash.ts";
+import { messages as llmMessages } from "../llm/messages.ts";
 import { MAX_RUNNING_TRANSLATIONS, TRANSLATION_DEADLINE_MS } from "../translation/runner.ts";
 import { CHAT, createTranslationRunnerHarness, m, silenceTranslationLogs, tr } from "./translateHarness.ts";
 
@@ -450,6 +451,35 @@ describe("createTranslationRunner over a fake request layer", () => {
         pending.at(-1)!.resolve({ type: "success", result: "둘" });
         await until(() => runner.runningCount() === 0);
         expect(message("r2").translation?.text).toBe("둘");
+    });
+
+    it("answers a late follow with the end of a run that was cut off, and requests again for anyone else, a new text or another failure", async () => {
+        const { runner } = build();
+        enableAutoTranslation();
+        const handOff = async (id: string) => {
+            expect(runner.handOff(target(), [id])).toEqual([id]);
+            await until(() => runner.runningCount() === 0);
+        };
+        const follow = (id: string) => runner.translate(req(id, { follow: true }));
+        const cutOff = { ok: false, status: 502, error: llmMessages.cutOff.translation("Step 1") };
+        fake.answer = async () => ({ type: "success", result: "하", endReason: "length" });
+        await handOff("r1");
+        expect(await follow("r1")).toEqual(cutOff);
+        expect(calls).toHaveLength(1);
+        expect(await runner.translate(req("r1"))).toEqual(cutOff);
+        expect(calls).toHaveLength(2);
+        expect(await follow("r1")).toEqual(cutOff);
+        expect(calls).toHaveLength(2);
+        fake.answer = async () => ({ type: "success", result: "하나" });
+        chatBatch([{ op: "setText", id: "r1", text: "reply one, continued" }]);
+        expect(await follow("r1")).toMatchObject({ ok: true, outcome: "applied" });
+        expect(calls).toHaveLength(3);
+
+        fake.answer = async () => ({ type: "fail", result: "provider down", noRetry: true });
+        await handOff("r2");
+        fake.answer = async () => ({ type: "success", result: "둘" });
+        expect(await follow("r2")).toMatchObject({ ok: true, outcome: "applied" });
+        expect(calls).toHaveLength(5);
     });
 
     it("supersedes an edited reply immediately and lets hand-off and later callers share its replacement", async () => {

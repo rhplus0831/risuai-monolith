@@ -33,6 +33,11 @@ export interface TranslateMessageBody {
      * of that edit as `edit`. Without this field, `force` replaces any translation.
      */
     replaces?: string | null;
+    /**
+     * The tab follows a run the server started itself (a send's hand-off). When that run already ended because a
+     * token limit cut its answer off, the answer is that failure: nobody asked to pay for it a second time.
+     */
+    follow?: boolean;
 }
 
 /**

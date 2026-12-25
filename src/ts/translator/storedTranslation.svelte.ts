@@ -285,9 +285,10 @@ export function setStoredTranslationChoice(ref: ChatRef, messageId: string, show
  * `follow.report`. It skips the save barrier and the stability checks (the server translates its
  * own copy, which the job just wrote; the next send's job may already block a save) and says
  * nothing when the text changed. If the run ended before the request arrives, the answer is the
- * stored translation (`fresh`), or the request starts a run of its own (a failed run is tried once
- * more). A follow while a request for the message runs follows again once it settles (it may have
- * joined an older text's run); the message stays pending meanwhile.
+ * stored translation (`fresh`) or the failure of a run that a token limit cut off, which was paid; else
+ * the request starts a run of its own (a failed run is tried once more). A follow while a request for the
+ * message runs follows again once it settles (it may have joined an older text's run); the message stays
+ * pending meanwhile.
  *
  * A run cancelled on the server (`cancelStoredTranslation`, here or elsewhere) settles the request
  * false without an alert, a failure, or a sound. A `cancelled` end on the feed withdraws a follow
@@ -529,6 +530,7 @@ async function runRequest(
         personaId: ids.personaId,
         force,
         ...(force ? { replaces } : {}),
+        ...(follow ? { follow: true } : {}),
     };
     const epoch = getResourceEpoch();
     const deadline = Date.now() + ANSWER_TIMEOUT_MS;

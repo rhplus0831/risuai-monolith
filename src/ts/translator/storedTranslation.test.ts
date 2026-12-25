@@ -673,6 +673,7 @@ describe("following a server hand-off", () => {
                 modelPresetId: "m1",
                 personaId: "u1",
                 force: false,
+                follow: true,
             },
             {
                 characterId: "c",
@@ -682,6 +683,7 @@ describe("following a server hand-off", () => {
                 modelPresetId: "m1",
                 personaId: "u1",
                 force: false,
+                follow: true,
             },
         ]);
 
