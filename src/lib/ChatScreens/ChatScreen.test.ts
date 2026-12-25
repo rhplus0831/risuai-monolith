@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 
 import { flushSync, mount, tick, unmount } from "svelte";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
 import { getCustomBackground } from "src/ts/util";
@@ -30,7 +30,7 @@ for (const child of [
 ]) {
     vi.doMock(child, () => ({ default: () => {} }));
 }
-let textScreen: { customStyle: string };
+let textScreen: { customStyle: string; areaWidth?: number };
 vi.doMock("./DefaultChatScreen.svelte", () => ({
     default: (_anchor: unknown, props: typeof textScreen) => {
         textScreen = props;
@@ -62,6 +62,21 @@ describe("the chat screen root", () => {
         expect(root.classList.contains("isolate")).toBe(true);
     });
 });
+
+it.each(["metatron", "waifu"])(
+    "tells the chat column how wide the area around it is in the %s theme",
+    async (theme) => {
+        const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1360);
+        onTestFinished(() => width.mockRestore());
+        settings.ui.theme = theme as typeof settings.ui.theme;
+        const { default: ChatScreen } = await import("./ChatScreen.svelte");
+        const target = document.createElement("div");
+        document.body.append(target);
+        mounted.push(mount(ChatScreen, { target }));
+        flushSync();
+        expect(textScreen.areaWidth).toBe(1360);
+    },
+);
 
 it("loads a changed background and ignores an older background that finishes afterward", async () => {
     const pending = new Map<string, (style: string) => void>();

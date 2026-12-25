@@ -34,6 +34,8 @@
     });
     let openChatList = $state(false);
     let openModuleList = $state(false);
+    /** The side menu's arrow stands at the left edge of this area, the chat column in its middle or further right. */
+    let areaWidth = $state<number>();
 
     const wallPaper = `background: url(${defaultWallpaper})`;
     const externalStyles =
@@ -60,7 +62,11 @@
 
 <!-- `isolate`: bot HTML/CSS with a high z-index stays inside the chat screen, under the app's popups and alerts. -->
 {#if settings.ui.theme === "waifu"}
-    <div class="isolate grow h-full flex justify-center relative" style={bgImg.length < 4 ? wallPaper : bgImg}>
+    <div
+        class="isolate grow h-full flex justify-center relative"
+        style={bgImg.length < 4 ? wallPaper : bgImg}
+        bind:clientWidth={areaWidth}
+    >
         <SideBarArrow />
         <BackgroundDom />
         {#if currentCharacter !== undefined}
@@ -79,6 +85,7 @@
             class:halfwp={currentCharacter !== undefined && currentCharacter.viewScreen !== "none"}
         >
             <DefaultChatScreen
+                {areaWidth}
                 customStyle={`${externalStyles}backdrop-filter: blur(4px);`}
                 bind:openChatList
                 bind:openModuleList
@@ -86,7 +93,7 @@
         </div>
     </div>
 {:else}
-    <div class="isolate grow h-full min-w-0 relative justify-center flex">
+    <div class="isolate grow h-full min-w-0 relative justify-center flex" bind:clientWidth={areaWidth}>
         <SideBarArrow />
         <BackgroundDom />
         <div style={bgImg} class="h-full w-full" class:max-w-6xl={settings.ui.classicMaxWidth}>
@@ -96,6 +103,7 @@
                 {/if}
             {/if}
             <DefaultChatScreen
+                {areaWidth}
                 customStyle={bgImg.length > 2 ? `${externalStyles}` : ""}
                 bind:openChatList
                 bind:openModuleList

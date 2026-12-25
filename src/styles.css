@@ -579,6 +579,22 @@ body {
     flex-shrink: 0;
 }
 
+/* The bars above the transcript belong to the same column, but leave the side menu's arrow free. It takes the first 3rem
+   of the chat's area (--chat-area-width, published by DefaultChatScreen), and the column stands in the middle of that
+   area or further right. */
+.chat-screen-bars {
+    --arrow-room: max(0px, 3rem - (var(--chat-area-width, 100%) - 100%) / 2);
+    width: min(var(--chat-screen-width, 900px), 100% - var(--arrow-room));
+    margin-left: max(var(--arrow-room), (100% - var(--chat-screen-width, 900px)) / 2);
+}
+
+/* Over the emotion window (`ResizeBox.svelte`), which would hide their buttons, and under the arrow. The gaps between
+   them are not a part of this layer: the window's handle can stand there. */
+.chat-screen-bars > * {
+    position: relative;
+    z-index: 19;
+}
+
 /* A message's own labels on a light surface: the accents are chosen for dark ones and cannot be read there. */
 [data-message-surface="light"] {
     --color-emerald-400: var(--color-emerald-800);

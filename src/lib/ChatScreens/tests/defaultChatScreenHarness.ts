@@ -112,8 +112,10 @@ export async function mountComposer({
     renderGreeting = false,
     renderTranscript = false,
     characterId = "c",
+    areaWidth,
 }: {
     characterId?: string;
+    areaWidth?: number;
     reload?: boolean;
     configureChat?: (chat: Chat) => void;
     configureCharacter?: (character: Record<string, unknown>) => void;
@@ -224,7 +226,7 @@ export async function mountComposer({
     const { default: DefaultChatScreen } = await import("../DefaultChatScreen.svelte");
     const target = document.createElement("div");
     document.body.append(target);
-    screen = mount(DefaultChatScreen, { target });
+    screen = mount(DefaultChatScreen, { target, props: { areaWidth } });
     flushSync();
     const input = () => target.querySelector<HTMLTextAreaElement>("textarea.text-input-area")!;
     const type = (text: string) => {

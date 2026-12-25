@@ -254,6 +254,8 @@
         openModuleList?: boolean;
         openChatList?: boolean;
         customStyle?: string;
+        /** The width of the area around this screen (`ChatScreen.svelte`), in px. */
+        areaWidth?: number;
     }
 
     const sendDrafts = createSendDrafts();
@@ -338,7 +340,12 @@
     const chatStyles = new ChatStyleRegistry();
     setChatStyleRegistry(chatStyles);
     onDestroy(() => chatStyles.destroy());
-    let { openModuleList = $bindable(false), openChatList = $bindable(false), customStyle = "" }: Props = $props();
+    let {
+        openModuleList = $bindable(false),
+        openChatList = $bindable(false),
+        customStyle = "",
+        areaWidth,
+    }: Props = $props();
     /** The selected character's own record (the head): the target of this screen's character writes. */
     const headCharacter = $derived.by(() => {
         const character = selectedCharacter();
@@ -2832,8 +2839,9 @@
         {@const draftSendDisabled = !composer.draft.trim() || screenBusy}
         {#if displayedChat}
             <div
-                class="chat-screen-content-width col-start-1 row-start-1"
+                class="chat-screen-content-width chat-screen-bars col-start-1 row-start-1"
                 style:--chat-screen-width="{settings.ui.chatScreenWidth ?? 900}px"
+                style:--chat-area-width={areaWidth === undefined ? undefined : `${areaWidth}px`}
             >
                 <!-- Another chat gets new bars, which closes the dialog of the old ones. -->
                 {#key displayedChat.chatId}

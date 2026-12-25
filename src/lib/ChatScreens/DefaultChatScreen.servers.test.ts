@@ -1,5 +1,7 @@
 // @vitest-environment happy-dom
 
+import { readFileSync } from "node:fs";
+import postcss from "postcss";
 import { expect, it, vi } from "vitest";
 import { language } from "src/lang";
 import { shownServerDialog } from "src/ts/gui/tests/shownServerDialog";
@@ -30,8 +32,8 @@ vi.doUnmock("./CreatorQuote.svelte");
 // The bars above the transcript that ask about servers of the open chat's content.
 
 /** The bar named `label`. `ask` presses its first button, which opens the dialog. */
-async function mountBar(label: string) {
-    const { target } = await mountComposer();
+async function mountBar(label: string, options?: Parameters<typeof mountComposer>[0]) {
+    const { target } = await mountComposer(options);
     const bar = () => target.querySelector(`[aria-label="${label}"]`);
     const ask = () => {
         flushSync();
@@ -66,6 +68,59 @@ it("asks about the server of an imported stylesheet, until another chat opens", 
     flushSync(() => selectChat("c", "b"));
     expect(shownServerDialog()).toBeUndefined();
     expect(bar()).not.toBeNull();
+});
+
+/** What `src/styles.css` says about an element of the chat screen: happy-dom loads no styles. */
+function declared(element: Element) {
+    const found: Record<string, string> = {};
+    postcss.parse(readFileSync("src/styles.css", "utf8")).walkRules(/^\.chat-screen-/, (rule) => {
+        if (!rule.selectors.some((selector) => element.matches(selector))) return;
+        rule.walkDecls(({ prop, value }) => {
+            found[prop] = value;
+        });
+    });
+    return found;
+}
+
+/** Where the bars begin and end in a chat column of `column` px: happy-dom has no layout. */
+function edges(bars: HTMLElement, column: number) {
+    const rules = declared(bars);
+    const script = (value: string): string =>
+        value
+            .replace(
+                /var\((--[\w-]+)(?:, ([^()]+))?\)/g,
+                (_, name, otherwise) => `(${script(bars.style.getPropertyValue(name) || rules[name] || otherwise)})`,
+            )
+            .replace(/([\d.]+)px/g, "$1")
+            .replace(/([\d.]+)rem/g, "$1 * 16")
+            .replace(/([\d.]+)%/g, `$1 * ${column / 100}`)
+            .replace(/(?<!\.)\b(min|max)\(/g, "Math.$1(");
+    const [left, width] = [rules["margin-left"], rules.width].map((value) => new Function(`return ${script(value)}`)());
+    return [left, left + width];
+}
+
+it("shows the bars over the emotion window and beside the side menu's arrow", async () => {
+    const { bar } = await mountBar(language.remoteMedia.askInChat, { areaWidth: 1360 });
+    const { mediaGate, waitForMedia } = await import("src/ts/parser/remoteMediaTrust.svelte");
+    waitForMedia(mediaGate("c"), new Map([["c.example", "https://c.example/a.png"]]));
+    flushSync();
+
+    const layer = (file: string, at: RegExp) => Number(at.exec(readFileSync(file, "utf8"))![1]);
+    const shown = Number(declared(bar()!)["z-index"]);
+    expect(shown).toBeGreaterThan(layer("src/lib/ChatScreens/ResizeBox.svelte", /\.box \{[^}]*z-index: (\d+)/));
+    expect(shown).toBeLessThan(layer("src/lib/UI/GUI/SideBarArrow.svelte", /\bz-(\d+)/));
+
+    // The arrow takes the first 48 px of the area. Only a column that begins there makes room for it.
+    const bars = bar()!.parentElement!;
+    expect(edges(bars, 1360)).toEqual([230, 1130]);
+    expect(edges(bars, 672)).toEqual([0, 672]);
+    for (const [width, right] of [
+        [412, 412],
+        [950, 948],
+    ]) {
+        bars.style.setProperty("--chat-area-width", `${width}px`);
+        expect(edges(bars, width)).toEqual([48, right]);
+    }
 });
 
 it("holds back what creator notes load from other servers until the chat's question allows it", async () => {
