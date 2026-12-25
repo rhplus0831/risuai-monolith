@@ -32,6 +32,20 @@ globalThis.__sandboxProbe = {
             }
         }, 0));
     },
+    // Code gets out of the guest with the nonce of the script that imports it, or with the one an error quotes.
+    async loadCode(url) {
+        const imported = await import(url).then(() => true, () => false);
+        const { message } = await this.checkDynamicCode();
+        const element = document.createElement('script');
+        element.nonce = /'nonce-([^']+)'/.exec(message)[1];
+        element.src = url + '&element';
+        const ran = await new Promise(resolve => {
+            element.onload = () => resolve(true);
+            element.onerror = () => resolve(false);
+            document.body.append(element);
+        });
+        return { imported, ran };
+    },
     requestConfirmation(message) { void risuai.alertConfirm(message); },
     async requestMainDomInFullscreen() {
         await risuai.showContainer('fullscreen');
@@ -271,17 +285,21 @@ test("the plugin iframe installs a CSP that blocks dynamic JavaScript", async ({
 });
 
 for (const allowed of [false, true]) {
-    test.describe(`a picture from a server ${allowed ? "allowed" : "nobody allowed"}`, () => {
+    test.describe(`a picture and code from a server ${allowed ? "allowed" : "nobody allowed"}`, () => {
         test.use({ allowLocalServer: allowed });
 
         test(
-            allowed ? "loads in the plugin's window" : "stays blocked, and its address never leaves",
+            allowed ? "load in the plugin's window" : "stay blocked, and their addresses never leave",
             async ({ sandbox: { frame } }) => {
                 const asked: (string | undefined)[] = [];
                 const server = createServer((request, response) => {
                     asked.push(request.url);
-                    response.writeHead(200, { "content-type": "image/svg+xml" });
-                    response.end('<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>');
+                    const picture = request.url!.startsWith("/picture");
+                    response.writeHead(200, {
+                        "content-type": picture ? "image/svg+xml" : "text/javascript",
+                        "access-control-allow-origin": "*",
+                    });
+                    response.end(picture ? '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>' : "");
                 });
                 await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
                 try {
@@ -296,8 +314,14 @@ for (const allowed of [false, true]) {
                             }),
                         `http://127.0.0.1:${port}/picture.svg?text=chat`,
                     );
-                    expect(asked).toEqual(allowed ? ["/picture.svg?text=chat"] : []);
-                    expect(loaded).toBe(allowed);
+                    const code = await frame.evaluate(
+                        (url) => (globalThis as any).__sandboxProbe.loadCode(url),
+                        `http://127.0.0.1:${port}/code.js?text=chat`,
+                    );
+                    expect(asked).toEqual(
+                        allowed ? ["/picture.svg?text=chat", "/code.js?text=chat", "/code.js?text=chat&element"] : [],
+                    );
+                    expect({ loaded, ...code }).toEqual({ loaded: allowed, imported: allowed, ran: allowed });
                 } finally {
                     server.close();
                 }

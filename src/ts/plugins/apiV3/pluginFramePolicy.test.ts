@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { canNameFileServer, fileServerPolicy } from "./pluginFramePolicy";
+import { canNameFileServer, codeServerPolicy, fileServerPolicy } from "./pluginFramePolicy";
 
 /** The policy as a map of its rules to their sources. */
 const rules = (servers: string[]) =>
@@ -27,6 +27,12 @@ it("names an allowed server on any port in every rule", () => {
     for (const sources of Object.values(rules(["cdn.example.com", "10.0.0.2"]))) {
         expect(sources).toEqual(expect.arrayContaining(["http://cdn.example.com:*", "http://10.0.0.2:*"]));
     }
+});
+
+it("lets code come from the plugin itself and from allowed servers, and knows no nonce", () => {
+    const own = "script-src 'unsafe-inline' 'wasm-unsafe-eval' blob: data:";
+    expect(codeServerPolicy([])).toBe(own);
+    expect(codeServerPolicy(["cdn.example.com", "10.0.0.2"])).toBe(`${own} http://cdn.example.com:* http://10.0.0.2:*`);
 });
 
 it("names no server that a policy cannot hold", () => {

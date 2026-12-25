@@ -326,8 +326,8 @@ Runner, slow-test, and timing rules belong to [test-harness](test-harness.md). T
 - Safe boot shares its attempt record across tabs, but concurrent writes are not atomic and a settled boot clears only
   its own record. Decision: D5 and D6 of RisuNest Small Wins ([archive](../archived-plan/README.md)).
 - With readable and writable attempt storage, a plugin that always throws at startup trips safe boot after two recorded
-  failures. The cycle repeats if each safe boot clears the attempt record. Decision: D5 and D6 of RisuNest Small Wins
-  ([archive](../archived-plan/README.md)).
+  failures, unless its frame [refused code](plugin-sandbox.md#sandbox-host). The cycle repeats if each safe boot clears
+  the attempt record. Decision: D5 and D6 of RisuNest Small Wins ([archive](../archived-plan/README.md)).
 - The router traverses only to listed same-document entries. Without the Navigation API it never traverses back. See
   `browserHistory` in `src/ts/router/router.svelte.ts`.
 - The router starts a traversal without waiting. If the browser drops the entry, the URL can lag until another route

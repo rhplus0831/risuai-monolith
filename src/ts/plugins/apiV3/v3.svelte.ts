@@ -6318,7 +6318,9 @@ export async function executePluginV3(
     });
     host.onDocumentReplaced?.(() => endReplacedPlugin(identity.name, host));
     const knownServers = new Set(fileServers);
-    host.onFileRefused?.((origin) => {
+    host.onFileRefused?.((origin, code) => {
+        // A plugin that fails without this code must not turn all plugins off after a few starts of the app.
+        if (code) host.excuseFailedStart();
         const server = refusedFileServer(origin);
         if (server === null || knownServers.has(server)) return;
         knownServers.add(server);

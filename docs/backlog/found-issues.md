@@ -48,7 +48,7 @@ Words the entries use:
 - [OOC session](#ooc-session): 1
 - [Persistence](#persistence): 1
 - [Plugin data access](#plugin-data-access): 2
-- [Plugin sandbox](#plugin-sandbox): 4
+- [Plugin sandbox](#plugin-sandbox): 3
 - [Plugin storage](#plugin-storage): 1
 - [Scripts and triggers](#scripts-and-triggers): 3
 - [Self-host server](#self-host-server): 1
@@ -807,19 +807,6 @@ rejection reaches the `unhandledrejection` handler in `src/ts/bootstrap.ts:457`.
 **Why it matters:** a plugin's own bug, or a click while the plugin reloads, opens a raw error dialog.
 
 **Suggested handling:** wrap the callback once where it is registered, with `callGuestCallback`.
-
-### A plugin can read its iframe's script nonce from a violation event
-
-`SandboxHost` allows scripts by nonce (`src/ts/plugins/apiV3/factory.ts:617–618`) and removes the nonce from the
-DOM and from reachable function sources. A plugin that listens for `securitypolicyviolation` and appends a
-script without a nonce receives the whole policy, nonce included, in `event.originalPolicy`. Confirmed in
-Chromium with an iframe of the same policy, not with a loaded plugin.
-
-**Why it matters:** the plugin can then add its own inline and remote scripts. It gains little today: `img-src`,
-`font-src` and `media-src` already let it send data out, and the opaque origin and sandbox tokens still hold.
-
-**Suggested handling:** decide whether to accept it as a limitation. Real secrecy needs hash sources or a policy
-without a reusable nonce, and `e2e/pluginSandbox.spec.ts` pins the policy text.
 
 ### Removing a plugin keeps a provider it registered under another name
 

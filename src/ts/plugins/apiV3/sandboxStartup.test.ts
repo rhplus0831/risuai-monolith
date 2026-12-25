@@ -1,10 +1,14 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, type MockInstance, onTestFinished, vi } from "vitest";
+import { FakeResourceServer } from "src/ts/storage/tests/fakeResourceServer";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
+import * as client from "src/ts/storage/resourceClient";
 import { additionalSettingsMenu } from "src/ts/stores.svelte";
-import { alertConfirm } from "src/ts/alert";
+import { language } from "src/lang";
+import * as alerts from "src/ts/alert";
+import { loadPluginsForBoot } from "../plugins.svelte";
 import { SandboxHost } from "./factory";
-import { seedPluginPermissions } from "./permissionStore";
-import { fileServerPolicy } from "./pluginFramePolicy";
+import { loadPluginPermissions, seedPluginPermissions } from "./permissionStore";
+import { codeServerPolicy, fileServerPolicy } from "./pluginFramePolicy";
 import {
     disposeChatInstance,
     executePluginV3,
@@ -13,7 +17,15 @@ import {
     startChatInstance,
 } from "./v3.svelte";
 
+const { alertConfirm } = alerts;
+const fake = vi.hoisted(() => ({ server: null as FakeResourceServer | null }));
+
 vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
+vi.mock("src/ts/storage/serverAuth", async () =>
+    (await import("src/ts/storage/tests/serverAuthMock")).createServerAuthMock({
+        authFetch: (path, init) => fake.server!.fetch(path, init),
+    }),
+);
 
 // `SandboxHost.startup` (safe boot, `plugin-sandbox.md`): how the guest's start ended. `ready` on
 // `SCRIPT_SETTLED`, `failed` on `SCRIPT_SETTLED` with `failed: true` (the script threw or never ran),
@@ -30,6 +42,7 @@ function deferred<T>() {
 let guestWindow: { postMessage: (data: any, origin: string, ports?: MessagePort[]) => void };
 let posted: unknown[];
 let host: SandboxHost;
+let srcdoc: MockInstance<(html: string) => void>;
 const api: Record<string, (...args: any[]) => unknown> = {};
 
 const send = (data: unknown) => {
@@ -47,7 +60,7 @@ beforeEach(() => {
         },
     };
     vi.spyOn(HTMLIFrameElement.prototype, "contentWindow", "get").mockImplementation(() => guestWindow as any);
-    vi.spyOn(HTMLIFrameElement.prototype, "srcdoc", "set").mockImplementation(() => {});
+    srcdoc = vi.spyOn(HTMLIFrameElement.prototype, "srcdoc", "set").mockImplementation(() => {});
     vi.spyOn(console, "error").mockImplementation(() => {});
     for (const key of Object.keys(api)) delete api[key];
     host = new SandboxHost(api);
@@ -163,6 +176,78 @@ describe("a plugin whose start asks for a permission", () => {
     });
 });
 
+describe("a plugin whose start imports code from another server", () => {
+    // The SHA-256 of the empty script.
+    const grant = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855_fetch_cdn.example.com";
+    let starts = 0;
+    let name: string;
+    const saved = () => fake.server!.get("pluginPermissions", "main")!.data;
+
+    /**
+     * The app starts with the plugin, whose import the frame's policy refuses, and which fails with it. A page keeps its
+     * answers per plugin name, so under a new name it knows the saved ones alone, as after a reload.
+     */
+    async function boot() {
+        name = `imports-at-start-${++starts}`;
+        const plugin = { name, script: "", version: "3.0", enabled: true, arguments: {}, realArg: {}, argMeta: {} };
+        installFlatDatabaseWithChats({ characters: [], plugins: [plugin] });
+        const { guestsStarted } = await loadPluginsForBoot();
+        send({ type: "FILE_REFUSED", origin: "https://cdn.example.com", code: true });
+        send({ type: "SCRIPT_SETTLED", failed: true });
+        // Too many failed boots in a row turn all plugins off.
+        await expect(guestsStarted).resolves.toBe(true);
+    }
+
+    beforeEach(async () => {
+        host.terminate();
+        fake.server = new FakeResourceServer();
+        client.setResourceEpoch(fake.server.epoch);
+        fake.server.set("pluginPermissions", "main", { grants: {}, lastGrantTime: {} });
+        await loadPluginPermissions();
+        vi.mocked(alertConfirm).mockReset().mockResolvedValue(true);
+        vi.mocked(alerts.alertError).mockClear();
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        onTestFinished(async () => {
+            vi.useRealTimers();
+            await loadV3Plugins([]);
+            seedPluginPermissions(undefined);
+        });
+    });
+
+    it("fails, asks for the server, and runs after a Yes", async () => {
+        await boot();
+        const failed = getV3PluginInstance(name)!;
+        await vi.waitFor(() =>
+            expect(alertConfirm).toHaveBeenCalledExactlyOnceWith(
+                language.pluginFetchConsent(name, "cdn.example.com"),
+                expect.anything(),
+            ),
+        );
+        expect(alerts.alertError).not.toHaveBeenCalled();
+        await vi.waitFor(() => expect(saved()).toMatchObject({ grants: { [grant]: true } }));
+
+        await vi.waitFor(async () => {
+            await vi.advanceTimersByTimeAsync(3_000);
+            expect(getV3PluginInstance(name)?.fileServers).toEqual(["cdn.example.com"]);
+        });
+        const restarted = getV3PluginInstance(name)!;
+        expect(restarted).not.toBe(failed);
+        send({ type: "SCRIPT_SETTLED" });
+        await expect(restarted.host.startup).resolves.toBe("ready");
+        expect(alertConfirm).toHaveBeenCalledTimes(1);
+    });
+
+    it("fails quietly after a No, at this start and at later ones", async () => {
+        vi.mocked(alertConfirm).mockResolvedValue(false);
+        await boot();
+        await vi.waitFor(() => expect(saved()).toMatchObject({ refused: { [grant]: true } }));
+        await vi.advanceTimersByTimeAsync(60_000);
+        await boot();
+        expect(alertConfirm).toHaveBeenCalledTimes(1);
+        expect(alerts.alertError).not.toHaveBeenCalled();
+    });
+});
+
 it("allows modals only in the main instance's sandbox", async () => {
     const name = "sandbox-modals";
     const ref = { chaId: "c", chatId: "chat" };
@@ -215,6 +300,14 @@ it("limits the files of every frame to the servers allowed for the script", asyn
             expect(policy).toContain(fileServerPolicy(["cdn.example.com"]));
             expect(policy).toContain("default-src 'none'; ");
             expect(policy).not.toMatch(/ \*[ ;]/);
+        }
+        const sources = srcdoc.mock.calls.slice(-2).map(([html]) => new DOMParser().parseFromString(html, "text/html"));
+        for (const source of sources) {
+            const [first, second, ...more] = source.head.querySelectorAll<HTMLMetaElement>("meta[http-equiv]");
+            expect(first.content).toContain(fileServerPolicy(["cdn.example.com"]));
+            // Both must allow a script. The second knows no nonce, which a browser lends to every import.
+            expect(second.content).toBe(codeServerPolicy(["cdn.example.com"]));
+            expect(more).toEqual([]);
         }
     } finally {
         await disposeChatInstance(chat);

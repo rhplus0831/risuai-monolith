@@ -25,6 +25,14 @@ const response = await Risuai.nativeFetch("https://cdn.example.com/picture.png")
 image.src = URL.createObjectURL(await response.blob());
 ```
 
+The same rule holds for code you `import()` from a web address. A `<script src>` element never runs. An import from a new
+server fails at the first start while the user is asked, and works when the plugins restart after a Yes. Put a library
+into your script if the plugin cannot start without it, or catch the error:
+
+```javascript
+const chart = await import("https://cdn.example.com/chart.js").catch(() => null);
+```
+
 Keep the iframe on its own document. The host ends the plugin when another document loads there, for example after
 `location.href = url`, `location.reload()`, `document.open()` with `document.close()`, or a plain link to a website.
 

@@ -1249,7 +1249,7 @@ export const languageEnglish = {
         "Lets plugins reach localhost, LAN services, and cloud metadata endpoints through the server proxy (SSRF risk). Keep this off unless you trust every installed plugin.",
     pluginAllowPrivateNetworkSaveError: "Could not save the plugin network setting: {error}",
     pluginFetchConsent: (plugin: string, host: string) =>
-        `Plugin "${plugin}" wants to connect to "${host}", for example to send requests or load pictures, fonts or sounds. What it sends can include your chats.\n\nAllow this server?`,
+        `Plugin "${plugin}" wants to connect to "${host}", for example to send requests or load pictures, fonts, sounds or code.\n\nWhat it sends can include your chats. Code from this server can do everything the plugin is allowed to do.\n\nAllow this server?`,
     pluginFilesLater: "What this window loads from {host} appears the next time you open it.",
     pluginGuardedConsent: (plugin: string, changes: string) =>
         `Plugin "${plugin}" wants to make changes that need your agreement:\n\n${changes}\n\nAllow them? If you answer No, only these changes are left out.`,

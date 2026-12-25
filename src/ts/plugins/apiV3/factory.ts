@@ -22,7 +22,7 @@
 
 import { PLUGIN_DATABASE_READ, PLUGIN_STORAGE_REVISION, RPC_DATABASE_INPUT } from "./pluginReadBaselines";
 import { chatOutputArguments } from "../pluginHooks";
-import { fileServerPolicy } from "./pluginFramePolicy";
+import { codeServerPolicy, fileServerPolicy } from "./pluginFramePolicy";
 
 // These API reads return JSON data. Other APIs and arbitrary IPC callbacks can carry nested buffers.
 const jsonReads = new Set([
@@ -61,8 +61,9 @@ interface RpcMessage {
     databaseRead?: string;
     // `SCRIPT_SETTLED`: the top-level script threw, or never ran.
     failed?: boolean;
-    // `FILE_REFUSED`: the server of a file that the frame's policy blocked.
+    // `FILE_REFUSED`: the server of a file that the frame's policy blocked, and whether the file is code.
     origin?: string;
+    code?: boolean;
 }
 
 /**
@@ -548,8 +549,16 @@ await (async function() {
 
     // The policy of this frame blocked a file. The host may ask for its server, and learns nothing else of the address.
     const refusedServers = new Set();
+    let refusedElement;
     window.addEventListener('securitypolicyviolation', (event) => {
-        if (!/^(img|media|font|style)-src/.test(event.effectiveDirective)) return;
+        if (!/^(img|media|font|style|script)-src/.test(event.effectiveDirective)) return;
+        const code = event.effectiveDirective.startsWith('script-src');
+        if (code) {
+            // The policy with the nonce refuses a script element too, just before, and would go on doing so after a Yes.
+            const ofElement = refusedElement === event.blockedURI;
+            refusedElement = event.originalPolicy.includes("'nonce-") ? event.blockedURI : undefined;
+            if (ofElement || refusedElement) return;
+        }
         let origin;
         try {
             origin = new URL(event.blockedURI).origin;
@@ -558,7 +567,7 @@ await (async function() {
         }
         if (refusedServers.has(origin)) return;
         refusedServers.add(origin);
-        send({ type: 'FILE_REFUSED', origin });
+        send({ type: 'FILE_REFUSED', origin, code });
     });
 
     const propertyCache = new Map();
@@ -644,6 +653,7 @@ export class SandboxHost {
     private apiFactory: any;
     private nonce = crypto.randomUUID();
     private csp: string;
+    private codePolicy: string;
 
     private instanceRegistry = new Map<string, any>();
     private refIdCounter = 0;
@@ -679,7 +689,7 @@ export class SandboxHost {
     // The srcdoc has loaded: the frame's next load is another document.
     private documentLoaded = false;
     private replacedListener: (() => void) | null = null;
-    private fileRefusedListener: ((origin: unknown) => void) | null = null;
+    private fileRefusedListener: ((origin: unknown, code: boolean) => void) | null = null;
 
     // Plugin activity: a plugin reload waits until every host is idle.
     // Guest-to-host calls still running (a `nativeFetch` awaiting headers included).
@@ -687,19 +697,26 @@ export class SandboxHost {
     // The guest's top-level script has settled (`SCRIPT_SETTLED`).
     private scriptSettled = false;
     private activityListener: (() => void) | null = null;
+    private failedStartup: GuestStartup = "failed";
     private settleStartup!: (startup: GuestStartup) => void;
     /** Resolves once the guest's start ended; a thrown script still counts as settled for `isIdle`. */
     public readonly startup: Promise<GuestStartup> = new Promise((resolve) => (this.settleStartup = resolve));
 
-    /** `fileServers`: where the frame may load pictures, sounds, fonts and styles from (`fileServerPolicy`). */
+    /** `fileServers`: where the frame may load files from, code included (`pluginFramePolicy.ts`). */
     constructor(apiFactory: any, fileServers: readonly string[] = []) {
         this.apiFactory = apiFactory;
         this.csp = `connect-src 'none'; script-src 'nonce-${this.nonce}' 'wasm-unsafe-eval'; frame-src 'none'; object-src 'none'; default-src 'none'; base-uri 'none'; ${fileServerPolicy(fileServers)};`;
+        this.codePolicy = codeServerPolicy(fileServers);
     }
 
     /** The guest waits for an answer that may never come: for whoever waits for its start, it has started. */
     public countAsStarted() {
         this.settleStartup("ready");
+    }
+
+    /** The guest was refused code it may need, and an answer brings it later: a start that fails now counts as started. */
+    public excuseFailedStart() {
+        this.failedStartup = "ready";
     }
 
     /** Whether the guest's own top-level script still runs. */
@@ -718,7 +735,7 @@ export class SandboxHost {
     }
 
     /** Called with the origin of each server a file of which the frame's policy blocked, as the guest reports it. */
-    public onFileRefused(listener: (origin: unknown) => void) {
+    public onFileRefused(listener: (origin: unknown, code: boolean) => void) {
         this.fileRefusedListener = listener;
     }
 
@@ -1262,13 +1279,13 @@ export class SandboxHost {
 
             if (data.type === "SCRIPT_SETTLED") {
                 this.scriptSettled = true;
-                this.settleStartup(data.failed ? "failed" : "ready");
+                this.settleStartup(data.failed ? this.failedStartup : "ready");
                 this.activityChanged();
                 return;
             }
 
             if (data.type === "FILE_REFUSED") {
-                this.fileRefusedListener?.(data.origin);
+                this.fileRefusedListener?.(data.origin, data.code === true);
                 return;
             }
 
@@ -1421,6 +1438,7 @@ export class SandboxHost {
       <head>
         <meta charset="UTF-8">
         <meta http-equiv="Content-Security-Policy" content="${this.csp}" id="csp-meta">
+        <meta http-equiv="Content-Security-Policy" content="${this.codePolicy}">
       </head>
       <body>
         <style>
@@ -1486,8 +1504,11 @@ export class SandboxHost {
                     try { window.parent.postMessage({ type: "SCRIPT_SETTLED" }, "*"); } catch (_) {}
                 },
                 (error) => {
-                    // It threw: started for the activity count, failed for safe boot.
-                    try { window.parent.postMessage({ type: "SCRIPT_SETTLED", failed: true }, "*"); } catch (_) {}
+                    // It threw: started for the activity count, failed for safe boot. The browser's report of a refused
+                    // import may still be queued and goes first.
+                    setTimeout(() => {
+                        try { window.parent.postMessage({ type: "SCRIPT_SETTLED", failed: true }, "*"); } catch (_) {}
+                    });
                     throw error;
                 },
             );

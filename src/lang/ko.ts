@@ -1248,7 +1248,7 @@ export const languageKorean = {
         "플러그인이 서버 프록시를 통해 localhost, 사설망 서비스, 클라우드 메타데이터 주소에 접근할 수 있게 됩니다(SSRF 위험). 설치된 모든 플러그인을 신뢰할 때만 켜 주세요.",
     pluginAllowPrivateNetworkSaveError: "플러그인 네트워크 설정을 저장하지 못했습니다: {error}",
     pluginFetchConsent: (plugin: string, host: string) =>
-        `플러그인 "${plugin}"이(가) "${host}" 서버에 연결하려고 합니다. 요청을 보내거나 이미지, 글꼴, 소리를 불러올 때 필요합니다. 보내는 내용에 채팅이 포함될 수 있습니다.\n\n이 서버를 허용할까요?`,
+        `플러그인 "${plugin}"이(가) "${host}" 서버에 연결하려고 합니다. 요청을 보내거나 이미지, 글꼴, 소리, 코드를 불러올 때 필요합니다.\n\n보내는 내용에 채팅이 포함될 수 있습니다. 이 서버에서 불러온 코드는 플러그인에 허용된 모든 일을 할 수 있습니다.\n\n이 서버를 허용할까요?`,
     pluginFilesLater: "이 창이 {host}에서 불러오는 내용은 창을 다음에 열 때 표시됩니다.",
     pluginGuardedConsent: (plugin: string, changes: string) =>
         `플러그인 "${plugin}"이(가) 따로 동의가 필요한 변경을 하려고 합니다.\n\n${changes}\n\n허용할까요? NO를 누르면 이 변경만 빼고 저장합니다.`,

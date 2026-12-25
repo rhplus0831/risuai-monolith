@@ -5,6 +5,7 @@ import path from "node:path";
 import { createContext, runInContext } from "node:vm";
 import ts from "typescript";
 import { SandboxHost } from "./factory";
+import { codeServerPolicy } from "./pluginFramePolicy";
 import { controlCollection } from "./tests/controlledCollection";
 import { createGuestDocument, srcdocScripts } from "./tests/guestDocument";
 
@@ -117,13 +118,16 @@ function evaluateMain(main: SrcdocScript, evaluate: (code: string, document: obj
  * With `sharedGlobal`, every script of the srcdoc runs in one VM context whose global object is the
  * guest window, as a browser runs them: they then share their top-level declarations too.
  */
-async function startGuest(userCode = "", options: { throws?: boolean; sharedGlobal?: boolean } = {}) {
+async function startGuest(
+    userCode = "",
+    options: { throws?: boolean; sharedGlobal?: boolean; window?: Record<string, unknown> } = {},
+) {
     const listeners: ((event: { data: unknown; ports: MessagePort[]; source: unknown }) => Promise<void>)[] = [];
     const calls: HostMessage[] = [];
     const posts: { message: HostMessage; ports: MessagePort[] }[] = [];
     const initialized = deferred<void>();
     /** Reports a file the frame's policy blocked, as the browser does. */
-    let blockFile!: (event: { effectiveDirective: string; blockedURI: string }) => void;
+    let blockFile!: (event: { effectiveDirective: string; blockedURI: string; originalPolicy: string }) => void;
     // The host's messages come from the guest's parent window, as `SandboxHost` posts them.
     const deliver = (data: unknown, ports: MessagePort[] = [], source: unknown = guestWindow.parent) => {
         return Promise.all(listeners.map((listener) => listener({ data, ports, source })));
@@ -150,6 +154,7 @@ async function startGuest(userCode = "", options: { throws?: boolean; sharedGlob
             if (type === "securitypolicyviolation") blockFile = listener as unknown as typeof blockFile;
         },
         postMessage() {},
+        ...options.window,
     };
     vi.spyOn(console, "log").mockImplementation(() => {});
     const { main, fallback } = guestScripts(userCode);
@@ -1007,11 +1012,14 @@ describe("the plugin's code in the srcdoc", () => {
         expect(markup(guestHtml(code))).toEqual(markup(guestHtml()));
     });
 
-    it("runs under a policy of the nonce alone, without 'unsafe-eval'", () => {
+    it("runs under a policy of the nonce alone, without 'unsafe-eval', and one that names no server", () => {
         const html = guestHtml("window.ran = true;");
         const [{ nonce }] = srcdocScripts(html);
         const sources = [...html.matchAll(/script-src ([^;"]*)/g)].map(([, list]) => list.trim().split(/\s+/));
-        expect(sources).toEqual([[`'nonce-${nonce}'`, "'wasm-unsafe-eval'"]]);
+        expect(sources).toEqual([
+            [`'nonce-${nonce}'`, "'wasm-unsafe-eval'"],
+            ["'unsafe-inline'", "'wasm-unsafe-eval'", "blob:", "data:"],
+        ]);
     });
 
     it("finds the nonce on no script element, even from code that closes the function around it", async () => {
@@ -1057,18 +1065,37 @@ describe("files the policy blocked", () => {
             ["font-src", "http://b.example.com:8080/font.woff2"],
             ["style-src-elem", "https://c.example.com/style.css"],
             ["connect-src", "https://d.example.com/data"],
-            ["script-src-elem", "https://e.example.com/code.js"],
             ["style-src-attr", "inline"],
             ["img-src", "blob"],
         ]) {
-            blockFile({ effectiveDirective, blockedURI });
+            blockFile({ effectiveDirective, blockedURI, originalPolicy: "img-src data:" });
         }
         expect(calls.slice(before)).toEqual(
             ["https://a.example.com", "http://b.example.com:8080", "https://c.example.com"].map((origin) => ({
                 type: "FILE_REFUSED",
                 origin,
+                code: false,
             })),
         );
+    });
+
+    it("includes code, but not of a script element, which stays blocked after a Yes", async () => {
+        const { calls, blockFile } = await startGuest();
+        const before = calls.length;
+        const withNonce = "script-src 'nonce-1' 'wasm-unsafe-eval'";
+        const block = (blockedURI: string, ...policies: string[]) => {
+            for (const originalPolicy of policies) {
+                blockFile({ effectiveDirective: "script-src-elem", blockedURI, originalPolicy });
+            }
+        };
+        // Every policy of the frame reports by itself. The first one is there twice, as an attribute and an element.
+        block("https://a.example.com/x.js?text=secret", withNonce, withNonce, codeServerPolicy([]));
+        block("eval", withNonce, withNonce, codeServerPolicy([]));
+        expect(calls.slice(before)).toEqual([]);
+
+        // An import has the nonce of the script that calls it.
+        block("https://a.example.com/x.js?text=secret", codeServerPolicy([]));
+        expect(calls.slice(before)).toEqual([{ type: "FILE_REFUSED", origin: "https://a.example.com", code: true }]);
     });
 
     it("are told apart by the host from a page's messages", async () => {
@@ -1076,8 +1103,9 @@ describe("files the policy blocked", () => {
         const refused = vi.fn();
         const host = connectHost(guest, {});
         host.onFileRefused(refused);
-        guest.blockFile({ effectiveDirective: "img-src", blockedURI: "https://a.example.com/x.png" });
-        expect(refused).toHaveBeenCalledExactlyOnceWith("https://a.example.com");
+        const originalPolicy = "img-src data:";
+        guest.blockFile({ effectiveDirective: "img-src", blockedURI: "https://a.example.com/x.png", originalPolicy });
+        expect(refused).toHaveBeenCalledExactlyOnceWith("https://a.example.com", false);
         host.terminate();
     });
 });
@@ -1094,6 +1122,23 @@ describe("the guest's start-up report", () => {
         const guest = await startGuest("throw new Error('plugin broke');", { throws: true });
         await vi.waitFor(() => expect(settledReports(guest.calls)).toHaveLength(1));
         expect(settledReports(guest.calls)).toEqual([{ type: "SCRIPT_SETTLED", failed: true }]);
+    });
+
+    it("posts the failed start after what the browser reports about it", async () => {
+        const refused = "https://a.example.com/x.js";
+        const guest = await startGuest(`window.refuseImport(); throw new Error("no library");`, {
+            throws: true,
+            // The browser queues the event before the import fails.
+            window: { refuseImport: () => setTimeout(() => blockImport()) },
+        });
+        const blockImport = () =>
+            guest.blockFile({
+                effectiveDirective: "script-src-elem",
+                blockedURI: refused,
+                originalPolicy: codeServerPolicy([]),
+            });
+        await vi.waitFor(() => expect(settledReports(guest.calls)).toHaveLength(1));
+        expect(guest.calls.slice(-2).map(({ type }) => type)).toEqual(["FILE_REFUSED", "SCRIPT_SETTLED"]);
     });
 
     it("posts nothing while the plugin's top-level code is still pending", async () => {
