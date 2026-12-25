@@ -743,6 +743,28 @@ describe("recovery drafts", () => {
         expect(h.fake.record("loreBook", "main")!.data).toMatchObject([{ name: "Mine" }, { name: "Shared" }]);
     });
 
+    it("applies a sidebar order and keeps a character added since in the sidebar", async () => {
+        const order = () => h.fake.record("characterOrder", "main")!.data as string[];
+        const add = async (id: string) => {
+            h.characterStore.addCharacter({ chaId: id, name: id, type: "character", chats: [] });
+            await settleFlush(h.sync.flushResources());
+        };
+        for (const id of ["x", "y"]) await add(id);
+        expect(order()).toEqual(["c", "x", "y"]);
+        await conflictDraft(
+            () => (h.settings.characterOrder = ["y", "c", "x"]),
+            () => h.fake.set("characterOrder", "main", ["x", "y", "c"]),
+        );
+        await add("new");
+        expect(order()).toEqual(["x", "y", "c", "new"]);
+        await render();
+
+        await applyInDialog();
+        expect(order()).toEqual(["y", "c", "x", "new"]);
+        expect(plain(h.settings.characterOrder)).toEqual(order());
+        expect(await journal.listDrafts()).toEqual([]);
+    });
+
     it("applies a card draft's own fields and keeps the fields another device changed", async () => {
         await conflictDraft(
             () => h.characterStore.updateCharacter("c", { desc: "mine", notes: "my note" }),

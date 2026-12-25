@@ -39,6 +39,7 @@ import { recordClientEvent } from "../diagnostics/collector";
 import { applyDisplaySettings } from "../gui/displayApply";
 import { getLabel, languageText } from "../setting/utils";
 import { sleep } from "../util";
+import { checkCharOrder } from "./characterOrder";
 import {
     characterList,
     addCharacter,
@@ -1687,6 +1688,8 @@ async function writeRecoveryDraft(
                     keys.add(`characterOrder/${SINGLETON_RESOURCE_ID}`);
                 }
             } else replaceRecord(kind as RecordKind, data);
+            // The sidebar shows only what the order lists, and the draft does not know characters added since.
+            if (kind === COLLECTION_KIND.characterOrder) checkCharOrder();
             reconcileSelection();
             void changeLanguage(settings.ui.language);
             if (kind === SECTION_KIND.ui) applyDisplaySettings();
