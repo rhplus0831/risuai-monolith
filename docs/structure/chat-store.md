@@ -98,8 +98,10 @@
   current membership. A mismatch with every attempt discards the conflicting reorder (`markOrderDiscarded`).
 - `waitsForLostOrderRead` holds creates and deletes behind this read. `hasChatWorkInDoubt` feeds the
   [unconfirmed save warning](resource-sync.md#state) for unresolved groups and reorders outside quarantine.
+- `selectCandidate` names the candidate it leaves (`expect.candidateId`), so a switch made elsewhere refuses it. The
+  server compares `candidatesRevision` only for an older page, which names none.
 - `adoptCandidateRows` installs compatible server corrections in the mirror and clears superseded snapshots from unsent
-  ops. An incompatible receipt or a refused `selectCandidate` marks the chat stale for readback.
+  ops. An incompatible receipt, a refused `selectCandidate` or one on a corrected row marks the chat stale for readback.
 - `captureRecoveryChatWrites` keeps Apply's writes identifiable through coalescing and resends. `ackChatWork` uses
   `refusedMeta` from the current group's receipt so [Recovery Apply](draft-recovery.md#apply) can retry only the
   outstanding edits. `settleRecoveryWrites` records a `missing` target or ignored translation on the receipt, so Apply

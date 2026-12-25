@@ -137,10 +137,37 @@ describe("candidate switching through the save adapter", () => {
         });
         expect(row()).toMatchObject({ data: "First", selected: 0, candidatesRevision: 3 });
         expect(fake.batchBodies().flatMap((body) => body.chats.flatMap((group: any) => group.ops))).toEqual([
-            { op: "selectCandidate", messageId: "c", candidateId: "first", expect: { candidatesRevision: 2 } },
+            {
+                op: "selectCandidate",
+                messageId: "c",
+                candidateId: "first",
+                expect: { candidatesRevision: 2, candidateId: "second" },
+            },
         ]);
         expect(plain(chat.findChat(refK))).toEqual(fake.chat("c", "k")!.data);
     });
+
+    it.each(["in the same save as", "while saving"])(
+        "keeps a switch made %s a message that was added below the reply and deleted again",
+        async (when) => {
+            const { fake, chat, sync, switchCandidate, row } = await boot();
+            const during = when === "while saving";
+            fake.holdNextBatchResponse = during;
+            chat.appendMessage(refK, { chatId: "next", role: "user", data: "Next question" });
+            const saving = during ? sync.flushResources() : undefined;
+            await vi.advanceTimersByTimeAsync(0);
+            expect(fake.batchCount()).toBe(during ? 1 : 0);
+            chat.removeMessages(refK, ["next"]);
+            const switching = switchCandidate(refK, "c", "first");
+            fake.releaseBatchResponse?.();
+            await Promise.all([saving, switching]);
+
+            expect(row()).toMatchObject({ data: "First", selected: 0 });
+            // The message below dropped the variables of the rerolls, so the switch leaves the chat's as they are.
+            expect(fake.chat("c", "k")!.data.scriptstate).toEqual({ $x: "2", $foreign: "2" });
+            expect(plain(chat.findChat(refK))).toEqual(fake.chat("c", "k")!.data);
+        },
+    );
 
     it("queues one stable-id switch with the mirror revision, applies it optimistically, and preserves the server's newer variable edit", async () => {
         const { fake, chat, sync, switchCandidate, row } = await boot();
@@ -170,7 +197,7 @@ describe("candidate switching through the save adapter", () => {
                     op: "selectCandidate",
                     messageId: "c",
                     candidateId: "first",
-                    expect: { candidatesRevision: revision },
+                    expect: { candidatesRevision: revision, candidateId: "second" },
                 },
             ]);
             expect(fake.releaseBatch).not.toBeNull();
@@ -222,7 +249,12 @@ describe("candidate switching through the save adapter", () => {
             expect(measurePositions().builds).toBe(positions.builds);
             await pending;
             expect(fake.batchBodies().flatMap((body) => body.chats.flatMap((group: any) => group.ops))).toEqual([
-                { op: "selectCandidate", messageId: "c", candidateId: "first", expect: { candidatesRevision: 1 } },
+                {
+                    op: "selectCandidate",
+                    messageId: "c",
+                    candidateId: "first",
+                    expect: { candidatesRevision: 1, candidateId: "second" },
+                },
             ]);
             expect(plain(chat.findChat(refK))).toEqual(fake.chat("c", "k")!.data);
         } finally {

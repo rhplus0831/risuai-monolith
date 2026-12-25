@@ -4936,6 +4936,7 @@ export function selectCandidate(ref: ChatRef, messageId: string, candidateId: st
     assertUnlocked(ref, [messageId]);
     const message = clone<Message>(chat.message[index]);
     const revision = message.candidatesRevision ?? 0;
+    const shown = message.candidates?.[message.selected ?? 0]?.id;
     const change = selectCandidateChange(message, candidateId, clone(chat.scriptstate));
     if (!change) throw new Error(language.rerollCandidateUnavailable);
     planChatRefusalRelease(ref);
@@ -4952,7 +4953,8 @@ export function selectCandidate(ref: ChatRef, messageId: string, candidateId: st
         changed(keyOf(ref.chaId, ref.chatId));
     }
     // Keep the expectation attached to this single action, including on a lost-answer resend.
-    enqueueLocalEdit(ref, { op: "selectCandidate", messageId, candidateId, expect: { candidatesRevision: revision } });
+    const expect = { candidatesRevision: revision, candidateId: shown };
+    enqueueLocalEdit(ref, { op: "selectCandidate", messageId, candidateId, expect });
 }
 
 /** The chat of `ref` and which of `ids` it holds; throws for a chat not held or a message locked. */
@@ -7669,6 +7671,10 @@ export function ackChatWork(
                     result.stale ||
                     result.targets?.includes("missing") ||
                     result.selections?.includes("refused") ||
+                    group.ops.some(
+                        (op) =>
+                            op.op === "selectCandidate" && result.candidateRows?.some(({ id }) => id === op.messageId),
+                    ) ||
                     result.oocAnswerRefusals?.length ||
                     group.ops.some(writesWholeChatCandidateFields)) &&
                 result.revision !== null
@@ -7676,7 +7682,8 @@ export function ackChatWork(
                 // A `missing` target changed nothing and is kept as a draft, without a discard:
                 // the idle read removes its local message. Recovered message edits were never applied to
                 // the boot mirror, so even a fresh or duplicate acknowledgement needs the whole read.
-                // Refused selections and whole-chat candidate writes also need that read.
+                // Refused selections and whole-chat candidate writes also need that read. So does a switch on a
+                // corrected row: this tab may have restored variables from copies the server had dropped.
                 staleChats.add(group.key);
             }
             if (result.messageIds) {

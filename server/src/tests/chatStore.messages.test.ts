@@ -1084,6 +1084,26 @@ describe("persisted reply candidates", () => {
         },
     );
 
+    it("takes a switch from the reroll it names whatever the counter says, and refuses it once another is shown", () => {
+        const store = memoryStore();
+        init(store);
+        const from = (candidateId: unknown, to: string) =>
+            write(store, [
+                {
+                    op: "selectCandidate",
+                    messageId: "r",
+                    candidateId: to,
+                    expect: { candidatesRevision: 7, candidateId },
+                } as ChatOp,
+            ]).chats[0].selections;
+        const before = chat(store, "k");
+        expect(from("first", "second")).toEqual(["refused"]);
+        for (const id of [3, null]) expect(() => from(id, "first")).toThrow(ResourceValidationError);
+        expect(chat(store, "k")).toEqual(before);
+        expect(from("second", "first")).toEqual(["applied"]);
+        expect(row(store)).toMatchObject({ data: "First", selected: 0 });
+    });
+
     it("returns a refusal without advancing the chat revision when the selected reply has been removed", () => {
         const store = memoryStore();
         init(store);

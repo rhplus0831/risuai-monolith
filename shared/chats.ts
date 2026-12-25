@@ -259,12 +259,19 @@ export type ChatOp =
           expectTranslation?: MessageTranslation | null;
       }
     /**
-     * Switches the newest reply by stored candidate id, also on a stale chat revision. The stored
-     * candidatesRevision must match (absent counts as zero). A missing message, non-carrier,
-     * missing candidate, stale expectation, or invalid resulting row is refused without changing
-     * anything; the rest of the group still applies. Does not participate in `targets`.
+     * Switches the newest reply by stored candidate id, also on a stale chat revision. The candidate
+     * it leaves (`expect.candidateId`) must still be the shown one. An older page names none: then the
+     * stored candidatesRevision must match (absent counts as zero), which a message added below raises
+     * too. A missing message, non-carrier, missing candidate, stale expectation, or invalid resulting
+     * row is refused without changing anything; the rest of the group still applies. Does not
+     * participate in `targets`.
      */
-    | { op: "selectCandidate"; messageId: string; candidateId: string; expect: { candidatesRevision: number } };
+    | {
+          op: "selectCandidate";
+          messageId: string;
+          candidateId: string;
+          expect: { candidatesRevision: number; candidateId?: string };
+      };
 
 /**
  * Every change to one chat in one batch. `baseRevision` is null only for a group starting with `create`.

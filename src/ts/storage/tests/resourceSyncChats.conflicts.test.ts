@@ -1017,6 +1017,28 @@ describe("a text edit of a reply with rerolls", () => {
         },
     );
 
+    it("is saved after a switch in the save that adds and deletes a message below", async () => {
+        const { fake, sync, chat } = await boot(open);
+        chat.appendMessage(refK, m("d", "Next"));
+        chat.removeMessages(refK, ["d"]);
+        chat.selectCandidate(refK, "c", "reroll-2");
+        chat.setMessageText(refK, "c", "Third, edited");
+        expect(await sync.flushResources()).toEqual({ discarded: [], refused: [] });
+        expect(reply(fake)).toMatchObject({ data: "Third, edited", selected: 2 });
+    });
+
+    it("leaves the reroll another device switched to when this tab switches from the one before", async () => {
+        const { fake, sync, chat } = await boot(open);
+        write(fake, switchTo(fake, 1));
+        chat.appendMessage(refK, m("d", "Next"));
+        chat.removeMessages(refK, ["d"]);
+        chat.selectCandidate(refK, "c", "reroll-2");
+        await sync.flushResources();
+        expect(reply(fake)).toMatchObject({ data: "C", selected: 1 });
+        expect(await sync.refreshStaleChat(refK)).toBe(true);
+        expect(chat.findChat(refK)).toEqual(stored(fake));
+    });
+
     it("changes the reroll it was made on when this tab shows another one before the save", async () => {
         const { fake, sync, chat } = await boot(open);
         chat.setMessageText(refK, "c", "C, edited");

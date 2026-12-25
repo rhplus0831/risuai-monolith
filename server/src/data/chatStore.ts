@@ -542,7 +542,7 @@ type PreparedOp =
           /** A detached run's starting record; absent for an unconditional editor save. */
           expectTranslation?: MessageTranslation | null;
       }
-    | { op: "selectCandidate"; messageId: string; candidateId: string; expect: { candidatesRevision: number } };
+    | Extract<ChatOp, { op: "selectCandidate" }>;
 
 type PreparedMessage = { id: string; text: string };
 
@@ -1367,17 +1367,21 @@ function prepareOp(raw: unknown, chatId: string): PreparedOp {
                 raw.candidateId.length < 1 ||
                 raw.candidateId.length > 32 ||
                 !isPlainObject(raw.expect) ||
-                !isNonNegativeSafeInteger(raw.expect.candidatesRevision)
+                !isNonNegativeSafeInteger(raw.expect.candidatesRevision) ||
+                (raw.expect.candidateId !== undefined && typeof raw.expect.candidateId !== "string")
             ) {
                 throw new ResourceValidationError(
-                    "selectCandidate must be { messageId, candidateId, expect: { candidatesRevision } }",
+                    "selectCandidate must be { messageId, candidateId, expect: { candidatesRevision, candidateId? } }",
                 );
             }
             return {
                 op: "selectCandidate",
                 messageId: raw.messageId,
                 candidateId: raw.candidateId,
-                expect: { candidatesRevision: raw.expect.candidatesRevision },
+                expect: {
+                    candidatesRevision: raw.expect.candidatesRevision,
+                    candidateId: raw.expect.candidateId,
+                },
             };
         case "setTranslation": {
             // A non-null value is checked as its JSON copy (detached, what is stored), so an in-process
@@ -4004,10 +4008,13 @@ export function createChatTables(
                         if (carrierMessages.length === 2) break;
                     }
                     const carrierChat = { message: carrierMessages.reverse() };
+                    const shown = stored?.candidates?.[stored.selected ?? 0]?.id;
                     if (
                         !stored ||
                         !isRerollCarrier(carrierChat, op.messageId) ||
-                        (stored.candidatesRevision ?? 0) !== op.expect.candidatesRevision
+                        (op.expect.candidateId === undefined
+                            ? (stored.candidatesRevision ?? 0) !== op.expect.candidatesRevision
+                            : shown !== op.expect.candidateId)
                     ) {
                         selections.push("refused");
                         break;
@@ -4020,7 +4027,7 @@ export function createChatTables(
                     }
                     selections.push("applied");
                     expectCandidateRevision(op.messageId, op.expect.candidatesRevision);
-                    if (stored!.candidates?.[stored!.selected ?? 0]?.id === op.candidateId) break;
+                    if (shown === op.candidateId) break;
                     expectCandidateRevision(op.messageId, op.expect.candidatesRevision + 1);
                     if (patchBase !== null && !rowsBefore.has(op.messageId)) {
                         rowsBefore.set(op.messageId, existing!.data);
