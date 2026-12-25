@@ -72,6 +72,16 @@ describe("merging after a write whose answer was lost", () => {
         );
     });
 
+    it("takes the default the server stored for an emptied number as the lost write, unless something else differs", () => {
+        const preset = (depth: number | null, name = "sent") => ({ items: [{ id: "a", name, settings: { depth } }] });
+        const write = { text: JSON.stringify(preset(null)), baseRevision: at(3, 5) };
+        const lost = (data: unknown) => lostWrite(write, { revision: at(3, 6), data });
+        expect(lost(preset(5))).toEqual({ sent: preset(5), replaced: undefined });
+        expect(lost(preset(5, "theirs"))).toBeUndefined();
+        expect(lost({ ...preset(5), folder: "theirs" })).toBeUndefined();
+        expect(lost({ items: [] })).toBeUndefined();
+    });
+
     it("keeps coupled fields and a selection that were set back, each as one unit", () => {
         const base = { font: "old", customFont: "", zoomsize: 100 };
         const sent = { font: "custom", customFont: "lost", zoomsize: 100 };

@@ -111,8 +111,8 @@ export function fieldOf(record: Fields, field: string): unknown {
 
 /**
  * The lost write `text`, unless the server's record cannot hold it: a write applies only to the base it was sent on
- * (null: no record), so it is the first one after that, and a record one write on is either exactly it or
- * another writer's.
+ * (null: no record), so it is the first one after that, and a record one write on is either it, as the server
+ * keeps it, or another writer's.
  */
 export function lostWrite(
     { text, baseRevision }: { text: string; baseRevision: string | null },
@@ -122,7 +122,23 @@ export function lostWrite(
     const [base, held] = [parseRevisionToken(baseRevision), parseRevisionToken(record.revision)];
     const sent: unknown = JSON.parse(text);
     const writes = held ? held.revision - (base?.seq === held.seq ? base.revision : 0) : 0;
-    return writes === 1 && !isEqual(sent, record.data) ? undefined : { sent, replaced };
+    if (writes !== 1) return { sent, replaced };
+    return keptAs(sent, record.data) ? { sent: record.data, replaced } : undefined;
+}
+
+/** Whether `held` is `sent` as the server keeps it, with a default in place of a `null` (an emptied number box). */
+function keptAs(sent: unknown, held: unknown): boolean {
+    if (sent === null || isEqual(sent, held)) return true;
+    if (Array.isArray(sent)) {
+        return Array.isArray(held) && sent.length === held.length && sent.every((item, at) => keptAs(item, held[at]));
+    }
+    return (
+        isPlainObject(sent) &&
+        isPlainObject(held) &&
+        [...new Set([...Object.keys(sent), ...Object.keys(held)])].every((key) =>
+            keptAs(fieldOf(sent, key), fieldOf(held, key)),
+        )
+    );
 }
 
 /** The unit of a lost write that `take` reads from its record. */

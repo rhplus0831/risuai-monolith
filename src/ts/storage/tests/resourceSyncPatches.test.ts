@@ -763,6 +763,32 @@ describe("lost acknowledgements", () => {
         agree("characters", "c");
         noNotice();
     });
+    it.each<[string, (media: any) => void, object]>([
+        ["the number typed next", (media) => (media.loreBookDepth = 15), { loreBookDepth: 15 }],
+        [
+            "a text typed beside it",
+            (media) => (media.emotionPrompt2 = "typed"),
+            { loreBookDepth: 5, emotionPrompt2: "typed" },
+        ],
+    ])(
+        "saves %s after an emptied number box, for which the server stored its default",
+        async (_case, edit, expected) => {
+            const { fake, sync, settings, record, noNotice } = await boot();
+            settings.memoryTranslateMedia.loreBookDepth = 12;
+            await sync.flushResources();
+            fake.dropNextBatchResponse = true;
+            settings.memoryTranslateMedia.loreBookDepth = null as any;
+            const flushing = sync.flushResources();
+            await vi.advanceTimersByTimeAsync(0);
+            expect(fake.batchCount()).toBe(2);
+            expect(record("memoryTranslateMedia").loreBookDepth).toBe(5);
+            edit(settings.memoryTranslateMedia);
+            expect(await settleFlush(flushing)).toEqual({ discarded: [], refused: [] });
+            expect(await sync.flushResources()).toEqual({ discarded: [], refused: [] });
+            expect(record("memoryTranslateMedia")).toMatchObject(expected);
+            noNotice();
+        },
+    );
     it("recognizes a lost acknowledgement of a modules item patch on the retry, with a module's keys in another order", async () => {
         const { fake, sync, live, collectionStore, settings, record, revision, ops, agree, noNotice } = await boot();
         // No feed echo: it would settle the lost write before the retry (the 409 path is tested here).
