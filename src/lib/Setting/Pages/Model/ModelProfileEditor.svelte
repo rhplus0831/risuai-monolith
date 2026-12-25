@@ -392,6 +392,7 @@
     <TextAreaInput
         margin="bottom"
         bind:value={settings.providers.echoMessage}
+        mayHoldKey
         placeholder={"The message you want to receive as the bot's response\n(e.g., Lumi tilts her head, her white hair sliding down as her pretty green and aqua eyes sparkle…)"}
     />
     <span class="text-textcolor mt-2">Echo Delay (Seconds)</span>

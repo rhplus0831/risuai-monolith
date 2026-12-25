@@ -194,6 +194,7 @@
                     <span class="text-textcolor">{language.additionalParams}</span>
                     <TextAreaInput
                         bind:value={settings.customModels[index].params}
+                        mayHoldKey
                         placeholder={`temperature=0.7
     max_tokens=2000
     reasoning_effort="high"

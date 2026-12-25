@@ -1954,6 +1954,35 @@ describe("recovery drafts", () => {
         expect(target.querySelector("li p")?.textContent?.trim()).toBe("The only text");
     });
 
+    it("offers text from an editor whose page is gone to copy or discard, never to apply", async () => {
+        const { createDraftJournal } = await import("src/ts/storage/draftJournal");
+        const gone = createDraftJournal({ storage: () => localStorage });
+        expect(await gone.start()).toBe(true);
+        const text = "line 1\nline 2\nline 3\nline 4";
+        expect(await gone.putEditorText("draft", "Character Description", text)).toBe("written");
+        await gone.close();
+        const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+        await drafts.recoveryDrafts.refresh();
+        await render();
+
+        expect(row().querySelector("h3")!.textContent).toBe("Character Description");
+        expect(row().textContent).toContain(language.recoveryDrafts.fromEditor);
+        expect([...row().querySelectorAll("button")].map((node) => node.textContent!.trim())).toEqual([
+            language.copy,
+            language.export,
+            language.recoveryDrafts.discard,
+        ]);
+        button(language.copy, row()).click();
+        await settle();
+        expect(writeText).toHaveBeenCalledExactlyOnceWith(text);
+        button(language.copied, row());
+
+        button(language.recoveryDrafts.discard, row()).click();
+        await settle();
+        expect(target.querySelector("li")).toBeNull();
+        expect(await journal.listDrafts()).toEqual([]);
+    });
+
     it("retires only the displaced send confirmed as a user message on the server", async () => {
         const send = { translate: "", files: [], state: "sending" as const };
         const displaced = [

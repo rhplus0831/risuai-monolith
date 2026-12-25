@@ -22,6 +22,8 @@
   `refreshJournalRecord`, `flushJournal`, `queueConflictDraft`, `captureRecordConflict`, `captureRestoreJournal`,
   `writeRestoreJournal`, `heldRecordSnapshot`, `adoptRecoveredRecord`, `adoptRecoveredChat`, `watchRecoverySave`.
 - `src/ts/storage/recoveryDrafts.svelte.ts`: reactive draft view; `recoveryDrafts`, `exportDrafts`.
+- `src/ts/storage/editorDraftGuard.svelte.ts`: close warning and journal copies of
+  [editor drafts](ui-theming.md#editor-drafts); `guardEditorDrafts`, `storeEditorDrafts`.
 - `src/lib/Others/ReloadNotice.svelte`: draft notice and Review entrypoint; `recoveryDrafts.open`. Owned by
   [global API](global-api.md#terminal-and-reload-notices).
 - `src/lib/Others/RecoveryDrafts.svelte`: review dialog; `recoveryDraftDetails`, `applyRecoveryDraft`. Owned by
@@ -40,7 +42,8 @@
 ### Eligibility
 
 - `isJournalEligible` gates journal writes and recovery. Read the `journalEligibility.ts` header for the free-text
-  policy before widening admission. Decision: Durable Drafts D1, Q2, archive.
+  policy before widening admission. An editor field that can hold a key, or belongs to a provider or plugin, sets
+  `mayHoldKey`, which keeps its text out. Decision: Durable Drafts D1, Q2, archive.
 
 ### Composer API
 
@@ -201,6 +204,9 @@
   module header and `remove` comment define filtering, expiry and failed-delete behavior. `recoveryDraftDetails` names
   drafts, determines Apply availability and marks a character `deletion`, which the row and its Apply question state.
   Export keeps the draft and reads its original intent even after a partial Apply.
+- A hidden page files each changed editor draft (`putEditorText`) as a displaced send with `editor` set. `listDrafts`
+  offers it once that page is gone, to copy or discard. A text saved, cancelled or discarded in its page takes its row
+  along.
 - [Reload Notice's Review](global-api.md#terminal-and-reload-notices) and Settings → Advanced "Recovered changes"
   (`adv.recoveredChanges`, shown while drafts exist) both call `recoveryDrafts.open`.
 
@@ -305,7 +311,7 @@
 ## Tests
 
 - Run
-  `pnpm --silent test:agent draftJournal journalEligibility journalRecovery resourceSyncJournal RecoveryDrafts bootstrap.restoreSnapshot`.
+  `pnpm --silent test:agent draftJournal editorDraftGuard journalEligibility journalRecovery resourceSyncJournal RecoveryDrafts bootstrap.restoreSnapshot`.
   No cases are tagged `slow`.
 - `e2e/multiClient.spec.ts` checks recovery drafts for edits to a chat another tab deleted and for overlapping edits to
   one message.

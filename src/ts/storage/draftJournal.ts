@@ -27,6 +27,8 @@ import { isJournalEligible } from "./journalEligibility";
  * the attempt settles or its owner lock becomes available. A page reclaiming a tab id releases
  * that tab's old send markers during startup. Older hand-offs have no owner.
  * A displaced hand-off moves unchanged to a recovery draft key, where draft eviction and expiry apply.
+ * The text of an open editor (`putEditorText`) is filed there in the same form, under no chat: `editor` names
+ * the editor and `tabId` its page. It is a recovery draft only once that page is gone.
  * `listComposerValues` reads all unexpired editable, hand-off, and displaced composer values without
  * mutating rows or writer fences, and includes this page's fallback hand-offs and recovery drafts.
  * Claim renewal uses that read-only listing; a failed read returns null to preserve its prior owners.
@@ -67,7 +69,7 @@ import { isJournalEligible } from "./journalEligibility";
  *   removed, except that same-key removals paired with a replacement are retained if it cannot fit).
  *   Eviction for space removes recovery drafts and expired composer drafts, oldest first;
  *   never a mutation entry (its owner is alive or its rows wait for adoption) and never an unreadable
- *   row. `putDraft` reclaims only expired drafts and composer drafts. A row without a finite,
+ *   row. `putDraft` and `putEditorText` reclaim only expired drafts and composer drafts. A row without a finite,
  *   nonnegative `size` is not counted. What leads a record layer back to its saved copy
  *   (`RecordBefore`) is left out of a row that fits only without it.
  * - Expiry: `JOURNAL_ENTRY_TTL_MS` after `createdAt`, which every change (the user's own composer edits
@@ -256,6 +258,8 @@ export type ComposerValue = {
     requestEpoch?: string;
     writerId?: string;
     writerVersion?: number;
+    /** Not a composer's text but one from the editor named here, to copy and never to apply. */
+    editor?: string;
 };
 
 /**
@@ -311,6 +315,8 @@ export function mutationKey(epoch: string, tabId: string, scope: JournalScope, t
 export const draftKey = (id: string) => `${DRAFT_PREFIX}${id}`;
 export const composerKey = (chatKey: string) => `${COMPOSER_PREFIX}${chatKey}`;
 const composerRecoveryId = (chatKey: string, id: string) => `${composerKey(chatKey)}${NUL}${id}`;
+/** An editor's text belongs to no chat's composer. */
+const EDITOR_CHAT_KEY = NUL;
 export const composerSendKey = (chatKey: string) => `${composerKey(chatKey)}${NUL}send`;
 /** Resource ids hold no control character, so these targets cannot collide. */
 export const recordTarget = (kind: string, id: string) => `${kind}${NUL}${id}`;
@@ -459,6 +465,7 @@ function checkComposerValue(value: unknown): value is ComposerValue {
         isPlainObject(value) &&
         isString(value.input) &&
         (value.draft === undefined || isString(value.draft)) &&
+        (value.editor === undefined || isString(value.editor)) &&
         (value.sent === undefined || (value.sent === "draft" && isString(value.userMessageId))) &&
         isString(value.translate) &&
         Array.isArray(value.files) &&
@@ -714,6 +721,11 @@ export interface DraftJournal {
      * A draft row with `state` and the same id is the sent text itself and is deleted too.
      */
     settleComposerSend(chatKey: string, userMessageId: string): Promise<void>;
+    /**
+     * Files the text of the editor named `editor`, replacing the one filed under `id` before; null deletes it.
+     * Calls take effect in their order.
+     */
+    putEditorText(id: string, editor: string, text: string | null): Promise<WriteOutcome>;
     /** Deletes only the observed editable row, additionally checking `userMessageId` when supplied. */
     removeComposer(chatKey: string, condition?: { userMessageId?: string; expected?: ComposerMatch }): Promise<void>;
     /** Deletes the draft and hand-off of one chat, or of every chat of the character. */
@@ -2116,10 +2128,17 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
         return rows;
     }
 
+    /** The page that filed this editor text is still there with it: this page, or a tab that holds its lock. */
+    async function editorIsOpen(row: DraftEntry): Promise<boolean> {
+        if (row.scope !== "composer" || row.value.editor === undefined || !row.tabId) return false;
+        if (row.tabId === tabId) return true;
+        return await locks!.request(ownerLockName(row.tabId), { ifAvailable: true }, (lock) => !lock);
+    }
+
     async function listDrafts(): Promise<DraftEntry[]> {
         const rows = await tracked<DraftEntry[]>([], async () => {
             try {
-                return await withDatabase("readonly", async (store) => {
+                const stored = await withDatabase("readonly", async (store) => {
                     const time = now();
                     const drafts: DraftEntry[] = [];
                     await eachCursor(
@@ -2137,6 +2156,10 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
                     );
                     return drafts;
                 });
+                const offered: DraftEntry[] = [];
+                // One at a time: two requests for the same free lock would find it held by each other.
+                for (const row of stored) if (!(await editorIsOpen(row))) offered.push(row);
+                return offered;
             } catch (error) {
                 reportFailure(error, "readFailed");
                 return [];
@@ -2526,6 +2549,29 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
         });
     }
 
+    function putEditorText(id: string, editor: string, text: string | null): Promise<WriteOutcome> {
+        const key = draftKey(composerRecoveryId(EDITOR_CHAT_KEY, id));
+        return composerTransaction<WriteOutcome>("off", "failed", async (store, skip) => {
+            if (text === null) {
+                store.delete(key);
+                return "written";
+            }
+            const sent = { translate: "", files: [], state: "sending" as const, userMessageId: id };
+            const row = composerRow(EDITOR_CHAT_KEY, { input: text, editor, ...sent }, now(), now(), tabId!);
+            const replaced = await composerRowIf(store, key, () => true);
+            if (row.size > MAX_JOURNAL_ENTRY_BYTES) {
+                skip("tooLarge");
+                return "skipped";
+            }
+            if (!(await fitsNewDraft(store, row.size - (replaced?.size ?? 0)))) {
+                skip("budget");
+                return "skipped";
+            }
+            store.put(row, key);
+            return "written";
+        });
+    }
+
     function settleComposerSend(chatKey: string, userMessageId: string): Promise<void> {
         if (handoffs.get(chatKey)?.value.userMessageId === userMessageId) handoffs.delete(chatKey);
         const recovered = composerRecoveryId(chatKey, userMessageId);
@@ -2831,6 +2877,7 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
         putComposerSend,
         updateComposerRequest,
         settleComposerSend,
+        putEditorText,
         removeComposer,
         removeComposersOf,
         purgeExpired,

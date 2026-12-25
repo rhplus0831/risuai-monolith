@@ -58,7 +58,7 @@
             <div class="prose prose-gray w-full">
                 <pre class="overflow-x-auto w-full">{JSON.stringify(tool.inputSchema, null, 2)}</pre>
             </div>
-            <TextAreaInput bind:value={toolInputs[tool.name]} placeholder="Input for this tool" />
+            <TextAreaInput bind:value={toolInputs[tool.name]} mayHoldKey placeholder="Input for this tool" />
             <Button onclick={() => execute(tool.name)}>Execute {tool.name}</Button>
         </div>
     {/each}

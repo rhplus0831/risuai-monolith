@@ -1029,6 +1029,9 @@ export function recoveryDraftDetails(entry: DraftEntry): {
     reason?: string;
 } {
     if (entry.scope === "composer") {
+        const { editor } = entry.value;
+        if (editor !== undefined)
+            return { name: editor, canApply: false, blocked: false, reason: language.recoveryDrafts.fromEditor };
         const [chaId, chatId] = entry.chatKey.split("\u0000");
         const ref = { chaId, chatId };
         const chat = chatEntry(ref);

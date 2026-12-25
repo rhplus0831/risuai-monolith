@@ -12,6 +12,7 @@
         recoveryDraftReplacements,
     } from "src/ts/storage/journalRecovery";
     import { exportDrafts, recoveryApplyAttempts, recoveryDrafts } from "src/ts/storage/recoveryDrafts.svelte";
+    import { copyText } from "./RequestLogs/requestLogView";
 
     /**
      * The recovery drafts modal over `recoveryDrafts` (`src/ts/storage/recoveryDrafts.svelte.ts`). It sits below
@@ -26,6 +27,7 @@
     const MAX_NAMED = 10;
 
     let busy = $state(false);
+    let copied = $state<string>();
     const disabled = $derived(busy || recoveryDrafts.refreshing);
     let panel: HTMLDivElement;
     let closeButton: HTMLButtonElement;
@@ -127,6 +129,11 @@
         });
     }
 
+    async function copy(id: string, text: string) {
+        if (!(await copyText(text))) throw new Error(language.requestLogCopyFailed);
+        copied = id;
+    }
+
     function expiry(entry: DraftEntry) {
         const minutes = Math.floor((entry.createdAt + JOURNAL_ENTRY_TTL_MS - recoveryDrafts.now) / 60_000);
         return minutes < 1
@@ -196,6 +203,14 @@
                                 class="bg-darkbutton hover:bg-selected rounded px-3 py-2 disabled:opacity-50"
                                 disabled={disabled || details.blocked}
                                 onclick={() => apply(entry, details)}>{language.apply}</button
+                            >
+                        {/if}
+                        {#if entry.scope === "composer" && entry.value.editor !== undefined}
+                            <button
+                                class="bg-darkbutton hover:bg-selected rounded px-3 py-2 disabled:opacity-50"
+                                {disabled}
+                                onclick={() => act(() => copy(entry.id, entry.value.input))}
+                                >{copied === entry.id ? language.copied : language.copy}</button
                             >
                         {/if}
                         <button

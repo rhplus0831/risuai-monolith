@@ -2,7 +2,7 @@ import { flushSync, mount, tick, unmount } from "svelte";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { language } from "src/lang";
 import { alertConfirm, alertInput, alertSelect } from "src/ts/alert";
-import { discardEditorDraft, editorDrafts } from "src/ts/gui/editorDrafts.svelte";
+import { discardEditorDraft, editorDrafts, unsavedEditorDrafts } from "src/ts/gui/editorDrafts.svelte";
 import { loadPlugins, reloadPluginsWhenIdle, type RisuPlugin } from "src/ts/plugins/plugins.svelte";
 import { applyRaw } from "src/ts/storage/records.svelte";
 import { settings } from "src/ts/storage/settingsViews.svelte";
@@ -172,6 +172,35 @@ it("preserves A's inline instance-key draft without mutating shifted B when A is
     expect(
         editorDrafts.records.some((record) => record.state === "conflicted" && record.value === "inline-key-a"),
     ).toBe(true);
+});
+
+it("marks what is typed for a plugin as text that may hold a key", async () => {
+    const [plugin] = settings.plugins;
+    plugin.arguments = { token: "string" };
+    plugin.argMeta = { token: { textarea: "true" } };
+    target.querySelector<HTMLElement>('[role="button"][aria-expanded]')!.click();
+    flushSync();
+    const [keys] = keyFields();
+    const argument = target.querySelector<HTMLTextAreaElement>('textarea[aria-label="Asset Maid: token"]')!;
+    for (const field of [keys, argument]) {
+        field
+            .parentElement!.querySelector<HTMLButtonElement>(`button[aria-label="${language.hotkeyDesc.popupEditor}"]`)!
+            .click();
+        flushSync();
+        popUpEditorStore.value = "sk-secret";
+        closePopupEditorSession(popUpEditorStore.sessionId, "unmount");
+        await tick();
+    }
+    keys.focus();
+    keys.value = "sk-inline";
+    keys.dispatchEvent(new Event("input", { bubbles: true }));
+    flushSync();
+
+    expect(unsavedEditorDrafts().map(({ value, mayHoldKey }) => [value, mayHoldKey])).toEqual([
+        ["sk-secret", true],
+        ["sk-secret", true],
+        ["sk-inline", true],
+    ]);
 });
 
 it("gates allowLegacyUnsafeWrites behind confirmation, isolates per plugin, turns off immediately, and refuses shifted rows", async () => {

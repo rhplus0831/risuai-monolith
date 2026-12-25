@@ -21,6 +21,7 @@ type PopupOptions = {
     opener?: HTMLElement | null;
     canAccept?: () => boolean;
     hasBaselineChanged?: () => boolean;
+    mayHoldKey?: boolean;
     onUnsaved?: (value: string, reason: PopupCloseReason) => void;
 };
 const state = $state({
@@ -131,6 +132,7 @@ export function startPopupEditorSession(
         label: options.label ?? uiLanguage.unsavedEditorDrafts?.unnamed ?? languageEnglish.unsavedEditorDrafts.unnamed,
         base,
         value,
+        mayHoldKey: options.mayHoldKey,
     });
     let settle!: Session["settle"];
     const closed = new Promise<PopupResult>((resolve) => {

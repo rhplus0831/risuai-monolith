@@ -48,6 +48,8 @@
         popupEditor?: boolean | "auto";
         popupEditorContext?: unknown;
         onPopupUnsaved?: (text: string) => void;
+        /** A provider's, a plugin's or another text that can hold a key: the browser keeps no copy of it. */
+        mayHoldKey?: boolean;
         ariaLabel?: string;
     }
 
@@ -78,6 +80,7 @@
         popupEditor = "auto",
         popupEditorContext = undefined,
         onPopupUnsaved,
+        mayHoldKey = false,
         ariaLabel = undefined,
     }: Props = $props();
     let destroyed = false;
@@ -120,6 +123,7 @@
             canAccept: fieldIsCurrent,
             hasBaselineChanged: () => popupEditorContext === initialContext && value !== initialValue,
             onUnsaved: notify,
+            mayHoldKey,
             identity:
                 initialContext !== undefined && (id || ariaLabel)
                     ? {

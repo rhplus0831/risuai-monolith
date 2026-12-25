@@ -10,11 +10,13 @@ export type DraftRecord<T> = {
     value: T;
     /** The form still holds only what it opened with, although that differs from `base`: nothing was typed yet. */
     untouched?: boolean;
+    /** Text of a provider, a plugin or another field that can hold a key: never written to the browser's journal. */
+    mayHoldKey?: boolean;
     state: "editing" | "preserved" | "conflicted";
     version: number;
 };
 export type LeaveChoice = "stay" | "keep" | "discard";
-export type DraftInput<T> = Pick<DraftRecord<T>, "identity" | "label" | "base" | "value" | "untouched">;
+export type DraftInput<T> = Pick<DraftRecord<T>, "identity" | "label" | "base" | "value" | "untouched" | "mayHoldKey">;
 export type DraftSubmission<T = unknown> = {
     id: number;
     version: number;
@@ -38,6 +40,8 @@ export function unsavedEditorDrafts(): DraftRecord<unknown>[] {
         (record) => !(record.untouched && record.state === "editing") && !sameDraft(record.base, record.value),
     );
 }
+/** A draft as a person can copy it. */
+export const draftText = (value: unknown) => (typeof value === "string" ? value : JSON.stringify(value, null, 2));
 let nextId = 0;
 export const draftScopeContext = Symbol("editorDraftScope");
 

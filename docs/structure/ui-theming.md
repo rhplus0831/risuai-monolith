@@ -117,9 +117,9 @@ Look for component contracts in their `<script>` headers and module contracts in
 
 ### Editor drafts
 
-- `src/ts/gui/editorDrafts.svelte.ts` keeps unsaved editor text for the tab session, in memory only. A changed draft
-  holds the [close warning](resource-sync.md#unload). Persisted recovery drafts belong to
-  [draft recovery](draft-recovery.md).
+- `src/ts/gui/editorDrafts.svelte.ts` keeps unsaved editor text in tab memory. A changed draft holds the
+  [close warning](resource-sync.md#unload) until a hidden page has filed it as a
+  [recovery draft](draft-recovery.md#recovery-drafts).
 - A panel owns a scope (`useEditorDraftScope` or `createEditorDraftScope`). Fields register through `useEditorDraft` and
   share the nearest scope by context. A dirty scope's `leave` asks Stay, Keep and leave, or Discard
   (`chooseDraftLeave`). A kept or unmounted field becomes `preserved`.

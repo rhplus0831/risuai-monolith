@@ -1,22 +1,21 @@
 <script lang="ts">
     import { language } from "src/lang";
     import { alertConfirm, alertError } from "src/ts/alert";
-    import { discardEditorDraft, editorDrafts } from "src/ts/gui/editorDrafts.svelte";
+    import { discardEditorDraft, draftText, editorDrafts } from "src/ts/gui/editorDrafts.svelte";
     import { dialogLayerZ } from "src/ts/gui/dialogLayers";
 
     const drafts = $derived(editorDrafts.records.filter((record) => record.state !== "editing"));
     let copied = $state<number | null>(null);
-    const copyText = (value: unknown) => (typeof value === "string" ? value : JSON.stringify(value, null, 2));
     async function copy(id: number, value: unknown) {
         try {
-            await navigator.clipboard.writeText(copyText(value));
+            await navigator.clipboard.writeText(draftText(value));
             copied = id;
         } catch (error) {
             alertError(String(error));
         }
     }
     async function discard(id: number, label: string, value: unknown) {
-        if (copyText(value) && !(await alertConfirm(language.unsavedEditorDrafts.discardConfirm(label)))) return;
+        if (draftText(value) && !(await alertConfirm(language.unsavedEditorDrafts.discardConfirm(label)))) return;
         // An editor that took the draft back while the question was open keeps it.
         if (drafts.some((record) => record.id === id)) discardEditorDraft(id);
     }
@@ -38,7 +37,7 @@
                     <textarea
                         readonly
                         aria-label={record.label}
-                        value={copyText(record.value)}
+                        value={draftText(record.value)}
                         class="my-2 h-32 w-full min-w-64 resize-y select-text rounded border border-darkborderc bg-bgcolor p-2 text-textcolor"
                     ></textarea>
                     <div class="flex gap-2">

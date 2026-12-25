@@ -9,7 +9,8 @@ import { RESOURCE_KIND } from "../../../shared/resources.ts";
  * Never journaled: the kinds that hold credentials or arbitrary plugin values as such (`llmSecrets`,
  * the `secrets` section, `authRefreshes`, `pluginStorage`, `plugins`), and a `providers` or `customModels` record whose
  * `additionalParams` or `params` name a `header::` line (an `Authorization` header and the like,
- * `server/src/llm/shared.ts`). A secret typed into free text (a prompt, a lore entry, a module's
+ * `server/src/llm/shared.ts`), and the text of an open editor whose field may hold a key or belongs to a provider
+ * or a plugin. A secret typed into free text (a prompt, a lore entry, a module's
  * script or URL, a chat message) is journaled like any text, as the server already stores it.
  */
 
@@ -23,10 +24,12 @@ export const JOURNAL_EXCLUDED_KINDS: ReadonlySet<string> = new Set([
 
 /**
  * What is to be journaled: a record's text (`null` for a delete) by its kind, with what leads back to the
- * saved copy it was made on (`before`), or a chat, order, or composer value.
+ * saved copy it was made on (`before`), a chat, order, or composer value, or an open editor's text.
  */
 export type JournalSubject =
-    { scope: "record"; kind: string; text: string | null; before?: string } | { scope: "chat" | "order" | "composer" };
+    | { scope: "record"; kind: string; text: string | null; before?: string }
+    | { scope: "chat" | "order" | "composer" }
+    | { scope: "editor"; mayHoldKey?: boolean };
 
 const HEADER_MARKER = "header::";
 /**
@@ -91,6 +94,9 @@ function customModelsHoldHeader(data: unknown): boolean {
  * fails that check. Character records are eligible without parsing.
  */
 export function isJournalEligible(subject: JournalSubject): boolean {
+    if (subject.scope === "editor") {
+        return !subject.mayHoldKey;
+    }
     if (subject.scope !== "record") {
         return true;
     }

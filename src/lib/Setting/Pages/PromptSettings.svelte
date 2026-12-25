@@ -428,7 +428,7 @@
     <span class="text-textcolor mt-4">{language.defaultVariables} <Help key="defaultVariables" /></span>
     <TextAreaInput bind:value={editedPreset.templateDefaultVariables} popupEditorContext={editedPreset.id} />
     <span class="text-textcolor mt-4">{language.predictedOutput}</span>
-    <TextAreaInput bind:value={settings.providers.OAIPrediction} />
+    <TextAreaInput bind:value={settings.providers.OAIPrediction} mayHoldKey />
     <span class="text-textcolor mt-4">{language.autoSuggest} <Help key="autoSuggest" /></span>
     <TextAreaInput
         bind:value={editedPreset.autoSuggestPrompt}

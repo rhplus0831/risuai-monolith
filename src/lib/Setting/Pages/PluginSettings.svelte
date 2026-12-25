@@ -233,6 +233,7 @@
                 label: `${target.name}: ${language.pluginInstanceLocalKeys}`,
                 base,
                 value: instanceKeyDrafts.get(target.row) ?? base,
+                mayHoldKey: true,
             }));
             keyDraftSlots.set(target.row, { target, slot });
         }
@@ -806,6 +807,7 @@
                         id={target.id}
                         popupEditorContext={target}
                         ariaLabel={`${target.name}: ${language.pluginInstanceLocalKeys}`}
+                        mayHoldKey
                         optimaizedInput={false}
                         bind:value={
                             () =>
@@ -876,6 +878,7 @@
                                         }
                                         popupEditorContext={pluginFieldContext(target, `argument:${arg}`)}
                                         ariaLabel={`${target.name}: ${arg}`}
+                                        mayHoldKey
                                         placeholder={plugin?.argMeta?.[arg]?.placeholder}
                                     />
                                 {:else if plugin?.argMeta?.[arg]?.radio}

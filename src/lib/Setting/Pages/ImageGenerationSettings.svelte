@@ -881,6 +881,7 @@
         fullwidth
         height="32"
         ariaLabel={language.comfyWorkflow}
+        mayHoldKey
         bind:value={settings.memoryTranslateMedia.comfyConfig.workflow}
     />
     <div class="mt-2 mb-4 flex items-center">

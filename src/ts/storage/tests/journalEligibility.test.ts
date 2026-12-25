@@ -132,4 +132,9 @@ describe("isJournalEligible", () => {
         expect(isJournalEligible({ scope: "order" })).toBe(true);
         expect(isJournalEligible({ scope: "composer" })).toBe(true);
     });
+
+    it("refuses the text of an open editor only when its field may hold a key", () => {
+        expect(isJournalEligible({ scope: "editor" })).toBe(true);
+        expect(isJournalEligible({ scope: "editor", mayHoldKey: true })).toBe(false);
+    });
 });
