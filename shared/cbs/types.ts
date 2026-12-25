@@ -55,7 +55,7 @@ export type matcherArg = {
     consistantChar?: boolean;
     displaying?: boolean;
     /** The text is stored (`CbsParseArg.forStorage`) and this call is not inside another one's arguments. */
-    storing?: boolean;
+    storing?: () => boolean;
     role?: string;
     runVar?: boolean;
     funcName?: string;

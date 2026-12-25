@@ -653,7 +653,7 @@ function blockEndMatcher(
             const lines = p1.split("\n");
 
             // A comment or hidden key kept for storage brings its own line breaks into a block written in one line.
-            if (lines.length === 1 || (matcherArg.storing && !withoutHiddenCalls(p1).includes("\n"))) {
+            if (lines.length === 1 || (matcherArg.storing?.() && !withoutHiddenCalls(p1).includes("\n"))) {
                 const elseIndex = p1.indexOf("{{:else}}");
                 if (elseIndex !== -1) {
                     if (type.type === "newif") {
@@ -849,10 +849,11 @@ function parseText(ev: Evaluator, da: string, arg: CbsParseArg, budget: CbsBudge
         var: arg.var ?? null,
         tokenizeAccurate: arg.tokenizeAccurate ?? false,
         displaying: arg.visualize ?? false,
-        /** Not in the arguments of another call: a literal call's colons would split them. */
-        get storing() {
-            return arg.forStorage === true && !stackType.subarray(2, nested.length + 1).includes(1);
-        },
+        /**
+         * Not in the arguments of another call: a literal call's colons would split them. A function and no getter,
+         * with which V8 would keep the working memory of every text until a full garbage collection.
+         */
+        storing: () => arg.forStorage === true && !stackType.subarray(2, nested.length + 1).includes(1),
         role: arg.role,
         runVar: arg.runVar ?? false,
         consistantChar: arg.consistantChar ?? false,
@@ -1036,7 +1037,7 @@ function parseText(ev: Evaluator, da: string, arg: CbsParseArg, budget: CbsBudge
                         }
                         nested[0] += parse(ev, data, {
                             ...arg,
-                            forStorage: matcherObj.storing,
+                            forStorage: matcherObj.storing(),
                             functions,
                             callStack,
                         });

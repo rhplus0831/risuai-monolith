@@ -2299,7 +2299,7 @@ export function registerCBS(arg: CBSRegisterArg) {
     registerFunction({
         name: "hiddenkey",
         callback: (str, matcherArg, args, vars) => {
-            return matcherArg.storing && args.length > 0 ? null : "";
+            return matcherArg.storing?.() && args.length > 0 ? null : "";
         },
         alias: [],
         description:
@@ -2318,7 +2318,7 @@ export function registerCBS(arg: CBSRegisterArg) {
     registerFunction({
         name: "comment",
         callback: (str, matcherArg, args, vars) => {
-            if (matcherArg.storing && args.length > 0) {
+            if (matcherArg.storing?.() && args.length > 0) {
                 return null;
             }
             if (!matcherArg.displaying) {
