@@ -1,4 +1,12 @@
-import { findChat, onChatRemoved, type ChatRef, type ChatRemoval } from "../storage/chatStore.svelte";
+import type { Message } from "../../../shared/database.ts";
+import type { DeepReadonly } from "../../../shared/readonly.ts";
+import {
+    ensureChatWindowLoaded,
+    findChat,
+    onChatRemoved,
+    type ChatRef,
+    type ChatRemoval,
+} from "../storage/chatStore.svelte";
 import { v4 as uuidv4 } from "uuid";
 import { holdUnloadWarning } from "../storage/resourceSync.svelte";
 import { canSelectCharacter } from "../storage/selection.svelte";
@@ -43,8 +51,8 @@ import {
  * of the journal, and writes it if the journal lacks it. While the journal does, the text holds the unload
  * warning without a screen, and so does a send whose hand-off was never stored. If the journal held the text
  * when the screen closed, `restore` then reads that row again: what another window left there replaces the kept
- * copy, also when it sent or cleared the text. Text typed here that the other window wrote over, and did not go
- * on with, becomes a recovery draft first (`fileTyped`).
+ * copy, also when it sent or cleared the text. Text typed here becomes a recovery draft first (`fileTyped`), unless
+ * the other window went on with it or the chat shows that it was sent.
  *
  * A chat has a draft row and a send's hand-off row:
  * Editable writes carry an instance writer id and increasing per-chat version. Clear/send consumes
@@ -129,6 +137,16 @@ const goesOnWith = (later: ComposerValue, text: ComposerValue) =>
     (later.draft ?? "").startsWith(text.draft ?? "") &&
     later.translate.startsWith(text.translate) &&
     text.files.every((id) => later.files.includes(id));
+/** Whether a user message is this text as a window sent it, or goes on with it. A translated one names its original. */
+function isSentText({ role, data, translation }: DeepReadonly<Message>, text: ComposerValue): boolean {
+    const [sent, original] = text.draft ? [text.draft, text.input] : [text.input || text.translate, text.translate];
+    const files = inlayClaimIds({ input: data });
+    return (
+        role === "user" &&
+        text.files.every((id) => files.has(id)) &&
+        (data.startsWith(sent) || (original !== "" && !!translation?.text.startsWith(original)))
+    );
+}
 const composers = new Set<{
     journal?: DraftJournal;
     flush(): Promise<void>;
@@ -148,6 +166,8 @@ type KeptDraft = {
     saved: boolean;
     /** The row that held it when the screen closed. If there was one, the journal decides on return. */
     stored?: StoredComposer | null;
+    /** The messages the page held then, to tell those sent since: `time` is of the server's clock. */
+    seen?: ReadonlySet<string | undefined>;
     release(): void;
 };
 // Every closed screen's text waits here for the next one: the journal may be off or full, or have dropped it.
@@ -691,7 +711,7 @@ export function createComposer({
             const row = await journal.recheckComposer(key, left.stored);
             if (!current()) return;
             if (row === "same") unshown.delete(key);
-            else if (row !== undefined && (row === "gone" || (await fileTyped(key, left, row, current)))) {
+            else if (row !== undefined && (await fileTyped(key, left, row, checks, current)) && current()) {
                 taken = row === "gone" ? undefined : row;
                 replaceTaken(key, taken);
             }
@@ -798,24 +818,44 @@ export function createComposer({
 
     /**
      * Files the text a closed screen left as a recovery draft before another window's `row` takes its place in the
-     * box, if it was typed here and that window did not go on with it. False if the box has to keep it, unsaved:
-     * it could not be filed, or the user has typed on meanwhile.
+     * box, or nothing does because that window sent or cleared it. Only text typed here, that the window did not go on
+     * with and the chat does not show as sent. False if the box has to keep it, unsaved: it could not be filed, or the
+     * user has typed on meanwhile.
      */
     async function fileTyped(
         key: string,
         left: KeptDraft,
-        row: ComposerValue,
+        row: ComposerValue | "gone",
+        checks: RestoreChecks,
         current: () => boolean,
     ): Promise<boolean> {
-        if (left.untouched || goesOnWith(row, left.value)) return true;
-        const filed = await journal!.fileComposer(key, left.value, left.stored!.createdAt);
+        if (left.untouched || (row !== "gone" && goesOnWith(row, left.value))) return true;
+        const text = await unsentText(key, left, checks);
+        if (!text) return true;
+        // The other window's own write may have moved it there already.
+        const listed = (await journal!.listDrafts()).some(
+            (entry) => entry.scope === "composer" && entry.chatKey === key && sameComposerSnapshot(entry.value, text),
+        );
+        const filed = listed ? undefined : await journal!.fileComposer(key, text, left.stored!.createdAt);
         if (filed !== null && current()) {
             noticeRecovery();
             return true;
         }
-        if (filed !== null) void journal!.removeDraft(filed);
+        if (filed) void journal!.removeDraft(filed);
         schedule(key);
         return false;
+    }
+
+    /** What the chat does not show as sent of the text a closed screen left; null if that is nothing. */
+    async function unsentText(key: string, left: KeptDraft, checks: RestoreChecks): Promise<ComposerValue | null> {
+        const id = left.value.userMessageId;
+        const text = id !== undefined && (await checks.landed(id)) ? besideSent(left.value) : left.value;
+        if (empty(snapshot(text))) return null;
+        const [chaId, chatId] = key.split("\u0000");
+        const messages = (await ensureChatWindowLoaded({ chaId, chatId }).catch(() => undefined))?.message ?? [];
+        const { seen } = left;
+        const since = seen ? messages.slice(messages.findLastIndex((message) => seen.has(message.chatId)) + 1) : [];
+        return since.some((message) => isSentText(message, text)) ? null : text;
     }
 
     /** Shows what another window left of a closed screen's text, with that row's ids: its later version, or nothing. */
@@ -947,12 +987,15 @@ export function createComposer({
             const draft = snapshot(read(key));
             if (empty(draft)) continue;
             const value = withIds(key, draft);
+            const [chaId, chatId] = key.split("\u0000");
+            const chat = findChat({ chaId, chatId });
             left.set(key, {
                 // Typed again while that send still runs, the text is a message of its own.
                 value: sending.get(key)?.has(value.userMessageId!) ? draft : value,
                 match: observed.get(key),
                 untouched: untouched.has(key),
                 saved: !dirty.has(key),
+                seen: chat && new Set(chat.message.map((message) => message.chatId)),
                 release: () => releaseDraft(key),
             });
         }

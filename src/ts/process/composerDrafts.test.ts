@@ -208,12 +208,13 @@ describe("durable composers", () => {
         vi.stubGlobal("IDBKeyRange", IDBKeyRange);
         factory = new IDBFactory();
         now = T0;
+        let ids = 0;
         journal = createDraftJournal({
             indexedDB: factory,
             locks: createFakeLockManager(),
             storage: () => sessionStorage,
             now: () => now,
-            newId: () => "composer-test-tab",
+            newId: () => `composer-test-${++ids}`,
             report: () => {},
         });
         expect(await drive(journal.start())).toBe(true);
@@ -1275,6 +1276,7 @@ describe("durable composers", () => {
                 ["sent it", ""],
                 ["cleared it", ""],
             ])("shows what is stored when the other window %s", async (action, left) => {
+                vi.spyOn(recoveryDrafts, "refresh").mockResolvedValue();
                 const { value: other } = await closeBesideAnother();
                 if (action === "sent it") other.beginSend(a, { snapshot: boxes(other), userMessageId: "sent-there" });
                 other.input = left;
@@ -1286,8 +1288,209 @@ describe("durable composers", () => {
                 next.input += " Written here.";
                 await drive(next.flush());
                 expect(await drive(journal.readComposer(a))).toMatchObject({ input: `${left} Written here.` });
+                // This page does not hold the chat, so nothing shows that the text was sent.
+                const filed = action === "went on with it" ? [] : [{ value: { input: first } }];
+                expect(await drive(journal.listDrafts())).toMatchObject(filed);
+            });
+
+            const nothing = { input: "", draft: "", translate: "", files: [] };
+            /** Holds the chat with these user messages. The answer adds one that another window has sent. */
+            function holdChat(...before: string[]) {
+                const message: object[] = before.map((data, id) => ({ role: "user", data, chatId: `before-${id}` }));
+                const chat = () => ({ id: "a", name: "A", message: [...message], note: "", localLore: [] });
+                const revision = () => `00000000-0000-0000-0000-000000000000:${message.length}:${message.length}`;
+                const chats = [chat()];
+                installFlatDatabaseWithChats({ characters: [{ chaId: "c", type: "character", name: "C", chats }] });
+                seedChats(
+                    [{ characterId: "c", id: "a", revision: revision() }],
+                    [{ characterId: "c", revision: "o1", ids: ["a"] }],
+                );
+                return (sent: { data: string; role?: string; chatId?: string; translation?: object }) => {
+                    message.push({ role: "user", chatId: "sent-there", ...sent });
+                    acceptRemoteChat({ characterId: "c", id: "a", revision: revision(), data: chat() as any });
+                };
+            }
+            /** The other window has emptied the box, by a send or without one, and the person comes back here. */
+            async function comeBack(other: ReturnType<typeof screen>, landed = checks.landed) {
+                Object.assign(other.value, nothing);
+                await drive(other.value.flush());
+                const refreshed = vi.spyOn(recoveryDrafts, "refresh").mockResolvedValue();
+                const { value: next } = screen();
+                next.switchTo(a);
+                await drive(next.restore(a, { ...checks, landed }));
+                expect(boxes(next)).toEqual(nothing);
+                const listed = (await drive(journal.listDrafts())).filter(({ target }) => target === a);
+                expect(refreshed).toHaveBeenCalledTimes(listed.length);
+                return listed;
+            }
+
+            const picture = "{{inlayed::picture}}";
+            it.each<[string, object, Parameters<ReturnType<typeof holdChat>>[0] | null, boolean]>([
+                [
+                    "sent its own text over it",
+                    { input: first },
+                    { data: "Written there", translation: { text: "Typed there" } },
+                    true,
+                ],
+                ["cleared it", { input: first }, null, true],
+                ["got a reply that begins like it", { input: first }, { role: "char", data: first }, true],
+                ["sent it", { input: first }, { data: first }, false],
+                ["sent it with more behind it", { input: first }, { data: more }, false],
+                ["sent it with its file", { input: first, files: ["picture"] }, { data: more + picture }, false],
+                ["sent it without its file", { input: first, files: ["picture"] }, { data: first }, true],
+                ["sent its file alone", { files: ["picture"] }, { data: picture }, false],
+                [
+                    "sent more of it in another translation",
+                    { input: "Its translation", translate: first },
+                    { data: "Another translation", translation: { text: more } },
+                    false,
+                ],
+                ["sent its own while it had no translation", { translate: first }, { data: "Written there" }, true],
+                ["sent it from the Draft box", { input: "Original", draft: first }, { data: first }, false],
+                ["sent only what was beside the Draft box", { input: first, draft: "Draft" }, { data: first }, true],
+            ])("tells what became of text typed here when the other window %s", async (_, text, sent, filed) => {
+                const arrive = holdChat("Sent long ago", first, "Hello");
+                const closed = screen();
+                const other = await closeBesideAnother(closed, () => void Object.assign(closed.value, text));
+                if (sent) arrive(sent);
+                const entry = { createdAt: T0, value: { input: "", translate: "", files: [], ...text } };
+                expect(await comeBack(other)).toMatchObject(filed ? [entry] : []);
+            });
+
+            it.each(["did not hold the chat before", "cannot load the chat", "lists the same text of another chat"])(
+                "files the text typed here when the page %s",
+                async (reason) => {
+                    if (reason === "cannot load the chat") holdChat();
+                    const other = await closeBesideAnother();
+                    if (reason === "did not hold the chat before") holdChat(first);
+                    if (reason === "cannot load the chat")
+                        vi.spyOn(chatStore, "ensureChatWindowLoaded").mockRejectedValue(new Error("offline"));
+                    if (reason === "lists the same text of another chat")
+                        await drive(journal.fileComposer(b, { input: first, translate: "", files: [] }, T0));
+                    expect(await comeBack(other)).toMatchObject([{ value: { input: first } }]);
+                },
+            );
+
+            it("keeps what is typed while the chat is looked through for the text that was sent", async () => {
+                const arrive = holdChat();
+                const { value: other } = await closeBesideAnother();
+                arrive({ data: first });
+                other.input = "";
+                await drive(other.flush());
+                const { value: next } = screen();
+                const load = chatStore.ensureChatWindowLoaded;
+                vi.spyOn(chatStore, "ensureChatWindowLoaded").mockImplementation((asked) => {
+                    next.input += " Typed at once.";
+                    return load(asked);
+                });
+                await open(next, a);
+                expect(next.input).toBe(`${first} Typed at once.`);
+                await drive(next.flush());
+                expect(await drive(journal.readComposer(a))).toMatchObject({ input: next.input });
                 expect(await drive(journal.listDrafts())).toEqual([]);
             });
+
+            it("files nothing that was only shown here when the other window sent its own text", async () => {
+                const arrive = holdChat();
+                await drive(journal.putComposer(a, { input: first, translate: "", files: [] }));
+                const closed = screen();
+                await open(closed.value, a);
+                const other = await closeBesideAnother(closed, () => {});
+                arrive({ data: "Written there" });
+                expect(await comeBack(other)).toEqual([]);
+            });
+
+            it("files nothing that the other window sent before it wrote its next text", async () => {
+                const arrive = holdChat();
+                const { value: other } = await closeBesideAnother();
+                arrive({ data: first });
+                other.input = "The next message";
+                await drive(other.flush());
+                const { value: next } = screen();
+                await open(next, a);
+                expect(next.input).toBe("The next message");
+                expect(await drive(journal.listDrafts())).toEqual([]);
+            });
+
+            const answer = { data: "Changed by a script" };
+            const beside = [{ value: { input: "", draft: "Beside it" } }];
+            it.each([
+                ["had sent it before the visit", "", answer, []],
+                ["sent it again", "", answer, []],
+                ["sent it again", "Beside it", answer, beside],
+                ["cleared it", "", null, [{ value: { input: "answer lost" } }]],
+            ])("a failed send put back here: the other window %s, beside it %j", async (action, draft, sent, filed) => {
+                const arrive = holdChat("Hello");
+                const closed = screen();
+                let id = "";
+                const other = await closeBesideAnother(closed, () => {
+                    const attempt = send(closed, "answer lost");
+                    id = attempt.userMessageId;
+                    closed.value.settleSend(a, id, false);
+                    closed.sends.adopt(ref, attempt);
+                    closed.value.placeSend(a, attempt);
+                    closed.value.draft = draft;
+                    if (action === "had sent it before the visit") arrive({ ...answer, chatId: id });
+                });
+                if (action === "sent it again") arrive({ ...answer, chatId: id });
+                const landed = async (asked: string) => !!chatStore.heldMessageById(ref, asked);
+                const listed = await comeBack(other, landed as typeof checks.landed);
+                expect(listed).toMatchObject(filed);
+                // Under its own id the list drops it once that send turns out to have arrived.
+                if (!sent) expect(listed).toMatchObject([{ value: { userMessageId: id } }]);
+                else for (const entry of listed) expect(entry).not.toMatchObject({ value: { userMessageId: id } });
+            });
+
+            it.each(["before the return", "while its text is filed"])(
+                "leaves nothing of a chat that was deleted %s",
+                async (moment) => {
+                    const refreshed = vi.spyOn(recoveryDrafts, "refresh").mockResolvedValue();
+                    holdChat("Hello");
+                    const { value: other } = await closeBesideAnother();
+                    other.input = "";
+                    await drive(other.flush());
+                    const remove = () => acceptRemoteChat({ characterId: "c", id: "a", revision: null, data: null });
+                    const file = journal.fileComposer;
+                    const filing = vi.spyOn(journal, "fileComposer").mockImplementation(async (...text) => {
+                        const id = await file(...text);
+                        remove();
+                        return id;
+                    });
+                    if (moment === "before the return") remove();
+                    await open(screen().value, a);
+                    await settle();
+                    expect(filing).toHaveBeenCalledTimes(moment === "before the return" ? 0 : 1);
+                    expect(await drive(journal.listDrafts())).toEqual([]);
+                    expect(refreshed).not.toHaveBeenCalled();
+                },
+            );
+
+            it.each(["is still there", "was cleared"])(
+                "lists text once that the other window's failed send had already moved to the list and that %s",
+                async (state) => {
+                    vi.spyOn(recoveryDrafts, "refresh").mockResolvedValue();
+                    const other = screen();
+                    await open(other.value, a);
+                    const closed = screen();
+                    closed.value.switchTo(a);
+                    closed.value.input = first;
+                    await drive(closed.value.flush());
+                    closed.value.destroy();
+                    await settle();
+                    const failed = { input: "Sent there", userMessageId: "other-window" };
+                    other.sends.adopt(ref, failed);
+                    other.value.placeSend(a, failed);
+                    await drive(other.value.flush());
+                    if (state === "was cleared") other.value.input = "";
+                    await drive(other.value.flush());
+                    const listed = [{ value: { input: first } }];
+                    expect(await drive(journal.listDrafts())).toMatchObject(listed);
+                    const { value: next } = screen();
+                    await open(next, a);
+                    expect(next.input).toBe(state === "was cleared" ? "" : failed.input);
+                    expect(await drive(journal.listDrafts())).toMatchObject(listed);
+                },
+            );
 
             it.each(["went on with it", "cleared it"])(
                 "keeps what is typed before the stored text was read again when the other window %s",
@@ -1359,34 +1562,36 @@ describe("durable composers", () => {
                 expect(await drive(journal.listDrafts())).toEqual([]);
             });
 
-            it.each(["the journal has no room for it", "more is typed at that moment"])(
-                "keeps the text typed here in the box while the other window has its own and %s",
-                async (reason) => {
-                    vi.spyOn(recoveryDrafts, "refresh").mockResolvedValue();
-                    const { value: other } = await closeBesideAnother();
-                    other.input = "Written there";
-                    await drive(other.flush());
-                    const full = reason === "the journal has no room for it";
-                    if (full) await drive(fillJournal(factory));
-                    const held = countHolds();
-                    const { value: next } = screen();
-                    const file = journal.fileComposer;
-                    vi.spyOn(journal, "fileComposer").mockImplementation(async (...text) => {
-                        const id = await file(...text);
-                        if (!full) next.input += " Typed at once.";
-                        return id;
-                    });
-                    await open(next, a);
-                    await drive(next.flush());
-                    expect(next.input).toBe(full ? first : `${first} Typed at once.`);
-                    // Only this page has the text while it cannot be stored.
-                    expect(held()).toBe(full ? 1 : 0);
-                    const drafts = await drive(journal.listDrafts());
-                    expect(drafts).toMatchObject(full ? [] : [{ value: { input: "Written there" } }]);
-                    const stored = await drive(journal.readComposer(a));
-                    expect(stored).toMatchObject({ input: full ? "Written there" : next.input });
-                },
-            );
+            it.each([
+                ["Written there", "the journal has no room for it"],
+                ["Written there", "more is typed at that moment"],
+                ["", "the journal has no room for it"],
+                ["", "more is typed at that moment"],
+            ])("keeps the text typed here in the box while the other window has %j and %s", async (theirs, reason) => {
+                vi.spyOn(recoveryDrafts, "refresh").mockResolvedValue();
+                const { value: other } = await closeBesideAnother();
+                other.input = theirs;
+                await drive(other.flush());
+                const full = reason === "the journal has no room for it";
+                if (full) await drive(fillJournal(factory));
+                const held = countHolds();
+                const { value: next } = screen();
+                const file = journal.fileComposer;
+                vi.spyOn(journal, "fileComposer").mockImplementation(async (...text) => {
+                    const id = await file(...text);
+                    if (!full) next.input += " Typed at once.";
+                    return id;
+                });
+                await open(next, a);
+                await drive(next.flush());
+                expect(next.input).toBe(full ? first : `${first} Typed at once.`);
+                // Only this page has the text while it cannot be stored.
+                expect(held()).toBe(full ? 1 : 0);
+                const drafts = await drive(journal.listDrafts());
+                expect(drafts).toMatchObject(full || !theirs ? [] : [{ value: { input: theirs } }]);
+                const stored = await drive(journal.readComposer(a));
+                expect(stored?.input ?? "").toBe(full ? theirs : next.input);
+            });
 
             it.each([
                 ["cleared it", "", undefined],

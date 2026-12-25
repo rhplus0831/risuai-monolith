@@ -78,6 +78,15 @@ async function inAnotherWindow(act: (journal: DraftJournal) => Promise<unknown>)
     await drive(journal.close());
 }
 
+/** The chat gets a message that another window has sent. */
+async function receive(data: string) {
+    const { chat } = await loreJobs();
+    const current = JSON.parse(JSON.stringify(chat.findChat({ chaId: "c", chatId: "a" }))) as Chat;
+    current.message.push({ role: "user", data, chatId: "sent-there" });
+    chat.acceptRemoteChat({ characterId: "c", id: "a", revision: `${io.server!.epoch}:1:1`, data: current });
+    flushSync();
+}
+
 it.each([
     ["went on with it", "First sentence. And a second one."],
     ["sent it", ""],
@@ -105,6 +114,7 @@ it.each([
         await drive(journal.putComposerSend(a, send, undefined, shown));
         await drive(journal.settleComposerSend(a, "sent-there"));
     });
+    if (action === "sent it") await receive("First sentence.");
     selectChat("c", "a");
     flushSync();
     // The page's own copy shows until the stored text was read again.
@@ -116,37 +126,60 @@ it.each([
     expect(await drive(ui.journal.listDrafts())).toEqual([]);
 });
 
-it("offers the text typed here for review when another window's own took its place during a Settings visit", async () => {
-    const ui = await mountComposer();
-    ui.type("Typed here");
-    ui.hide();
-    expect(await drive(ui.journal.readComposer(a))).toMatchObject({ input: "Typed here" });
-    selectChat("c", "b");
-    flushSync();
-    await until(() => ui.input().value === "B from a previous page");
-    await ui.remount();
-    await until(() => ui.input().value === "B from a previous page");
-    const theirs = { input: "Typed there", translate: "", files: [], writerId: "another-window", writerVersion: 1 };
-    await inAnotherWindow((journal) => drive(journal.putComposer(a, theirs)));
-    const { default: ReloadNotice } = await import("../Others/ReloadNotice.svelte");
-    const notice = mount(ReloadNotice, { target: ui.target });
-    const button = (label: string) =>
-        [...ui.target.querySelectorAll("button")].find((node) => node.textContent.trim() === label);
-    try {
-        selectChat("c", "a");
+it.each([
+    ["took its place", "Typed there"],
+    ["was sent over it", ""],
+])(
+    "offers the text typed here once for review when another window's own %s during a Settings visit",
+    async (end, left) => {
+        const ui = await mountComposer();
+        ui.type("Typed here");
+        ui.hide();
+        expect(await drive(ui.journal.readComposer(a))).toMatchObject({ input: "Typed here" });
+        selectChat("c", "b");
         flushSync();
-        await until(() => ui.input().value === "Typed there");
-        await until(() => button(language.recoveryDrafts.review) !== undefined);
-        ui.click(button(language.recoveryDrafts.review)!);
-        await until(() => button(language.apply)?.disabled === false);
-        expect(ui.target.querySelector('[role="dialog"] li')?.textContent).toContain("Typed here");
-        ui.type("");
-        ui.click(button(language.apply)!);
-        await until(() => ui.input().value === "Typed here");
-    } finally {
-        await unmount(notice);
-    }
-});
+        await until(() => ui.input().value === "B from a previous page");
+        await ui.remount();
+        await until(() => ui.input().value === "B from a previous page");
+        const stamp = { writerId: "another-window", writerVersion: 1 };
+        const theirs = { input: "Typed there", translate: "", files: [] };
+        await inAnotherWindow(async (journal) => {
+            await drive(journal.putComposer(a, { ...theirs, ...stamp }));
+            if (end === "took its place") return;
+            const send = { ...theirs, state: "sending" as const, userMessageId: "sent-there" };
+            await drive(journal.putComposerSend(a, send, undefined, stamp));
+            await drive(journal.settleComposerSend(a, "sent-there"));
+        });
+        if (end === "was sent over it") await receive("Typed there");
+        const { default: ReloadNotice } = await import("../Others/ReloadNotice.svelte");
+        const notice = mount(ReloadNotice, { target: ui.target });
+        const button = (label: string) =>
+            [...ui.target.querySelectorAll("button")].find((node) => node.textContent.trim() === label);
+        const backToChat = async () => {
+            selectChat("c", "a");
+            flushSync();
+            await until(() => ui.input().value === left);
+            await until(() => button(language.recoveryDrafts.review) !== undefined);
+        };
+        try {
+            await backToChat();
+            await ui.remount();
+            await backToChat();
+            ui.click(button(language.recoveryDrafts.review)!);
+            await until(() => button(language.apply)?.disabled === false);
+            const listed = [...ui.target.querySelectorAll('[role="dialog"] li')].map((node) => node.textContent);
+            expect(listed).toEqual([expect.stringContaining("Typed here")]);
+            ui.type("");
+            ui.click(button(language.apply)!);
+            await until(() => ui.input().value === "Typed here");
+            await ui.remount();
+            await until(() => ui.input().value === "Typed here");
+            expect(button(language.recoveryDrafts.review)).toBeUndefined();
+        } finally {
+            await unmount(notice);
+        }
+    },
+);
 
 it("offers the saved message for review when something was typed before it came back", async () => {
     const ui = await mountComposer();
