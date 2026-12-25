@@ -68,8 +68,11 @@
 - `settledDatabaseKeys` compares settings, collections and individual custom keys once, after the last wait of a
   database setter: with the `getDatabase` read the object came from, else with the values at the call. A newer value
   stays. A key handed back as it was read is left out, `personas` and `modules` merge by entry if they came from a read,
-  and other keys are reported as conflicts. A changed persona list also blocks a `selectedPersona` that came without its
-  list.
+  and other keys are reported as conflicts. A changed persona list also blocks a newly chosen `selectedPersona` that
+  came without its list.
+- `selectedPersona` is read as the index of the persona in use, which can be the open chat's own, but selects one for
+  the whole client. An index handed back as it was read, with its list, therefore means the persona this client had
+  selected at the read (`persona` in `PluginDatabaseRead`).
 - `factory.ts` carries the token of a database read (`PLUGIN_DATABASE_READ`) over RPC, and a spread copy keeps it.
   Preset keys go to the presets of the read. The plugin's own writes are no newer edits to its other reads
   (`ownDatabaseWrite`), except in the two merged lists.
@@ -116,7 +119,7 @@
   `makeRisuaiAPIV3`), under one byte budget across instances that evicts the oldest reads. `rememberPluginRead` keeps
   nothing for an unopened or revoked instance or for a read larger than the whole budget; its token authorizes no write.
   An unload callback revokes that instance's reads (`revokePluginReads`). Database reads (`PluginDatabaseRead`) hold
-  only hashes and preset ids, outside that budget: the newest 500 of each instance.
+  only hashes and ids, outside that budget: the newest 500 of each instance.
 - `capturePluginRead` shares an immutable identity and builds the frozen snapshot on first use. Unchanged chat lists can
   consume each supplied chat's read without parsing its body.
 

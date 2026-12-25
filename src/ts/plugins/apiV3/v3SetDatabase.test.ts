@@ -37,7 +37,13 @@ vi.mock("src/ts/process/index.svelte", () => ({
 import { llmSecretState, setMaskedSecrets } from "src/ts/storage/llmSecrets.svelte";
 import { maskSecrets } from "../../../../shared/llmSecrets.ts";
 import { changeToPreset, removeModelPreset } from "src/ts/storage/presets.svelte";
-import { selection, selectModelPreset, selectPersona, selectPreset } from "src/ts/storage/selection.svelte";
+import {
+    selectCharacter,
+    selection,
+    selectModelPreset,
+    selectPersona,
+    selectPreset,
+} from "src/ts/storage/selection.svelte";
 import { activeMainProfile, activePreset, settings } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
 import { normalizeModelPreset, normalizeModelProfile } from "../../../../shared/presets.ts";
@@ -792,6 +798,50 @@ describe("a plugin's save of data it read earlier", () => {
         await expect(captured.api!.setDatabaseLite(db)).rejects.toThrow(MutationTargetGoneError);
         expect(settings.ui.lineHeight).toBe(1.5);
         expect(mainProfile("b").maxContext).toBe(5000);
+    });
+
+    it("selects no other persona when the plugin hands its index back after the list changed", async () => {
+        const db = await captured.api!.getDatabase(["selectedPersona", "customCSS"]);
+        settings.personas = [persona("p0"), ...settings.personas] as any;
+        db.customCSS = "plugin css";
+        expect(await captured.api!.setDatabaseLite(db, {})).toEqual({ applied: true, conflicts: [] });
+        expect(settings.ui.customCSS).toBe("plugin css");
+        expect(selection.personaId).toBe("p1");
+    });
+
+    it.each([
+        ["with", ["selectedPersona", "personas", "customCSS"]],
+        ["without", ["selectedPersona", "customCSS"]],
+    ])(
+        "keeps the persona of other chats when the open one has its own and the index was read %s the list",
+        async (_, keys) => {
+            const chat = { id: "chat", name: "Chat", message: [], note: "", localLore: [], bindedPersona: "p2" };
+            addCharacter({ chaId: "c", name: "C", type: "character", chats: [chat] });
+            selectCharacter("c");
+            onTestFinished(() => {
+                selectCharacter(null);
+                assembleChats([], [], []);
+            });
+            const db = await captured.api!.getDatabase(keys);
+            expect(db.selectedPersona).toBe(1);
+            db.customCSS = "plugin css";
+            expect(await captured.api!.setDatabaseLite(db, {})).toEqual({ applied: true, conflicts: [] });
+            expect(settings.ui.customCSS).toBe("plugin css");
+            expect(selection.personaId).toBe("p1");
+        },
+    );
+
+    it("puts back the persona that was selected at the read after the plugin selected others", async () => {
+        const before = await captured.api!.getDatabase(["selectedPersona"]);
+        const db = await captured.api!.getDatabase(["selectedPersona"]);
+        db.selectedPersona = 1;
+        for (let save = 0; save < 2; save++) {
+            await captured.api!.setDatabaseLite(db);
+            expect(selection.personaId).toBe("p2");
+        }
+        settings.personas = [persona("p0"), ...settings.personas] as any;
+        await captured.api!.setDatabaseLite(before);
+        expect(selection.personaId).toBe("p1");
     });
 
     it("selects the persona the plugin's index named in its own list", async () => {

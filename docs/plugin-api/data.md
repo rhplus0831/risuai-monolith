@@ -251,6 +251,9 @@ After this check, `setDatabase` and `setDatabaseLite` apply keys independently.
   If you change a namespace without that revision, the setter refuses the containing key. If the revision is stale,
   the setter refuses all storage keys. Each refusal warns and lists the key in `conflicts` when you request a write result.
 - `characterOrder` and `selectedPersona` are applied after the other keys, whatever order they have in your object.
+- `selectedPersona` is the index of the persona in use, which can be the open chat's own. An index you hand back
+  unchanged selects no other persona, even if it names another one by then. A new index selects a persona for all chats
+  that do not have their own.
 - Prompt settings (`temperature`, `maxResponse`, `frequencyPenalty`, `PresensePenalty`, ...) belong to the selected prompt preset. Model roots use the selected model preset and its profiles (the `modelProfiles` records, shown in the app as connections under Model > Connections) as described below. Inside a hook both use the presets captured when the hook's run started (see Character Operations).
 
 `maxContext` reads the main slot's profile's context limit, or the schema default when that profile is missing. Writing it changes that profile, including for every other preset using it. The same value is a no-op; a changed value is refused when the main profile is missing. `seperateModelsForAxModels` reads and sets the model preset's auxiliary-model toggle.

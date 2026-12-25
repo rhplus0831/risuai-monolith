@@ -171,7 +171,10 @@ export type PluginDatabaseRead = Readonly<{
     copy: Record<string, string>;
     /** What the app held per key at that time. Another value there now is a newer edit. */
     app: Record<string, string>;
-}>;
+}> & {
+    /** The persona this client had selected at that time. The plugin's index can name another: the open chat's own. */
+    persona?: string;
+};
 
 /** Enough that a plugin polling its data does not push out the read of a save that waits for an answer. */
 const MAX_DATABASE_READS = 500;

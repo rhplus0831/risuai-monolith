@@ -118,7 +118,7 @@ import {
     missingPresetTarget,
     readPresetFieldOf,
     readSettingsRoot,
-    selectedPersonaIndex,
+    tabPersonaRecord,
     type PresetScope,
 } from "src/ts/storage/settingsViews.svelte";
 import {
@@ -3022,10 +3022,10 @@ const settingsDbKeys = () => allowedDbKeys.filter((key) => !selfCheckedDbKeys.in
 
 /**
  * Read the same owner a database key writes, keeping forwarded roots on the captured presets. The selected persona
- * is its id: its index moves with the list.
+ * is its id: its index moves with the list. It is the client's, also while the open chat has one of its own.
  */
 function pluginDatabaseValue(key: string, scope: PresetScope): unknown {
-    if (key === "selectedPersona") return settings.personas?.[selectedPersonaIndex()]?.id;
+    if (key === "selectedPersona") return tabPersonaRecord()?.id;
     if (allowedDbKeys.includes(key)) {
         return isForwardedPresetRoot(key) ? readPresetFieldOf(scope, key) : readSettingsRoot(key);
     }
@@ -3044,7 +3044,8 @@ function pluginDatabaseRead(
     // Some values reach the plugin in another form, such as the persona's index. The two lists, the largest, do not.
     const appPrint = (key: string) =>
         isMergedDatabaseList(key) ? copy[key] : databaseValuePrint(key, pluginDatabaseValue(key, scope));
-    return { scope, copy, app: Object.fromEntries(keys.map((key) => [key, appPrint(key)])) };
+    const app = Object.fromEntries(keys.map((key) => [key, appPrint(key)]));
+    return { scope, copy, app, persona: tabPersonaRecord()?.id };
 }
 
 /**
@@ -3084,11 +3085,15 @@ function settledDatabaseKeys(newDb: Record<string, unknown>, scope: PresetScope,
     const changedSinceCall = (key: string) =>
         !isEqual(plainClone(pluginDatabaseValue(key, scope)), entryValues.get(key));
     const personas = read && Object.hasOwn(read.copy, "personas") ? newDb.personas : undefined;
+    const asRead = (key: string) => databaseValuePrint(key, newDb[key]) === read?.copy[key];
+    // The plugin left the persona index and the list it counts in alone: it means the persona selected at the read.
+    const samePersona = asRead("selectedPersona") && (!Object.hasOwn(newDb, "personas") || asRead("personas"));
     for (const key of Object.keys(newDb).filter((key) => !selfCheckedDbKeys.includes(key))) {
         const known = read && Object.hasOwn(read.copy, key) ? read : undefined;
         const current = pluginDatabaseValue(key, known?.scope ?? scope);
         // Without the plugin's own list a persona index counts in the list there was at the call.
-        const otherList = key === "selectedPersona" && !Array.isArray(personas) && changedSinceCall("personas");
+        const otherList =
+            key === "selectedPersona" && !samePersona && !Array.isArray(personas) && changedSinceCall("personas");
         const newer = known ? databaseValuePrint(key, current) !== known.app[key] : changedSinceCall(key);
         if (!newer && !otherList) continue;
         const incoming = databaseValuePrint(key, newDb[key]);
@@ -3108,9 +3113,10 @@ function settledDatabaseKeys(newDb: Record<string, unknown>, scope: PresetScope,
         );
         if (!safety.result.conflicts.includes(key)) safety.result.conflicts.push(key);
     }
-    if (Array.isArray(personas) && settled.personas !== personas && Object.hasOwn(settled, "selectedPersona")) {
-        // The index names a persona of the plugin's list, which is not the list that is left.
-        const { id } = personas[settled.selectedPersona as number] ?? {};
+    const ownList = Array.isArray(personas) && settled.personas !== personas ? personas : undefined;
+    if ((samePersona || ownList) && Object.hasOwn(settled, "selectedPersona")) {
+        // The index names a persona of the plugin's list or read, which is not the list that is left.
+        const id = samePersona ? read?.persona : ownList?.[settled.selectedPersona as number]?.id;
         const list = (settled.personas ?? settings.personas) as { id?: string }[];
         settled.selectedPersona = list.findIndex((persona) => persona?.id === id);
     }
@@ -3255,6 +3261,7 @@ function applyPluginDatabase(
                 // A merged list has entries the plugin does not know of, so its next save has to merge again.
                 const merged = isMergedDatabaseList(key) && settled[key] !== newDb[key];
                 read.app[key] = merged ? "" : databaseValuePrint(key, pluginDatabaseValue(key, scopeOf(key)));
+                if (key === "selectedPersona") read.persona = tabPersonaRecord()?.id;
             });
         }
     };
