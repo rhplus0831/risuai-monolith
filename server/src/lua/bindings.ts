@@ -217,7 +217,7 @@ export function applyGlobalLoreChange(entries: loreBook[], change: GlobalLoreCha
  * saved an edit in between. A text the run has not read is written as always: cards reset a field that way.
  */
 export function createTextReads() {
-    let reads: Map<string, { read: unknown; wrote?: unknown }> | null = null;
+    let reads: Map<string, { read?: unknown; wrote?: unknown }> | null = null;
     return {
         /** One script run. A run started inside it (a nested trigger, its Lua) shares what it has read. */
         async during<T>(run: () => Promise<T>): Promise<T> {
@@ -238,12 +238,11 @@ export function createTextReads() {
         edited(field: string, stored: unknown): boolean {
             const known = reads?.get(field);
             const text = stored ?? "";
-            return !!known && text !== known.read && text !== known.wrote;
+            return known?.read !== undefined && text !== known.read && text !== known.wrote;
         },
-        /** Records the run's own accepted write of `field`. */
+        /** Records the run's own accepted write of `field`, also before a read: a trigger's copy can still be older. */
         wrote(field: string, text: unknown): void {
-            const known = reads?.get(field);
-            if (known) known.wrote = text;
+            reads?.set(field, { ...reads.get(field), wrote: text });
         },
     };
 }

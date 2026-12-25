@@ -947,6 +947,32 @@ describe("texts a person edits while a script waits for an answer", () => {
         expect((await runManual(chaId, "go")).terminal?.type).toBe("done");
         expect((await readCharacter(chaId)).data.desc).toBe("first [mark]");
     });
+
+    it.each(["the trigger that ran it", "another nested one"])(
+        "does not take a nested trigger's write for an edit when %s then reads and sets the text",
+        async (reader) => {
+            const fields = ["CharacterDesc", "ReplaceGlobalNote", "PersonaDesc", "AuthorNote"];
+            const nested = (target: string) => ef("v2RunTrigger", { target });
+            const sets = (text: string) => fields.map((field) => ef(`v2Set${field}`, v(text)));
+            const second = [...fields.map((field) => ef(`v2Get${field}`, { outputVar: field })), ...sets("second")];
+            const chaId = await seedCharacter({
+                triggers: [
+                    trig("go", [nested("one"), ...(reader === "another nested one" ? [nested("two")] : second)]),
+                    trig("one", sets("first")),
+                    trig("two", second),
+                ],
+                bindPersona: true,
+            });
+            await editTexts(chaId, "before");
+            expect((await runManual(chaId, "go", { bound: true })).terminal?.type).toBe("done");
+            expect(await readTexts(chaId)).toEqual({
+                desc: "second",
+                replaceGlobalNote: "second",
+                persona: "second",
+                note: "second",
+            });
+        },
+    );
 });
 
 describe("manual trigger command boundaries", () => {
