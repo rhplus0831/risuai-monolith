@@ -33,6 +33,7 @@ import {
 import { resolveEffectiveCharacterOrAlert } from "./storage/characterVersions.svelte";
 import { AppendableBuffer, changeChatTo, downloadFile, getFileSrc, getThumbSrc } from "./globalApi.svelte";
 import { parseMarkdownSafe } from "./parser/parser.svelte";
+import { mediaGate } from "./parser/remoteMediaTrust.svelte";
 import { escapeHtml, sanitizeExportHtml } from "./parser/safeHtml";
 import { translateHTML } from "./translator/translator";
 import { freshTranslation, usesStoredTranslation } from "./translator/storedTranslation.svelte";
@@ -424,7 +425,7 @@ export async function exportChat(target: string | ChatRef) {
                 v = await translateHTML(v, false, "", -1, false, translation);
             }
 
-            return sanitizeExportHtml(hiddenName ? maskHtmlPersona(v, hiddenName) : v);
+            return sanitizeExportHtml(hiddenName ? maskHtmlPersona(v, hiddenName) : v, mediaGate(chaId));
         };
 
         if (mode === "0") {

@@ -198,7 +198,8 @@ compatibility.
   `characterVersions.gone` and stops the export.
 - HTML [translation](translation.md#rendered-translation) uses the exported chat. “Hide Persona Name” masks user labels
   and case-insensitive name matches after translation, across inline formatting and in `alt` and `title`, preserving
-  tags and image URLs. An anonymous file omits `.idat` and is view-only.
+  tags and image URLs. Last, `mediaGate` closes media of servers the character may not load from, so the opened file
+  requests nothing there. An anonymous file omits `.idat` and is view-only.
 - “Include Persona Name” embeds `htmlImportCopy` via `escapeHtml` in an HTML file: the chat's name, greeting index and
   switch, and the shown messages with their ids, times and flags. No other chat field goes into the file.
   `BLANK_HTML_NOTE` stands for no note, because RisuAI's import refuses an empty one. HTML files read only the

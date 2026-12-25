@@ -12,6 +12,7 @@ import { parseMarkdownSafe } from "../parser/parser.svelte";
 import * as mcp from "../process/mcp/mcp";
 import * as sync from "../storage/resourceSync.svelte";
 import { resetCharacterVersions } from "../storage/characterVersions.svelte";
+import { updateCharacter } from "../storage/characterStore.svelte";
 import { seedChats, selectChat } from "../storage/chatStore.svelte";
 import { selectCharacter } from "../storage/selection.svelte";
 import * as serverAuth from "../storage/serverAuth";
@@ -309,6 +310,35 @@ it.each([
     const texts = [...page.querySelectorAll("p")].map((paragraph) => paragraph.innerHTML);
     expect(texts).toEqual(expect.arrayContaining(["<strong>Corrected</strong> by ×××", "As it was typed"]));
     expect(html).not.toMatch(/(First|Second) source|older text|another language/);
+});
+
+it.each([
+    ["HTML File", "2"],
+    ["HTML Embed", "3"],
+])("keeps pictures of allowed servers in an %s, and lets it request nothing from others", async (_, mode) => {
+    const data = `![](https://pics.example/a.png) ![](https://far.example/b.png?p=Pat) & <img src="/own.webp">`;
+    prepareExport("google", true, true, [{ role: "char", data, chatId: "pictures" }], mode);
+    updateCharacter("owner", { remoteMedia: { allowed: ["pics.example"], refused: [] } });
+    // Untranslated, and with the persona's name, so the file also holds its copy for the import.
+    vi.mocked(alertSelect)
+        .mockReset()
+        .mockResolvedValueOnce(mode)
+        .mockResolvedValueOnce("1")
+        .mockResolvedValueOnce("0");
+    const copy = vi.spyOn(navigator.clipboard, "write").mockResolvedValue();
+
+    await exportChat("export");
+
+    const html =
+        mode === "2" ? await downloadedHtml() : await (await copy.mock.calls[0][0][0].getType("text/html")).text();
+    const page = new DOMParser().parseFromString(html, "text/html");
+    expect([...page.querySelectorAll("img")].map((image) => image.getAttribute("src"))).toEqual([
+        "https://pics.example/a.png",
+        expect.stringMatching(/^data:image\/svg\+xml;held=/),
+        "/own.webp",
+    ]);
+    const importCopy = page.querySelector(".idat");
+    if (mode === "2") expect(JSON.parse(importCopy!.textContent!).message[0].data).toBe(data);
 });
 
 it("sends combined paragraphs to the exported chat owner's display scripts", async () => {

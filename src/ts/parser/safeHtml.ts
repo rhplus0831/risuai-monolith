@@ -2,15 +2,20 @@ import DOMPurify from "dompurify";
 import escapeHtml from "lodash/escape";
 import { v4 as uuidv4 } from "uuid";
 import { CbsLimitError, type CbsLimits } from "../../../shared/cbs/limits.ts";
+import { closeRemoteMedia, type MayLoad } from "./remoteMedia";
 
 export { escapeHtml };
 
 /** The export policy also applies to translated HTML, without parsing it as Markdown again. */
-export function sanitizeExportHtml(data: string, arg: { forbidTags?: string[] } = {}) {
-    return DOMPurify.sanitize(data, {
+export function sanitizeExportHtml(data: string, arg: { forbidTags?: string[]; mayLoad?: MayLoad } = {}) {
+    const config = {
         FORBID_TAGS: ["a", "style", ...(arg.forbidTags || [])],
         FORBID_ATTR: ["style", "href", "class"],
-    });
+    };
+    if (!arg.mayLoad || !data.includes("<")) return DOMPurify.sanitize(data, config);
+    const root = DOMPurify.sanitize(data, { ...config, RETURN_DOM: true }) as HTMLElement;
+    closeRemoteMedia(root, arg.mayLoad);
+    return root.innerHTML;
 }
 
 /**
