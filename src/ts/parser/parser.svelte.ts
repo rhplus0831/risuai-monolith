@@ -871,13 +871,22 @@ const imageCBS = ["img", "image", "emotion", "asset", "bg", "raw", "path"];
 const videoExtensions = ["mp4", "webm", "avi", "m4p", "m4v"];
 
 /**
+ * The `type` attribute of a `<source>` that plays `path`. `format` is the one a card names beside the file, which an
+ * import stores as png whatever it holds. A browser skips a source whose type is no sound or video, and finds out by
+ * itself without one.
+ */
+function mediaSourceType(path: string, format = ""): string {
+    const type = [format, assetExtension(path)].map(assetMimeType).find((mime) => /^(?:audio|video)\//.test(mime));
+    return type ? ` type="${type}"` : "";
+}
+
+/**
  * Expands `assetRegex` macros. A name matches the exact-name maps first (`syncAssetsCache`; `emotion`: its own
  * map, no fallback), then, unless `legacyMediaFindings`, the closest asset of `char`'s own list
  * (`getClosestMatch`); no match, or an image macro under `hideAllImages`, expands to nothing, and `bg` expands
  * only in `back` mode. A name with several paths picks
  * one by `pickHashRand` of the absolute chat index and character, so paging keeps a message's pick. The index
- * is captured before the first await and shared by both asset passes (`-1` stays `-1`). A `<source>` `type` is
- * `shared/assetMime.ts` `assetMimeType` of the path's extension, left out for `application/octet-stream`.
+ * is captured before the first await and shared by both asset passes (`-1` stays `-1`).
  * `{{source::char}}`/`{{source::user}}` read only the requested icons from `arg`.
  */
 async function parseAdditionalAssets(
@@ -969,8 +978,7 @@ async function parseAdditionalAssets(
 
         const p = await getFileSrcCached(pSrc, signal, rejectFailedAssetReads);
         signal?.throwIfAborted();
-        const mime = assetMimeType(assetExtension(pSrc));
-        const sourceType = mime === "application/octet-stream" ? "" : ` type="${mime}"`;
+        const sourceType = mediaSourceType(pSrc, match.ext);
         switch (type) {
             case "raw":
             case "path":
@@ -1144,9 +1152,7 @@ const INLAY_BATCH_SIZE = 4;
  * `risu-inlay-image` block) from `getInlayMedia` (`src/ts/process/files/inlays.ts`: the asset key, no bytes).
  * Images use `getFileSrc` with the render's failure opt-in; `hideAllImages` removes them without reading bytes.
  * Audio and video use `getDirectAssetSrc`, else `getInlayObjectUrl`. Signature inlay markers are removed;
- * a missing inlay, or no URL for visible media, leaves the tag in place. The `<source>` `type` is
- * `assetMimeType` of the key's extension, matching the asset route's `Content-Type`; `application/octet-stream`
- * gets none, so the browser sniffs the bytes. Object URLs stay pinned for cached renders;
+ * a missing inlay, or no URL for visible media, leaves the tag in place. Object URLs stay pinned for cached renders;
  * a page that loses its controlling worker renders later inlays through the fallback.
  */
 async function parseInlayAssets(data: string, signal?: AbortSignal, rejectFailedAssetReads = false) {
@@ -1168,9 +1174,7 @@ async function parseInlayAssets(data: string, signal?: AbortSignal, rejectFailed
         } else if (media.type === "audio" || media.type === "video") {
             const url = getDirectAssetSrc(media.asset) ?? (await readRenderIO(() => getInlayObjectUrl(id), signal));
             if (!url) return tag;
-            const mime = assetMimeType(assetExtension(media.asset));
-            const sourceType = mime === "application/octet-stream" ? "" : ` type="${mime}"`;
-            html = `<${media.type} controls><source src="${url}"${sourceType}></${media.type}>`;
+            html = `<${media.type} controls><source src="${url}"${mediaSourceType(media.asset)}></${media.type}>`;
         } else return tag;
         return type === "inlay" ? html : `<div class="risu-inlay-image">${html}</div>\n\n`;
     };

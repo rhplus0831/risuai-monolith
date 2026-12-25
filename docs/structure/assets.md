@@ -319,5 +319,7 @@ leave claims alone. The tab renews every half lease while a composer, send, or j
 
 ### Gotchas
 
-- `loadFileSrc` types every fallback blob `image/png`. Audio and video tags get their `<source type>` from
-  `parseAdditionalAssets` and `parseInlayAssets` in `src/ts/parser/parser.svelte.ts` (`assetMimeType`).
+- `loadFileSrc` types every fallback blob `image/png`, and a card import stores every file as `.png`. So audio and video
+  tags take their `<source type>` from the format that the card names, then from the path, and only a sound's or video's
+  (`mediaSourceType` in `src/ts/parser/parser.svelte.ts`). A browser skips a source of another type, while the answer's
+  own `Content-Type` does not matter to it.

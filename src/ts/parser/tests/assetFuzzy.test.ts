@@ -56,6 +56,29 @@ afterEach(() => {
     vi.restoreAllMocks();
 });
 
+describe("the type of a card's sound or video", () => {
+    // An import stores every file as png and keeps the format that the card names beside the name.
+    it.each([
+        ["audio", "mp3", "assets/a.png", "audio/mpeg"],
+        ["audio", "OGG", "assets/b.png", "audio/ogg"],
+        ["video", "mp4", "assets/c.png", "video/mp4"],
+        ["video-img", "webm", "assets/d.png", "video/webm"],
+        ["asset", "mp4", "assets/e.png", "video/mp4"],
+        // Older cards name no format, or the one of the stored file.
+        ["audio", "", "assets/f.mp3", "audio/mpeg"],
+        ["audio", "", "assets/g.png", null],
+        ["audio", "png", "assets/h.png", null],
+        ["video", "avi", "assets/i.png", null],
+    ])("plays {{%s::x}} of the format %j stored as %s", async (macro, format, path, type) => {
+        install([["x", path, format]]);
+        const div = document.createElement("div");
+        div.innerHTML = await parse("x", macro);
+        const source = div.querySelector("audio > source, video > source")!;
+        expect(source).not.toBeNull();
+        expect(source.getAttribute("type")).toBe(type);
+    });
+});
+
 describe("parser asset inputs", () => {
     it.each(["Constructor", "__proto__"])(
         "resolves the extensionless module asset %s only while present",
