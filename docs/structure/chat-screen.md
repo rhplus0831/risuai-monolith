@@ -83,6 +83,9 @@ message jumps, navigation, greeting controls and screenshot export.
 - Moving or deleting an alternate greeting (`setGreetingRowKeys` in `CharConfig.svelte`) renumbers `fmIndex` in the
   chats that follow the main card, loaded or not. Each keeps its greeting, or gets the first message when that greeting
   is deleted. The server takes no edit of a chat in the trash, so a restored one can open with another greeting.
+- The `@@is_greeting` lines of the card's own lore follow too (`renumberGreetingLines`). A deleted greeting leaves `-1`,
+  which no chat has. Texts that call `{{firstmsgindex}}` stay as written. `noticeGreetingUses` names both in one dialog,
+  each name once while the editor is open. Module lore, chat lore and chat overrides keep their numbers.
 - The greeting row's toggle (`onToggleFirstMessageDisabled`) flips the chat's `firstMessageDisabled` through
   `setChatMeta`, refused while the screen or chat is busy. Prompt assembly then leaves the greeting out
   ([server generation](server-generation.md#prompt-job-execution)).

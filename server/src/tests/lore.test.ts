@@ -842,9 +842,11 @@ describe("the decorators", () => {
             lore("every2", "x", "@@activate_only_every 2\ne"),
             lore("greet0", "x", "@@is_greeting 0\ng"),
             lore("greet2", "x", "@@is_greeting 2\ng2"),
+            lore("deleted greeting", "x", "@@is_greeting -1\nd"),
         ];
         // One message: the chat length counts the first message too (2). `is_greeting n` compares
         // `n` with `fmIndex + 1` (the first message is -1, so 0; an alternate greeting k is k + 1).
+        // The editor writes -1 for a deleted greeting, which no chat has.
         expect(sources(await run(entries, [user("x")]))).toEqual(["greet0", "every2"]);
         expect(sources(await run(entries, [user("x"), user("x")]))).toEqual(["greet0", "after3"]);
         const chat = makeChat([user("x")], { fmIndex: 1 });

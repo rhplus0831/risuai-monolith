@@ -34,6 +34,7 @@
     import { CharConfigSubMenu, hypaV3ModalOpen } from "../../ts/stores.svelte";
     import { STRUCTURED_MEMORY_ALGORITHM } from "../../../shared/structuredMemory.ts";
     import { characterCardVersion, VOICEVOX_CONFIG_DEFAULTS } from "../../../shared/characters.ts";
+    import { callsGreetingIndex, renumberGreetingLines } from "../../../shared/greetings.ts";
     import {
         PlusIcon,
         SmileIcon,
@@ -603,6 +604,9 @@
         if (bias) bias[field] = value;
     }
 
+    /** The names of lore entries tied to a greeting by its number. The greeting of an `unused` one is deleted. */
+    type GreetingLore = { following: string[]; unused: string[] };
+
     // Greetings are strings that may repeat, so their rows carry keys of their own. The keys are derived from the
     // list's length: a list changed from outside never renders with a row that has no key.
     let nextGreetingRowKey = 0;
@@ -618,9 +622,11 @@
 
     /**
      * Records the row order of a local move or deletion, in the same task as the list write, and renumbers the chats
-     * that follow this card so that each keeps its greeting. The server takes no edit of a chat in the trash.
+     * that follow this card and the card's lore, so that each keeps its greeting. The server takes no edit of a chat
+     * in the trash. Returns all lore that follows a greeting once one of its numbers changed: the next press of an
+     * arrow may reach another entry.
      */
-    function setGreetingRowKeys(keys: number[]) {
+    function setGreetingRowKeys(keys: number[]): GreetingLore {
         const chaId = currentCharacter.chaId;
         for (const { id, fmIndex } of activeChatList(chaId)) {
             const rowKey = greetingRowKeys[fmIndex];
@@ -634,8 +640,69 @@
                 console.error(error);
             }
         }
+        const lore: GreetingLore = { following: [], unused: [] };
+        let changed = false;
+        for (const entry of currentCharacter.globalLore ?? []) {
+            const numbers: number[] = [];
+            const content = renumberGreetingLines(entry.content ?? "", (number) => {
+                const rowKey = greetingRowKeys[number - 1];
+                if (rowKey === undefined) return number;
+                // -1 for a deleted greeting: no chat has it, so the entry stays off.
+                numbers.push(keys.indexOf(rowKey) + 1 || -1);
+                return numbers.at(-1)!;
+            });
+            if (numbers.length === 0) continue;
+            const name = entry.comment || entry.key || language.loreBulk.unnamedEntry;
+            lore[numbers.includes(-1) ? "unused" : "following"].push(name);
+            if (content === entry.content) continue;
+            entry.content = content;
+            changed = true;
+        }
         greetingRows = { owner: chaId, keys };
         greetingRowKeys = keys;
+        return changed ? lore : { following: [], unused: [] };
+    }
+
+    // What the notice has named since the editor opened: a greeting often moves by several presses in a row.
+    const noticedGreetingUses = new Set<string>();
+
+    /** Names, once each, the lore that follows its greeting and the texts whose numbers only the author can check. */
+    function noticeGreetingUses({ following, unused }: GreetingLore) {
+        const card = currentCharacter;
+        const texts: [string, unknown][] = [
+            [language.firstMessage, card.firstMessage],
+            [language.altGreet, card.alternateGreetings],
+            [language.description, card.desc],
+            [language.additionalText, card.additionalText],
+            [language.personality, card.personality],
+            [language.scenario, card.scenario],
+            [language.exampleMessage, card.exampleMessage],
+            [language.systemPrompt, card.systemPrompt],
+            [language.replaceGlobalNote, card.replaceGlobalNote],
+            [language.depthPrompt, card.depth_prompt],
+            [language.loreBook, card.globalLore],
+            [language.regexScript, card.customscript],
+            [language.triggerScript, card.triggerscript],
+            [language.backgroundHTML, card.backgroundHTML],
+        ];
+        const calling = texts
+            .filter(([, text]) => callsGreetingIndex(JSON.stringify(text) ?? ""))
+            .map(([label]) => label);
+        const fresh = (use: string, names: string[]) =>
+            names.filter((name) => {
+                const key = JSON.stringify([card.chaId, use, name]);
+                return !noticedGreetingUses.has(key) && noticedGreetingUses.add(key);
+            });
+        const brief = (names: string[]) =>
+            names.length <= 5
+                ? names.join(", ")
+                : `${names.slice(0, 5).join(", ")} ${language.altGreetNumbersMore(names.length - 5)}`;
+        const uses = [
+            brief(fresh("following", following)),
+            brief(fresh("unused", unused)),
+            fresh("text", calling).join(", "),
+        ] as const;
+        if (uses.some(Boolean)) alertNormal(language.altGreetNumbersNotice(...uses));
     }
 
     function setAlternateGreeting(rowKey: number, value: string) {
@@ -650,12 +717,13 @@
         const keys = [...greetingRowKeys];
         keys[index] = keys[target];
         keys[target] = rowKey;
-        setGreetingRowKeys(keys);
+        const lore = setGreetingRowKeys(keys);
         let alternateGreetings = currentCharacter.alternateGreetings;
         let temp = alternateGreetings[index];
         alternateGreetings[index] = alternateGreetings[target];
         alternateGreetings[target] = temp;
         currentCharacter.alternateGreetings = alternateGreetings;
+        noticeGreetingUses(lore);
     }
 
     async function removeAlternateGreeting(rowKey: number) {
@@ -667,10 +735,11 @@
         const character = selectedCharacter();
         if (index === -1 || character?.chaId !== chaId || character.type !== "character") return;
         if (character.alternateGreetings[index] !== greeting) return;
-        setGreetingRowKeys(greetingRowKeys.filter((key) => key !== rowKey));
+        const lore = setGreetingRowKeys(greetingRowKeys.filter((key) => key !== rowKey));
         let alternateGreetings = character.alternateGreetings;
         alternateGreetings.splice(index, 1);
         character.alternateGreetings = alternateGreetings;
+        noticeGreetingUses(lore);
     }
 </script>
 

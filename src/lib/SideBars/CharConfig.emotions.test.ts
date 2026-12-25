@@ -58,7 +58,7 @@ import { inlayScreenGenData } from "../../../shared/characters.ts";
 import { greetingText } from "../../../shared/greetings.ts";
 import { changeSelect } from "src/lib/UI/tests/changeSelect";
 import { language } from "src/lang";
-import { alertConfirm, alertError } from "src/ts/alert";
+import { alertConfirm, alertError, alertNormal } from "src/ts/alert";
 import { countTokens, tokenCountInput } from "src/ts/tokenizer";
 import { setCurrentChatMeta } from "src/ts/storage/chatEdits";
 import {
@@ -79,6 +79,7 @@ import { get } from "svelte/store";
 import { CharConfigSubMenu, hypaV3ModalOpen } from "src/ts/stores.svelte";
 import { activeMainProfile, settings } from "src/ts/storage/settingsViews.svelte";
 import { characterList, selectedCharacter, type ClientCharacter } from "src/ts/storage/characterStore.svelte";
+import type { loreBook } from "src/ts/storage/database.svelte";
 import { selectCharacter } from "src/ts/storage/selection.svelte";
 import {
     applyRawCharacter,
@@ -1205,6 +1206,114 @@ describe("CharConfig greeting and bias rows", () => {
 
                 expect(stored()).toEqual(["b", "c"]);
                 expect(opensWith()).toMatchObject({ onB: "b", onC: "c" });
+            });
+        });
+
+        describe("the card's texts that use their numbers", () => {
+            const lore = (comment: string, content: string) => ({ comment, key: "", content }) as loreBook;
+            const deleteRow = async (row: number) => {
+                vi.mocked(alertConfirm).mockResolvedValueOnce(true);
+                press(areas()[row], "trash");
+                await settle();
+            };
+            const notices = () => vi.mocked(alertNormal).mock.calls.map(([text]) => text);
+            const notice = language.altGreetNumbersNotice;
+
+            beforeEach(() => {
+                vi.mocked(alertNormal).mockClear();
+            });
+
+            it.each<[string, () => void | Promise<void>, number[], [string, string]]>([
+                ["moved", () => press(areas()[2], "arrow-up"), [0, 1, 3, 2, 9], ["on a, on b, on c", ""]],
+                ["deleted", () => deleteRow(0), [0, -1, 1, 2, 9], ["on b, on c", "on a"]],
+            ])(
+                "lore stays with its greeting after one is %s, and a notice names it",
+                async (_, act, numbers, names) => {
+                    renderRows({ alternateGreetings: ["a", "b", "c"] });
+                    editedCharacter().globalLore = Object.entries({
+                        "on main": 0,
+                        "on a": 1,
+                        "on b": 2,
+                        "on c": 3,
+                        "on none": 9,
+                    }).map(([name, number]) => lore(name, `@@depth 1\n@@is_greeting ${number}\nRules`));
+                    await act();
+
+                    expect(editedCharacter().globalLore.map(({ content }) => content)).toEqual(
+                        numbers.map((number) => `@@depth 1\n@@is_greeting ${number}\nRules`),
+                    );
+                    expect(notices()).toEqual([notice(...names, "")]);
+                },
+            );
+
+            it("a notice names the texts that call {{firstmsgindex}} under any of its names", () => {
+                renderRows({ alternateGreetings: ["a", "{{First Message Index}}"] });
+                Object.assign(editedCharacter(), {
+                    desc: "{{#if {{equal::{{firstmsgindex}}::1}}}}At sea{{/if}}",
+                    backgroundHTML: "<p>{{first_msg_index}}</p>",
+                    globalLore: [lore("Sea", "{{FIRSTMSGINDEX}}")],
+                    customscript: [{ comment: "", in: "x", out: "{{first-msg-index}}", type: "editdisplay" }],
+                    triggerscript: [
+                        {
+                            comment: "",
+                            type: "start",
+                            conditions: [],
+                            effect: [{ type: "triggerlua", code: 'cbs("{{firstmessageindex}}")' }],
+                        },
+                    ],
+                });
+                press(areas()[0], "arrow-down");
+
+                const { altGreet, description, loreBook, regexScript, triggerScript, backgroundHTML } = language;
+                expect(notices()).toEqual([
+                    notice(
+                        "",
+                        "",
+                        [altGreet, description, loreBook, regexScript, triggerScript, backgroundHTML].join(", "),
+                    ),
+                ]);
+            });
+
+            it("no notice appears for a card that uses no number, or none of a greeting that moved", async () => {
+                renderRows({ alternateGreetings: ["a", "b", "c", "d"] });
+                Object.assign(editedCharacter(), {
+                    firstMessage: "{{char}} {{firstmsgindexes}} firstmsgindex",
+                    globalLore: [
+                        lore("on main", "@@is_greeting 0\nRules"),
+                        lore("on a", "@@is_greeting 1\nRules"),
+                        lore("quoted", "Text\n@@is_greeting 2"),
+                    ],
+                });
+                press(areas()[1], "arrow-down");
+                await deleteRow(3);
+
+                expect(stored()).toEqual(["a", "c", "b"]);
+                expect(notices()).toEqual([]);
+            });
+
+            it("a row of presses shows one notice, and a deletion names only what it switches off", async () => {
+                renderRows({ alternateGreetings: ["a", "b", "c", "d"] });
+                editedCharacter().firstMessage = "{{firstmsgindex}}";
+                editedCharacter().globalLore = ["a", "b", "c", "d"].map((name, i) =>
+                    lore(name, `@@is_greeting ${i + 1}`),
+                );
+                for (const row of [3, 2, 1]) press(areas()[row], "arrow-up");
+                expect(stored()).toEqual(["d", "a", "b", "c"]);
+                expect(notices()).toEqual([notice("a, b, c, d", "", language.firstMessage)]);
+
+                await deleteRow(1);
+                expect(notices().slice(1)).toEqual([notice("", "a", "")]);
+                expect(editedCharacter().globalLore.map(({ content }) => content)).toEqual(
+                    [-1, 2, 3, 1].map((number) => `@@is_greeting ${number}`),
+                );
+            });
+
+            it("a notice counts the entries after the fifth", () => {
+                renderRows({ alternateGreetings: ["a", "b"] });
+                editedCharacter().globalLore = [1, 2, 3, 4, 5, 6, 7].map((i) => lore(`rule ${i}`, "@@is_greeting 1"));
+                press(areas()[0], "arrow-down");
+                const names = `rule 1, rule 2, rule 3, rule 4, rule 5 ${language.altGreetNumbersMore(2)}`;
+                expect(notices()).toEqual([notice(names, "", "")]);
             });
         });
 

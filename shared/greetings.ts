@@ -37,3 +37,27 @@ export function previousGreetingIndex(fmIndex: unknown, alternateGreetingCount: 
     const index = greetingIndex(fmIndex, alternateGreetingCount);
     return index === -1 ? alternateGreetingCount - 1 : index - 1;
 }
+
+/**
+ * A lore entry's `content` with the number of each `@@is_greeting` line passed through `renumber`: 0 is the first
+ * message, 1 the first alternate. Only the `@@` lines on top count, as `CCardLib.decorator.parse` reads them. Every
+ * other character stays.
+ */
+export function renumberGreetingLines(content: string, renumber: (number: number) => number): string {
+    const lines = content.split("\n");
+    const top = lines.findIndex((line) => line.trim() !== "");
+    for (let i = top; lines[i]?.trim().startsWith("@@"); i++) {
+        lines[i] = lines[i].replace(
+            /^(\s*@@@?is_greeting \s*)(\d+)/,
+            (_, name, number) => name + renumber(Number(number)),
+        );
+    }
+    return lines.join("\n");
+}
+
+/** Whether `text` calls the CBS macro for the chat's greeting index, under any name and spelling CBS accepts. */
+export function callsGreetingIndex(text: string): boolean {
+    return [...text.matchAll(/\{\{([\s_-]*f[a-z\s_-]+)(?=:|\}\})/gi)].some(([, name]) =>
+        /^first(msg|message)index$/i.test(name.replace(/[\s_-]/g, "")),
+    );
+}

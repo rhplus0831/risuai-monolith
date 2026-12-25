@@ -1413,6 +1413,16 @@ export const languageEnglish = {
     streamingDisplayOptimizationStrong: "Strong",
     altGreet: "Alternative First Messages",
     altGreetRemoveConfirm: "Delete this alternative first message?\n\nThis cannot be undone.",
+    altGreetNumbersNotice: (following: string, unused: string, texts: string) =>
+        [
+            "The numbers of the alternative first messages have changed.",
+            following && `These lorebook entries are updated with them: ${following}`,
+            unused && `These lorebook entries are no longer used, because their message was deleted: ${unused}`,
+            texts && `These parts use {{firstmsgindex}} and are not updated. Check the numbers in them: ${texts}`,
+        ]
+            .filter(Boolean)
+            .join("\n\n"),
+    altGreetNumbersMore: (count: number) => `and ${count} more`,
     scripts: "Scripts",
     settings: "Settings",
     selective: "Selective",

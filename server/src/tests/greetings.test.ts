@@ -1,7 +1,15 @@
+import { CCardLib } from "@risuai/ccardlib";
 import { describe, expect, it } from "vitest";
 import { createCbsEvaluator } from "../../../shared/cbs/evaluator.ts";
 import type { Database } from "../../../shared/database.ts";
-import { greetingIndex, greetingText, nextGreetingIndex, previousGreetingIndex } from "../../../shared/greetings.ts";
+import {
+    callsGreetingIndex,
+    greetingIndex,
+    greetingText,
+    nextGreetingIndex,
+    previousGreetingIndex,
+    renumberGreetingLines,
+} from "../../../shared/greetings.ts";
 import { createNodeCbsHost } from "./cbsHost.ts";
 
 // A chat's greeting index (`fmIndex`) as every converted reader reads it (`shared/greetings.ts`): a
@@ -38,6 +46,49 @@ describe("greetingIndex and greetingText", () => {
     });
 });
 
+describe("renumberGreetingLines", () => {
+    // Greeting 1 became 12, greeting 2 was deleted. Every other number stays.
+    const renumber = (number: number) => (number === 1 ? 12 : number === 2 ? -1 : number);
+    /** The numbers lore activation reads (`CCardLib`, then `parseInt`), and the text it leaves. */
+    const read = (content: string) => {
+        const numbers: number[] = [];
+        const text = CCardLib.decorator.parse(content, (name, [arg]) => {
+            if (name !== "is_greeting") return name !== "ignored";
+            numbers.push(parseInt(arg));
+        });
+        return { numbers, text };
+    };
+
+    it.each([
+        ["a single line", "@@is_greeting 1\nRules", "@@is_greeting 12\nRules"],
+        ["a deleted greeting", "@@is_greeting 2\nRules", "@@is_greeting -1\nRules"],
+        ["a line without a text below", "@@is_greeting 1", "@@is_greeting 12"],
+        [
+            "other decorators, a fallback, indented lines and Windows line ends",
+            "\r\n \t@@depth 1\r\n  @@is_greeting  1  \r\n@@ignored 2\r\n@@@is_greeting 2, 1\r\n@@role user\r\n Rules 1 \r\n\r\n",
+            "\r\n \t@@depth 1\r\n  @@is_greeting  12  \r\n@@ignored 2\r\n@@@is_greeting -1, 1\r\n@@role user\r\n Rules 1 \r\n\r\n",
+        ],
+    ])("gives %s the new number and keeps every other character", (_, content, renumbered) => {
+        expect(renumberGreetingLines(content, renumber)).toBe(renumbered);
+        const before = read(content);
+        expect(before.numbers.length).toBeGreaterThan(0);
+        expect(read(renumbered)).toEqual({ numbers: before.numbers.map(renumber), text: before.text });
+    });
+
+    it.each([
+        [
+            "the first message, a missing greeting and a deleted one",
+            "@@is_greeting 0\n@@is_greeting 9\n@@is_greeting -1",
+        ],
+        ["a line of the text", "@@depth 1\nRules\n@@is_greeting 1"],
+        ["a line below an empty one, which ends the decorators", "@@depth 1\n\n@@is_greeting 1"],
+        ["another decorator or no number", "@@is_greetings 1\n@@is_greeting\t1\n@@is_greeting one\n@@is_greeting\n"],
+        ["an empty entry", ""],
+    ])("leaves %s as it is", (_, content) => {
+        expect(renumberGreetingLines(content, renumber)).toBe(content);
+    });
+});
+
 describe("the CBS greeting reads", () => {
     const message = { role: "user", data: "An actual message" };
     function parse(fmIndex: unknown, text: string, firstMessageDisabled = false) {
@@ -56,6 +107,24 @@ describe("the CBS greeting reads", () => {
         } as unknown as Database;
         return createCbsEvaluator(createNodeCbsHost(db, { selectedCharID: 0 })).risuChatParser(text, { chatID: 0 });
     }
+
+    it.each([
+        "{{firstmsgindex}}",
+        "{{firstmessageindex}}",
+        "{{first_msg_index}}",
+        "{{ First-Message Index }}",
+        "{{equal::{{FIRST_MSG_INDEX::x}}::1}}",
+    ])("callsGreetingIndex finds %s, which answers the chat's index", (text) => {
+        expect(parse(0, text)).not.toBe(parse(1, text));
+        expect(callsGreetingIndex(text)).toBe(true);
+    });
+
+    it.each(["firstmsgindex", "{{firstmsgindexes}}", "{{first.msg.index}}", "{{previouscharchat}}"])(
+        "callsGreetingIndex passes over %s",
+        (text) => {
+            expect(callsGreetingIndex(text)).toBe(false);
+        },
+    );
 
     it("previouscharchat and history answer the chosen greeting, and the first message for an index out of range", () => {
         expect(parse(1, "{{previouscharchat}}")).toBe("alt1");

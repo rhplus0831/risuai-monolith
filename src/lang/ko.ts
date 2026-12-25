@@ -1426,6 +1426,17 @@ export const languageKorean = {
     streamingDisplayOptimizationStrong: "강함",
     altGreet: "추가 첫 메시지",
     altGreetRemoveConfirm: "이 추가 첫 메시지를 삭제할까요?\n\n이 작업은 되돌릴 수 없습니다.",
+    altGreetNumbersNotice: (following: string, unused: string, texts: string) =>
+        [
+            "추가 첫 메시지의 번호가 바뀌었습니다.",
+            following && `다음 로어북 항목의 번호는 함께 바뀝니다: ${following}`,
+            unused && `메시지가 삭제되어 다음 로어북 항목은 더 이상 사용되지 않습니다: ${unused}`,
+            texts &&
+                `다음 항목에는 {{firstmsgindex}}가 있으며, 그 안의 번호는 함께 바뀌지 않습니다. 직접 확인해 주세요: ${texts}`,
+        ]
+            .filter(Boolean)
+            .join("\n\n"),
+    altGreetNumbersMore: (count: number) => `외 ${count}개`,
     scripts: "스크립트",
     settings: "설정",
     selective: "멀티플 키",
