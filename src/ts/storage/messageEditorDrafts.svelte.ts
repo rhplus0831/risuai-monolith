@@ -8,6 +8,7 @@ import {
     chatEntry,
     chatOwnerToken,
     heldMessageById,
+    isMessageLocked,
     onChatRemoved,
     onMessagesRemoved,
     type ChatRef,
@@ -37,7 +38,10 @@ interface DraftEntry {
     kind: EditorKind;
     owner: string;
     draft: MessageEditorDraft;
-    reply?: string | null;
+    /** The reply the text belongs to, and what that reply said before a generation wrote into it. */
+    reply: string | null;
+    source: string;
+    generated?: boolean;
     selection?: PartialSelection;
     retention?: { holders: number; lastWrite: number };
     /** The text as the page's unsaved editor drafts hold it. */
@@ -75,10 +79,48 @@ function resolveEditorKind(ref: ChatRef, messageId: string | undefined, kind: Ed
         if (original && original.owner === chatOwnerToken(ref.chaId) && !drafts.has(firstKey)) {
             drafts.delete(oldKey);
             original.kind = firstKind;
+            original.reply = replyKey(first.id, generation);
             drafts.set(firstKey, original);
         }
     }
+    // A row looks for its draft before the draft's own effect has seen the change.
+    for (const entry of [...drafts.values()]) {
+        if (entry.messageId === messageId && entry.ref.chaId === ref.chaId && entry.ref.chatId === ref.chatId)
+            followContinue(entry);
+    }
     return messageKind(messageEditorReplyKey(ref, messageId));
+}
+
+/**
+ * A finished continue extends the reply in its slot and writes its own generation id onto it. The text of an open
+ * editor goes along, and the editor then says that the message changed. A replaced reply keeps its text apart: a
+ * finished reroll has a slot of its own, and a running one holds the lock.
+ */
+function followContinue(entry: DraftEntry) {
+    const { ref, messageId, kind, draft, source } = entry;
+    const partial = kind.startsWith("partial");
+    const message = messageId ? heldMessageById(ref, messageId) : undefined;
+    if (!message || !draft.open || !(partial || kind.startsWith("message"))) return;
+    const reply = messageEditorReplyKey(ref, messageId);
+    const locked = isMessageLocked(ref, messageId);
+    if (entry.reply === reply) {
+        if (locked) entry.generated = true;
+        else entry.source = message.data;
+        return;
+    }
+    // A reply without slots becomes the first one when the message gains them.
+    const [ownSlot]: [string | null] = JSON.parse(entry.reply ?? "[null]");
+    if ((ownSlot ?? message.candidates?.[0]?.id) !== message.candidates?.[message.selected ?? 0]?.id) return;
+    const start = source.trim();
+    const extended = start !== "" && message.data !== source && message.data.startsWith(start);
+    // An output script can rewrite the earlier text too.
+    if (!extended && (locked || !(ownSlot || entry.generated))) return;
+    const next = partial || message.role !== "char" ? kind : messageKind(reply);
+    if (next !== kind && drafts.has(keyOf(ref, messageId, next))) return;
+    drafts.delete(keyOf(ref, messageId, kind));
+    drafts.set(keyOf(ref, messageId, next), Object.assign(entry, { kind: next, reply, source: message.data }));
+    // The paragraph goes into the text as it is when its window opens again, so its save expects that text.
+    if (partial) draft.textExpectation = undefined;
 }
 
 function dropDraft(entry: DraftEntry) {
@@ -145,6 +187,7 @@ export function openMessageEditorDraft(
             void [draft.open, draft.text];
             untrack(() => unsaved.sync());
         });
+        $effect(() => followContinue(entry));
         $effect(() => {
             // Eviction and partial window shifts are not deletions: keep drafts until a full read or removal drops them.
             const coordinates = chatCoordinates(ref);
@@ -157,7 +200,9 @@ export function openMessageEditorDraft(
             }
         });
     });
-    const entry: DraftEntry = { ref: { ...ref }, messageId, kind, owner, draft, unsaved, dispose };
+    const reply = messageEditorReplyKey(ref, messageId);
+    const source = message?.data ?? "";
+    const entry: DraftEntry = { ref: { ...ref }, messageId, kind, owner, draft, reply, source, unsaved, dispose };
     drafts.set(key, entry);
     return draft;
 }

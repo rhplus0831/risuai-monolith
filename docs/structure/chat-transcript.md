@@ -140,9 +140,9 @@
 - The draft store keys original and stored-translation text by chat ref, message ID, and editor kind. Original reply
   drafts also key by selected candidate and generation. See `resolveEditorKind` for the move into the first candidate
   slot. `BookmarkList` passes `bookmarkMessageId` so a preview shares its message's original draft.
-- Rendered-translation drafts retain the captured cache key. Partial edits retain the source target and range identity.
-  Both retain the candidate and generation across remounts. See `alternateReplyKey` for when a draft can follow an added
-  or removed candidate ID and `partialDraftKind` for range matching.
+- Rendered-translation drafts keep the cache key, partial edits the source target and range identity, both the candidate
+  and generation. Open original and partial edits follow a continue (`followContinue`). See `alternateReplyKey` for an
+  added or removed candidate ID, `partialDraftKind` for range matching.
 - `trimInactiveDrafts` caps rendered-translation and partial drafts together at eight inactive drafts per message and
   evicts by last text write. Mounted holders stay outside that budget.
 - A successful save consumes the draft. Explicit translation Cancel discards it. Original-message Cancel keeps changed

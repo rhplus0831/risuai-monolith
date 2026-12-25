@@ -22,6 +22,7 @@ vi.mock("src/ts/parser/parser.svelte", async () => (await import("src/ts/tests/m
 vi.mock("src/ts/globalApi.svelte", async () => (await import("src/ts/tests/globalApiMock")).createGlobalApiMock());
 
 import { language } from "src/lang";
+import { patchMessage } from "src/ts/storage/chatStore.svelte";
 import { installFlatDatabase, installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 import PartialEditController from "./PartialEditController.svelte";
 
@@ -703,6 +704,49 @@ describe("retained paragraph edits", () => {
             },
         ]);
     });
+
+    it.each([
+        { place: "first", index: 0, saved: "My words\n\nEnding, continued", changed: false },
+        { place: "last", index: 1, saved: "Opening\n\nMy words", changed: true },
+    ])(
+        "recovers the $place paragraph once the reply was continued and saves it into the continued text",
+        async ({ index, saved, changed }) => {
+            const hovered = (bodyRoot: HTMLElement) => bodyRoot.querySelectorAll("p")[index];
+            const info = (generationId: string) => ({ generationInfo: { generationId } });
+            patchMessage(chatRef, "reply", info("first"));
+            const row = render({ chatRef, source: "Opening\n\nEnding", html: "<p>Opening</p><p>Ending</p>", hovered });
+            await row.start("edit", { settle: false });
+            row.type("My words");
+            await row.remove();
+
+            const source = "Opening\n\nEnding, continued";
+            patchMessage(chatRef, "reply", { data: source, ...info("continue") });
+            const continued = render({
+                chatRef,
+                source,
+                html: "<p>Opening</p><p>Ending, continued</p>",
+                hovered,
+            });
+            await continued.start("edit", { settle: false });
+            expect(continued.textarea()?.value).toBe("My words");
+            const notice = continued.query('.partial-edit-modal [role="status"]')?.textContent?.trim();
+            expect(notice).toBe(changed ? language.messageEditorChangedElsewhere : undefined);
+            continued.save();
+            expect(continued.saved).toEqual([
+                {
+                    newData: saved,
+                    target: "original",
+                    translationKey: undefined,
+                    textExpectation: {
+                        expectBaseLength: source.length,
+                        expectBaseHash: textHash(source),
+                        expectCandidateId: null,
+                        expectCandidatesRevision: 0,
+                    },
+                },
+            ]);
+        },
+    );
 });
 
 describe("the hover buttons over a dialog", () => {

@@ -102,6 +102,7 @@ import {
     findChat,
     forgetCharacter,
     heldMessageById,
+    issueChatReadStamp,
     noteRemoteStreaming,
     patchMessage,
     removeMessages,
@@ -519,6 +520,134 @@ describe("original message draft", () => {
         patchMessage(ref, "a", { generationInfo: firstReply.generationInfo });
         flushSync();
         expect(ui.textarea()?.value).toBe("First generation draft");
+    });
+
+    describe("while the server generates into the edited reply", () => {
+        type Reply = ChatRecord["message"][number];
+        const continued = { generationId: "continue-generation" };
+        const withCandidates = {
+            candidates: [firstReply, secondReply],
+            selected: 0,
+            generationInfo: firstReply.generationInfo,
+        };
+        const standalone = { generationInfo: firstReply.generationInfo };
+
+        /** The reply as the server stores it, arriving with the chat and the generation that still locks it. */
+        function serverWrites(change: (reply: Reply) => void, generationId?: string) {
+            const data = safeStructuredClone(findChat(ref)) as ChatRecord;
+            change(data.message[0]);
+            const streaming = generationId ? [{ messageId: "a", generationId, seq: 0 }] : [];
+            const read = { revision: "remote:2", data, streaming, readStamp: issueChatReadStamp() };
+            acceptRemoteChat({ characterId: ref.chaId, id: ref.chatId, ...read });
+            flushSync();
+        }
+        const startContinue = () => serverWrites(() => {}, continued.generationId);
+        /** A finished continue extends the reply in its slot and writes a generation id of its own onto it. */
+        const finishContinue = (text: string) =>
+            serverWrites((reply) => {
+                Object.assign(reply, { data: text, generationInfo: continued });
+                if (reply.candidates)
+                    Object.assign(reply.candidates[reply.selected ?? 0], { data: text, generationInfo: continued });
+            });
+        function editReply(fields: Partial<Reply>) {
+            bootDraftChat();
+            settings.ui.disableAutoPopupMessageEditor = true;
+            serverWrites((reply) => Object.assign(reply, fields));
+            const ui = mountRow();
+            ui.toggle();
+            ui.type("Typed text");
+            return ui;
+        }
+
+        it.each([
+            { reply: "a reply with candidates", fields: withCandidates },
+            { reply: "a standalone reply", fields: standalone },
+            { reply: "a legacy reply", fields: {} },
+            { reply: "a user message", fields: { role: "user" as const } },
+        ])("keeps the typed text open once $reply was continued, and says the message changed", ({ fields }) => {
+            const ui = editReply(fields);
+            const textarea = ui.textarea();
+            finishContinue("Original, continued");
+            expect(ui.textarea()?.value).toBe("Typed text");
+            expect(ui.textarea()).toBe(textarea);
+            expect(ui.target.textContent).toContain(language.messageEditorChangedElsewhere);
+            finishContinue("Original, continued, and again");
+            expect(findMessageEditorDraft(ref, "a", "message")).toMatchObject({ open: true, text: "Typed text" });
+
+            ui.toggle();
+            expect(ui.stored()).toBe("Typed text");
+            expect(ui.textarea()).toBeNull();
+        });
+
+        it.each([
+            { reply: "a reply with candidates", fields: withCandidates, seen: "without its lock seen" },
+            { reply: "a standalone reply", fields: standalone, seen: "after its lock" },
+        ])("keeps the typed text open when an output script rewrote $reply $seen", ({ fields, seen }) => {
+            const ui = editReply(fields);
+            if (seen === "after its lock") {
+                startContinue();
+                expect(ui.textarea()?.readOnly).toBe(true);
+            }
+            finishContinue("Rewritten, continued");
+            expect(ui.textarea()?.value).toBe("Typed text");
+            expect(ui.target.textContent).toContain(language.messageEditorChangedElsewhere);
+        });
+
+        it("keeps the typed text open when the reply was edited elsewhere before its continue", () => {
+            const ui = editReply(standalone);
+            serverWrites((reply) => Object.assign(reply, { data: "Edited" }));
+            finishContinue("Edited, continued");
+            expect(ui.textarea()?.value).toBe("Typed text");
+        });
+
+        it("finds the typed text again when the reply was continued and rewritten while its row was away", async () => {
+            const ui = editReply(standalone);
+            await ui.destroy();
+            startContinue();
+            finishContinue("Rewritten, continued");
+            expect(mountRow().textarea()?.value).toBe("Typed text");
+        });
+
+        it("opens the continued text when the editor was cancelled before", async () => {
+            const ui = editReply(standalone);
+            ui.textarea().dispatchEvent(new Event("test-longpress"));
+            flushSync();
+            finishContinue("Original, continued");
+            const continuedRow = await ui.remount();
+            continuedRow.toggle();
+            expect(continuedRow.textarea()?.value).toBe("Original, continued");
+        });
+
+        it.each([
+            { reply: "a reply with candidates", fields: withCandidates },
+            { reply: "a standalone reply", fields: standalone },
+        ])("leaves the typed text with its own reply when a reroll replaces $reply", ({ fields }) => {
+            const rerolled = { data: "Third", generationInfo: { generationId: "reroll" } };
+            const ui = editReply(fields);
+            serverWrites(() => {}, rerolled.generationInfo.generationId);
+            // While it runs, a reroll writes into the slot it replaces.
+            serverWrites(
+                (reply) => Object.assign(reply, { data: "Th", generationInfo: rerolled.generationInfo }),
+                rerolled.generationInfo.generationId,
+            );
+            expect(ui.textarea()).toBeNull();
+            serverWrites((reply) =>
+                Object.assign(reply, {
+                    ...rerolled,
+                    candidates: [
+                        { ...firstReply, data: "Original" },
+                        { id: "third-reply", ...rerolled },
+                    ],
+                    selected: 1,
+                }),
+            );
+            expect(ui.textarea()).toBeNull();
+            expect(findMessageEditorDraft(ref, "a", "message")).toBeUndefined();
+
+            selectCandidate(ref, "a", firstReply.id);
+            flushSync();
+            expect(ui.textarea()?.value).toBe("Typed text");
+        });
     });
 
     it("keeps a user message draft across a generation id change and row remount", async () => {
