@@ -34,8 +34,9 @@
      * released with the held rows.
      *
      * A row whose `Chat` is mounted again (a text change, a stream's end, a reload) keeps its height until the
-     * new instance has rendered, and its top is put back after (`keepRowHeight`, `settleRowHeight`). A held row (a
-     * whole reply its generation still locks) takes text changes and its release as updates instead.
+     * new instance has rendered, and its top is put back after (`keepRowHeight`, `settleRowHeight`). Text that a
+     * generation streamed stays in it until then too (`previousBody`). A held row (a whole reply its generation
+     * still locks) takes text changes and its release as updates instead.
      *
      * Scrolling follows a scroll anchor (`ScrollAnchor`) that input releases to the reader. `suspendTrim` (a
      * screenshot or a message jump) and a capture (`loadPages === Infinity` or `capture`, a screenshot) skip the
@@ -132,6 +133,7 @@
             updateRow?: (update: Partial<RowUpdate>) => void;
             isEditing?: () => boolean;
             whenRendered?: () => Promise<void>;
+            currentBody?: () => string | undefined;
         };
         element: HTMLDivElement;
         input: RowInput;
@@ -1162,18 +1164,20 @@
             let sent: RowUpdate | undefined;
             /** The mounted instance's last text came while the row was held: leaving the hold is an update too. */
             let mountedHeld = false;
+            /** A generation still held the row at its last update, on this device or on another one. */
+            let mountedLocked = false;
+            const rowLocked = $derived(isMessageLocked(ref, row.input.message.chatId));
             // A whole reply its generation still locks (`Chat.svelte`'s `held`, by the same rule). Its text changes
             // (a continue's acceptance, the tail's writes) and its release reach the mounted instance as updates, so
             // its body keeps the render it showed; a new instance would have none and show the loading markup.
             const wholeReplyHeld = $derived(
-                row.input.message.data !== "" &&
-                    isMessageLocked(ref, row.input.message.chatId) &&
-                    !isMessageStreamed(ref, row.input.message.chatId),
+                row.input.message.data !== "" && rowLocked && !isMessageStreamed(ref, row.input.message.chatId),
             );
             $effect(() => {
                 if (!row.armed) return;
                 const { message, idx, messageId, absoluteChatIndex, streaming, optimized, mode } = row.input;
                 const replyHeld = wholeReplyHeld;
+                const locked = rowLocked;
                 const ctx = context;
                 const data = message.data;
                 const portrait = message.role === "user" ? ctx.userIconPortrait : ctx.portrait;
@@ -1225,6 +1229,8 @@
                         }
                         if (Object.keys(update).length) row.instance.updateRow?.(update);
                     } else {
+                        // Streamed text stays until its final form has rendered, which `kept` waits for as well.
+                        let previousBody = mountedLocked || row.kept ? row.instance?.currentBody?.() : undefined;
                         const kept = !!row.instance && keepRowHeight(row);
                         if (row.instance) unmount(row.instance);
                         element.classList.remove("far");
@@ -1243,12 +1249,16 @@
                                 get rerollBusy() {
                                     return rerollBusy;
                                 },
+                                get previousBody() {
+                                    return previousBody;
+                                },
                                 character: createSimpleCharacter(ctx.character),
                                 largePortrait: portrait,
                                 role: message.role,
                                 disabled: message.disabled ?? false,
                             },
                         });
+                        previousBody = undefined; // It is only for the body that this mount made.
                         if (kept) void settleRowHeight(row, row.instance);
                         if (mountBatch?.pending.has(row)) void settleFirstStageRow(mountBatch, row);
                         // A replacement instance must settle again while its row is still hidden.
@@ -1265,6 +1275,7 @@
                     // Keep the latest equal string after a reload on the same-string comparison path.
                     mountKey = key;
                     mountedHeld = replyHeld;
+                    mountedLocked = locked;
                     mountedCharacter = ctx.character;
                     imageSource = nextImageSource;
                     imageThumb = nextImageThumb;

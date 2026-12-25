@@ -80,6 +80,7 @@ afterEach(async () => {
     hoisted.parses.length = 0;
     document.body.innerHTML = "";
     hoisted.settings.memoryTranslateMedia = {};
+    hoisted.settings.ui.showTranslationLoading = true;
     hoisted.settings.ui.hideAllImages = false;
     hoisted.settings.ui.allowedCssImportHosts = [];
     resetCssImportTrustState();
@@ -138,6 +139,30 @@ describe("ChatBody pending body", () => {
         flushSync();
         expect(rendered).toHaveBeenCalledExactlyOnceWith("Translated body");
         await waiting;
+    });
+
+    it("keeps what the row showed before until an automatic translation has arrived", async () => {
+        hoisted.settings.ui.showTranslationLoading = false;
+        const target = document.createElement("div");
+        document.body.append(target);
+        const props = $state({
+            msgDisplay: "Original",
+            role: "char",
+            translated: false,
+            translating: false,
+            retranslate: false,
+            autoTranslate: true,
+            previousBody: "<p>Streamed</p>",
+        });
+        mounted.push(mount(ChatBody, { target, props }));
+        flushSync();
+        expect(target.textContent?.trim()).toBe("Streamed");
+        await vi.advanceTimersByTimeAsync(10); // The decision to translate.
+        flushSync();
+        expect(props.translated).toBe(true);
+        expect(target.textContent?.trim()).toBe("Streamed");
+        await settle("Original");
+        expect(target.textContent?.trim()).toBe("Original");
     });
 
     it("keeps the newest render's body when an older render settles later", async () => {

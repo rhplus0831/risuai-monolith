@@ -279,7 +279,11 @@
     /** Whether this message was locked when last seen (the server transform skips a locked message). */
     let wasLocked = false;
     let bodyRoot: HTMLElement | null = $state(null);
-    let parsedBody: { whenRendered: () => Promise<void> } | undefined = $state();
+    let parsedBody: { whenRendered: () => Promise<void>; currentBody: () => string } | undefined = $state();
+    /** What the body shows now, for the instance that replaces this one (`previousBody`). */
+    export function currentBody() {
+        return parsedBody?.currentBody();
+    }
     /**
      * Waits for the current display text and its parsed DOM. Full-history admission can leave the body
      * showing an earlier value, and a reload can replace it while the wait is in progress.
@@ -350,6 +354,8 @@
         rawStreamingText?: string;
         /** Keeps the greeting mounted outside layout while newer rows are held. */
         holdLayout?: boolean;
+        /** What the instance before this one showed (`ChatBody`). */
+        previousBody?: string;
     }
 
     let {
@@ -390,6 +396,7 @@
         streamingOptimizationMode = "off",
         rawStreamingText = message,
         holdLayout = false,
+        previousBody = "",
     }: Props = $props();
 
     const editorMessageId = $derived(messageId ?? bookmarkMessageId);
@@ -2447,6 +2454,7 @@
                         }
                     }
                     {shownTranslation}
+                    {previousBody}
                     {streaming}
                     {held}
                     {renderRawStreaming}

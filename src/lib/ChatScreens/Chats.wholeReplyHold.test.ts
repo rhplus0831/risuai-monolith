@@ -2,6 +2,7 @@
 
 // The transcript keeps a whole reply held (`Chat.svelte`'s `held`) through the real chat store and job events: a
 // Half Streaming continue keeps showing the reply it extends, and a feed observer holds the row across a remount.
+// The end of a streamed reply mounts its row anew, which keeps the streamed text until the final one is prepared.
 
 import { flushSync, mount, unmount } from "svelte";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -26,6 +27,8 @@ import {
 } from "src/ts/storage/chatStore.svelte";
 import { setResourceEpoch } from "src/ts/storage/resourceClient";
 import { selectCharacter } from "src/ts/storage/selection.svelte";
+import { settings } from "src/ts/storage/settingsViews.svelte";
+import { ReloadGUIPointer } from "src/ts/stores.svelte";
 import * as serverAuth from "src/ts/storage/serverAuth";
 import { applyGenerationEvent } from "src/ts/network/generationJobs";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
@@ -40,6 +43,8 @@ let ref: { chaId: string; chatId: string };
 let stored: ChatRecord;
 let storedVersion: number;
 let requests: TransformRequest[];
+/** While set, the display transform's answers wait for it. */
+let answers: Promise<void> | undefined;
 
 // Only the transport runs this script, against its detached stored transcript. The real browser
 // CBS pre-pass and markdown parser cannot manufacture the history suffix asserted below.
@@ -155,11 +160,25 @@ beforeEach(() => {
     selectChat(ref.chaId, ref.chatId);
     selectCharacter(ref.chaId);
     requests = [];
+    answers = undefined;
+    // Rows have a height, as in a browser.
+    vi.stubGlobal(
+        "ResizeObserver",
+        class {
+            constructor(private callback: (entries: object[]) => void) {}
+            observe(target: Element) {
+                queueMicrotask(() => this.callback([{ target, borderBoxSize: [{ blockSize: 100 }] }]));
+            }
+            unobserve() {}
+            disconnect() {}
+        },
+    );
     vi.spyOn(serverAuth, "authFetch").mockImplementation(async (path, init) => {
         expect(path).toBe("/api/transform");
         const body = JSON.parse(init!.body as string) as TransformRequest;
         expect(body.mode).toBe("editdisplay");
         requests.push(body);
+        await answers;
         return Response.json(serverDisplay(body));
     });
 });
@@ -170,6 +189,7 @@ afterEach(async () => {
     replaceFeedLocks([]);
     document.body.replaceChildren();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
     vi.clearAllTimers();
     vi.useRealTimers();
 });
@@ -196,6 +216,7 @@ function renderTranscript() {
     const body = (id = "row") => scroller.querySelector(`[data-chat-id="${id}"] .chattext`);
     return {
         body,
+        row: (id = "row") => scroller.querySelector(`[data-chat-id="${id}"]`)!.closest(".chat-message-container")!,
         text: (id?: string) => body(id)?.textContent?.trim(),
         spinner: () => !!body()?.querySelector('[style*="animation: spin"]'),
         remove: async () => {
@@ -312,4 +333,95 @@ it("holds an observer's whole reply across a hello and a remount and transforms 
     expect(second.spinner()).toBe(false);
     expect(second.text()).toBe("processed observer reply[stored history]");
     expect(targets().map((target) => target.source)).toEqual(["processed observer reply"]);
+});
+
+it.each(["off", "balanced", "strong"] as const)(
+    "keeps a streamed reply (%s) until its transformed final row, which is that of a new mount",
+    async (mode) => {
+        settings.ui.streamingDisplayOptimizationMode = mode;
+        const transcript = renderTranscript();
+        await settle(1200);
+
+        const jobId = "continue-job";
+        const generationId = `stream-${counter}`;
+        const dispatch = (event: Parameters<typeof applyGenerationEvent>[2]) => applyGenerationEvent(jobId, ref, event);
+        const patch = (data: string, streaming: { messageId: string; generationId: string; seq: number }[]) => {
+            stored.message[2] = { role: "char", chatId: "reply", data };
+            storedVersion += 1;
+            dispatch({
+                type: "chatPatch",
+                epoch,
+                characterId: ref.chaId,
+                id: ref.chatId,
+                baseRevision: revision(storedVersion - 1),
+                revision: revision(storedVersion),
+                count: 3,
+                messages: [{ after: "row", message: clone(stored.message[2]) }],
+                streaming,
+            });
+        };
+        const target = { messageId: "reply", generationId };
+        patch("", [{ ...target, seq: 0 }]);
+        dispatch({ type: "accepted", epoch, jobId, ...target, revision: revision(2), text: "" });
+        let streamed = "";
+        for (const [base, text] of ["She *looks*", " up.\n\n1 < 2", " & so on"].entries()) {
+            dispatch({ type: "chunk", epoch, ...target, base, keep: streamed.length, text, seq: base + 1 });
+            streamed += text;
+            await settle(250); // The frame that shows the chunk.
+        }
+        const shown = transcript.text("reply");
+        expect(shown).toContain(mode === "strong" ? streamed : "1 < 2 & so on");
+
+        let answer: () => void;
+        answers = new Promise((resolve) => (answer = resolve));
+        stored.message[1].data = "[saved history]"; // The display script adds it to the reply.
+        // The second one comes before the first has been transformed.
+        for (const final of [streamed, `${streamed}.`]) {
+            patch(final, []);
+            await drain();
+            expect(isMessageLocked(ref, "reply")).toBe(false);
+            expect(targets("reply").at(-1)!.source).toContain(final.slice(-5));
+            expect(transcript.text("reply")).toBe(shown);
+        }
+
+        answer!();
+        await drain();
+        expect(transcript.text("reply")).toMatch(/^She looks up\.\s+1 < 2 & so on\.\[saved history\]$/);
+        // A body made anew later does not go back to the streamed text.
+        ReloadGUIPointer.update((pointer) => pointer + 1);
+        flushSync();
+        expect(transcript.text("reply")).not.toBe(shown);
+        await drain();
+        const standing = transcript.row("reply").innerHTML;
+        await transcript.remove();
+        const anew = renderTranscript();
+        await settle(1200);
+        expect(standing).toBe(anew.row("reply").innerHTML);
+    },
+);
+
+it("keeps an observer's streamed reply until the final row that comes with its release is transformed", async () => {
+    const transcript = renderTranscript();
+    await settle(1200);
+    const update = async (data: string, seq?: number) => {
+        const baseRevision = revision(storedVersion);
+        storedVersion += 1;
+        stored.message[1].data = data;
+        const messages = [{ after: "history", message: clone(stored.message[1]) }];
+        noteRemoteChat(ref, revision(storedVersion), { baseRevision, count: 2, messages });
+        const streaming = seq ? [{ messageId: "row", generationId: `observed-${counter}`, seq }] : [];
+        noteRemoteStreaming([{ characterId: ref.chaId, id: ref.chatId, streaming }]);
+        await drain();
+    };
+    await update("The first part", 1);
+    expect(transcript.text()).toBe("The first part");
+
+    let answer: () => void;
+    answers = new Promise((resolve) => (answer = resolve));
+    await update("The first part and the end");
+    expect(isMessageLocked(ref, "row")).toBe(false);
+    expect(transcript.text()).toBe("The first part");
+    answer!();
+    await drain();
+    expect(transcript.text()).toBe("The first part and the end[stored history]");
 });

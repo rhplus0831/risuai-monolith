@@ -91,6 +91,7 @@
     import { cssImportTrust, currentCssImportHosts, recordBlockedCssImport } from "src/ts/parser/cssImportTrust.svelte";
     import { onDestroy, tick, untrack } from "svelte";
     import { settings } from "src/ts/storage/settingsViews.svelte";
+    import escapeHtml from "lodash/escape";
     import isEqual from "lodash/isEqual";
     import { sleepAbortable } from "src/ts/util";
     import { isTransient } from "src/ts/parser/renderErrors";
@@ -127,7 +128,8 @@
     /**
      * A message row's body (`Chat.svelte`): `markParsing` translates and parses the display text, and the result
      * goes in through `{@html}`. While a render is pending the body shows `lastParsed`: the last finished render,
-     * or the loading markup a translation sets with `showTranslationLoading`.
+     * the `previousBody` of a row mounted anew, or the loading markup a translation sets with
+     * `showTranslationLoading`. An auto-translate decision leaves it as it is for its 10 ms flip.
      * `prepareShownBody` reuses the last prepared body while pending only for the same source and
      * `hideAllImages` and the CSS import policy version. Finished static bodies also reuse sanitized HTML
      * and style descriptors across remounts; live style CBS still prepares in the template on every run.
@@ -146,9 +148,8 @@
      * third failure, alert once with the original stack and show the input text.
      * Raw streaming (`renderRawStreaming`, untranslated) shows the text as it is and needs no parse.
      * A held row (`held`) starts no render and aborts the current one: the body stays at `lastParsed`, or at the loading
-     * markup when the row has no finished render, which is also what the render after the hold shows while pending
-     * (an auto-translate decision's empty first result still shows for its 10 ms flip, as on any row). A held body is
-     * settled for `whenRendered`.
+     * markup when the row has no finished render, which is also what the render after the hold shows while pending. A
+     * held body is settled for `whenRendered`.
      */
 
     interface Props {
@@ -172,6 +173,8 @@
         retranslate: boolean;
         /** The row's record of the cached translation shown here. A retranslation replaces no other text. */
         shownTranslation?: { entry?: LLMCacheEntry };
+        /** What the row showed before it was mounted anew (`currentBody`): it stays until the first render is done. */
+        previousBody?: string;
         renderRevision?: number;
         /** Both displayed CBS sources are proven or evaluated against complete history. */
         displayCbsReady?: boolean;
@@ -227,6 +230,7 @@
         translating = $bindable(false),
         retranslate = $bindable(false),
         shownTranslation = {},
+        previousBody = "",
         renderRevision = 0,
         displayCbsReady = false,
         onMixedRender,
@@ -246,7 +250,7 @@
     const LOADING_HTML = `<div style="display:flex;justify-content:center;align-items:center;height:48px;"><div style="animation: spin 1s linear infinite; border-radius: 50%; height: 32px; width: 32px; border: 2px solid #3b82f6; border-top: 2px solid transparent;"></div></div><style>@keyframes spin { to { transform: rotate(360deg); } }</style>`;
 
     // svelte-ignore non_reactive_update
-    let lastParsed = "";
+    let lastParsed = untrack(() => previousBody);
     let lastCharArg: string | simpleCharacterArgument = null;
     let lastMessageKey: string | number | undefined;
     /** The chat's `autoTranslate` the row last started from: a change starts it again. */
@@ -799,8 +803,7 @@
                 }
 
                 // State change of `translated` triggers markParsing again,
-                // causing redundant translation attempts. The empty body is what this
-                // render shows until then (the template's prune takes a string).
+                // causing redundant translation attempts. The body stays as it is until then.
                 if (translated !== translateText) {
                     let resolveUpdate: () => void;
                     const translationUpdate = new Promise<void>((resolve) => {
@@ -821,7 +824,7 @@
                     }, 10);
                     signal?.addEventListener("abort", finishUpdate, { once: true });
                     pendingAutoTranslate = translationUpdate;
-                    return "";
+                    return (lastParsedQueue = lastParsed);
                 }
                 rememberProbe();
             }
@@ -1122,8 +1125,8 @@
 
     /**
      * Wait for a settled DOM render, including auto-translation and replacement parses (the ordered reveal and
-     * screenshot capture rely on it). The auto-translate path's first, empty result is not settled: the wait
-     * covers its delayed `translated` update and the real parse after it. Raw streaming settles at once.
+     * screenshot capture rely on it). The auto-translate path's first result, the body as it was, is not settled:
+     * the wait covers its delayed `translated` update and the real parse after it. Raw streaming settles at once.
      */
     export async function whenRendered() {
         while (!shouldRenderRawStreaming) {
@@ -1134,6 +1137,13 @@
             if (shouldRenderRawStreaming) return;
             if (pending === markParsingResult && !pendingAutoTranslate) return;
         }
+    }
+
+    /** What the body shows now, for the instance that replaces it (`previousBody`): raw text as it looks. */
+    export function currentBody() {
+        return wasRawStreaming
+            ? `<span style="white-space: pre-wrap">${escapeHtml(rawStreamingText)}</span>`
+            : lastParsed;
     }
 
     /** The answers that the shown body follows. A row without closed media reads none. */
