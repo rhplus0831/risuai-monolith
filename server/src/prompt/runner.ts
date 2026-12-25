@@ -2735,7 +2735,9 @@ async function runSpeaker(arg: {
                         "igp",
                     );
                     setup.check();
-                    if (rq.type === "success") {
+                    if (rq.type !== "streaming" && rq.endReason === "length") {
+                        services.notice({ kind: "alertError", payload: { message: messages.cutOff.igp } });
+                    } else if (rq.type === "success") {
                         appended = rq.result;
                     } else if (rq.type === "multiline") {
                         appended = rq.result[0]?.[1];

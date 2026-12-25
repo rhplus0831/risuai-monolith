@@ -16,7 +16,7 @@ const REPO_ROOT = path.resolve(import.meta.dirname, "../../..");
 export const SLOW = 60_000;
 
 /** `paced`: each chunk is written once the owner holds the text so far, so no two chunks reach the server together. */
-type Answer = { chunks: string[]; status?: number; paced?: boolean };
+type Answer = { chunks: string[]; status?: number; paced?: boolean; finishReason?: string };
 export const CHUNK_DELAY_MS = 20;
 
 // The embedding server: the emotion documents get fixed vectors, every other text (the reply, the
@@ -172,7 +172,8 @@ export function createPromptTailHarness() {
         }
         if (!body.stream) {
             res.writeHead(200, { "content-type": "application/json" });
-            res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: answer.chunks.join("") } }] }));
+            const message = { role: "assistant", content: answer.chunks.join("") };
+            res.end(JSON.stringify({ choices: [{ message, finish_reason: answer.finishReason }] }));
             return;
         }
         res.writeHead(200, { "content-type": "text/event-stream" });

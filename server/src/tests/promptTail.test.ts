@@ -537,6 +537,29 @@ describe("rounds", () => {
     );
 
     it(
+        "an igp answer cut off at a token limit is an error notice with the setting to raise, while a cut reply stays as it is",
+        async () => {
+            const chaId = await seedCharacter({ name: "Ann" });
+            const igpPrompt = "<|im_start|>user<|im_sep|>Add a tag<|im_end|>";
+            await withSettings({ useStreaming: false, igpPrompt }, async () => {
+                providerState.answers = [
+                    { chunks: ["A long st"], finishReason: "length" },
+                    { chunks: [" #ta"], finishReason: "length" },
+                ];
+                const before = bodies.length;
+                const { events, terminal } = await job("send", chaId);
+                expect(terminal?.type).toBe("done");
+                expect(bodies.length).toBe(before + 2);
+                expect(texts(await readChat(chaId))).toEqual(["user:q", "char:A long st"]);
+                expect(notices(events, "alertError").map((event) => event.payload.message)).toEqual([
+                    'The answer to the IGP Prompt was cut off at the output limit, so it was not added to the reply. Raise "Max Response Size" in the prompt preset.',
+                ]);
+            });
+        },
+        SLOW,
+    );
+
+    it(
         "the cap: after 8 rounds the requested round is suppressed with one toast, and the terminal tail runs on the reply as it stands",
         async () => {
             const chaId = await seedCharacter({ name: "Ann" });

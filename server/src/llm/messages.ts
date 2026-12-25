@@ -56,6 +56,7 @@ export const messages = {
             `The translation was cut off at the output limit, so it was not saved. Raise "Translation Response Size" of the step "${step}" in the translator preset.`,
         structuredMemory:
             'The model\'s answer was cut off at the output limit, so it was not used. Raise "Max Response Size" in the prompt preset.',
+        igp: 'The answer to the IGP Prompt was cut off at the output limit, so it was not added to the reply. Raise "Max Response Size" in the prompt preset.',
     },
     /** The RisuAccess consent prompt (`language.mcpAccessPrompt`). */
     mcpAccessPrompt: '{{tool}} is trying to "{{action}}". Do you want to allow this?',
