@@ -22,6 +22,7 @@
     import { oocToggleMap } from "src/ts/ooc/oocToggleSettings.svelte";
     import { onDestroy, onMount } from "svelte";
     import { defaultAutoSuggestPrompt } from "../../../ts/storage/defaultPrompts";
+    import { templateFromTexts } from "../../../../shared/prompt.ts";
 
     let tokens = $state(0);
     let extokens = $state(0);
@@ -81,8 +82,12 @@
         openedItemIndices = new Set();
     }
 
+    const textsAsItems = () => templateFromTexts(editedPreset, settings.providers.additionalPrompt);
+
     function addItem() {
-        const value = [...templateItems(), { ...itemDefaults[newItemType] }];
+        // Any template takes the place of the preset's own texts, so the first one starts with them.
+        const items = editedPreset.promptTemplate ?? textsAsItems();
+        const value = [...items, { ...itemDefaults[newItemType] }];
         editedPreset.promptTemplate = value;
         openedItemIndices = new Set([...openedItemIndices, value.length - 1]);
     }
@@ -307,6 +312,14 @@
     <div class="contain w-full max-w-full mt-2 flex flex-col p-3 rounded-md">
         {#if templateItems().length === 0}
             <div class="text-textcolor2">No Format</div>
+            <!-- An emptied template sends next to nothing, and nothing else on the page leads back to the texts. -->
+            <button
+                type="button"
+                class="mt-2 self-start cursor-pointer text-textcolor2 underline hover:text-textcolor"
+                onclick={() => (editedPreset.promptTemplate = textsAsItems())}
+            >
+                {language.promptEditor.startFromTexts}
+            </button>
         {/if}
         {#each templateIndices() as originalIndex}
             <PromptDataItem

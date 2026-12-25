@@ -5676,6 +5676,7 @@ export const languageKorean = {
         collapseAll: "모두 접기",
         addByType: "유형별 추가",
         add: "프롬프트 항목 추가",
+        startFromTexts: "이 프리셋의 기존 프롬프트로 시작",
         types: {
             plain: "순수 프롬프트",
             jailbreak: "탈옥 프롬프트",

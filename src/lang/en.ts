@@ -5826,6 +5826,7 @@ export const languageEnglish = {
         collapseAll: "Collapse All",
         addByType: "Add by Type",
         add: "Add prompt item",
+        startFromTexts: "Start with this preset's own texts",
         types: {
             plain: "Plain Prompt",
             jailbreak: "Jailbreak Prompt",

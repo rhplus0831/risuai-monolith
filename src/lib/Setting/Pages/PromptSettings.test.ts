@@ -221,6 +221,62 @@ it("puts an unticked inner format back into its own block after the block moved"
     expect(editedPreset.promptTemplate).toEqual([persona("{{slot}}"), persona("<user>{{slot}}</user>")]);
 });
 
+describe("a template page without items", () => {
+    const own = { type: "plain", text: "", role: "system", type2: "normal" };
+    const texts = [
+        { type: "plain", type2: "main", role: "system", text: "Main rules\nAct as {{char}}." },
+        { type: "description" },
+        { type: "chat", rangeStart: 0, rangeEnd: "end" },
+        { type: "jailbreak", type2: "normal", role: "system", text: "Extra rules" },
+        { type: "plain", type2: "globalNote", role: "system", text: "Last note" },
+    ];
+    /** The page of a preset with these texts, its Add button and the one that starts with the texts. */
+    function open(promptTemplate: PromptItem[] | undefined) {
+        installFlatDatabase({
+            characters: [],
+            mainPrompt: "Main rules",
+            jailbreak: "Extra rules",
+            globalNote: "Last note",
+            promptPreprocess: true,
+            additionalPrompt: "Act as {{char}}.",
+            formatingOrder: ["main", "description", "chats", "lastChat", "jailbreak", "globalNote"],
+            promptTemplate,
+        });
+        const page = render();
+        const add = page.querySelector<HTMLButtonElement>(`[aria-label="${language.promptEditor.add}"]`)!;
+        const start = () =>
+            [...page.querySelectorAll("button")].find(
+                (button) => button.textContent?.trim() === language.promptEditor.startFromTexts,
+            );
+        const press = (button: HTMLButtonElement) => (button.click(), flushSync());
+        return { page, add, start, press };
+    }
+
+    it("adds the first item behind the preset's own texts when the preset has no template", () => {
+        const { page, add, start, press } = open(undefined);
+        for (const added of [[own], [own, own]]) {
+            press(add);
+            expect(editedPreset.promptTemplate).toEqual([...texts, ...added]);
+            const opened = promptHandles(page).map((handle) => !!handle.parentElement!.querySelector("input"));
+            expect(opened).toEqual([...texts.map(() => false), ...added.map(() => true)]);
+        }
+        expect(start()).toBeUndefined();
+    });
+
+    it("leaves an emptied template to the person, who can start with the texts again by a button", () => {
+        const { page, add, start, press } = open([]);
+        press(add);
+        expect(editedPreset.promptTemplate).toEqual([own]);
+        expect(start()).toBeUndefined();
+        editedPreset.promptTemplate = [];
+        flushSync();
+        press(start()!);
+        expect(editedPreset.promptTemplate).toEqual(texts);
+        expect(promptHandles(page)).toHaveLength(texts.length);
+        expect(start()).toBeUndefined();
+    });
+});
+
 it("adds a prompt of the selected type with defaults and opens its editor", () => {
     vi.useFakeTimers();
     installFlatDatabase({ characters: [], promptTemplate: [] });
