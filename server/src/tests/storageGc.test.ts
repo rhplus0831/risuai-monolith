@@ -224,12 +224,15 @@ describe("automatic media asset reclamation", () => {
         expect(orphan()).not.toBeNull();
         await expect(fs.stat(orphanFile)).resolves.toBeDefined();
 
+        const withdrawals = store.withdrawals();
         await nextScan();
         expect(lifecycle.report()).toMatchObject({ version: 4, complete: true, generatedAt: wall, reasons: [] });
         await expect(fs.stat(orphanFile)).rejects.toMatchObject({ code: "ENOENT" });
         await expect(fs.stat(liveFile)).resolves.toBeDefined();
         await expect(fs.stat(historyFile)).resolves.toBeDefined();
         expect(orphan()).toBeNull();
+        // Nobody asked for it, so it ends no cache renewal.
+        expect(store.withdrawals()).toBe(withdrawals);
         // The orphan inlay's blob is still protected until its own grace expires after the inlay record is gone.
         await expect(fs.stat(orphanInlayFile)).resolves.toBeDefined();
     });

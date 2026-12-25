@@ -1496,8 +1496,11 @@ it("previews the same narrowed deletion and inlay decisions without changing fil
     expect(f.ledger()).toEqual(before);
     expect(readFileSync(free)).toHaveLength(3);
     expect(f.store.get(kinds.get("inlays")!, "orphan")).not.toBeNull();
+    const withdrawals = f.store.withdrawals();
     expect(await f.lifecycle.sweep({ ...request, dryRun: false })).toEqual(preview);
     expect(f.store.get(kinds.get("inlays")!, "orphan")).toBeNull();
+    // A person asked for this one: no request may send the picture again.
+    expect(f.store.withdrawals()).toBe(withdrawals + 1);
     expect(f.store.get(kinds.get("inlays")!, "revived")).not.toBeNull();
     expect(syncFs.existsSync(free)).toBe(false);
     expect(readFileSync(resolveStorageKey(f.dir, "assets/unselected")!)).toHaveLength(4);

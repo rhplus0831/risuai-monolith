@@ -4071,9 +4071,14 @@ export function createResourceStore(options: {
         /**
          * Deletes the record if `baseRevision` is current; a missing record is a conflict. Deleting a
          * character also deletes its chats, their messages, its chat order, and its version snapshots, in
-         * the same transaction.
+         * the same transaction. `automatic` as in `applyChanges`.
          */
-        delete(kind: ResourceKind, id: string, baseRevision: string): void {
+        delete(
+            kind: ResourceKind,
+            id: string,
+            baseRevision: string,
+            options: Pick<ApplyChangesOptions, "automatic"> = {},
+        ): void {
             assertWritable();
             assertKind(kind);
             assertId(kind, id);
@@ -4091,7 +4096,7 @@ export function createResourceStore(options: {
                     if (remove.run(kind.name, id, base.seq, base.revision).changes === 0) {
                         conflict(kind, id);
                     }
-                    noteWithdrawal(withdrawalOfRecord(kind.name, id, null));
+                    if (!options.automatic) noteWithdrawal(withdrawalOfRecord(kind.name, id, null));
                     if (isCharacterKind(kind)) {
                         recordCharacterCascade(id, chatTables.deleteCharacter(id));
                         deleteCharacterVersions(id);

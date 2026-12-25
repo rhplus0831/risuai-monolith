@@ -97,6 +97,9 @@ function setup() {
 type World = ReturnType<typeof setup>;
 type Row = [what: string, write: (world: World) => unknown];
 const meta = (set: Record<string, unknown>): ChatOp => ({ op: "meta", set });
+const PICTURE = { asset: "assets/kite.png", type: "image", name: "kite", ext: "png" };
+const QUESTION = { id: "q", segment: "s", anchorMessageId: "u", question: "Why?", time: 1 };
+const ask: ChatOp = { op: "meta", merge: { oocLog: { q: QUESTION } } };
 
 const SETTINGS: Row[] = [
     "providers",
@@ -137,6 +140,13 @@ describe("a write that takes something back", () => {
         [
             "the jailbreak text is switched by a whole write",
             ({ put }) => put("ui", (data) => ({ ...data, jailbreakToggle: true })),
+        ],
+        [
+            "a picture is deleted",
+            ({ store, put }) => {
+                put("inlays", () => PICTURE, "kite");
+                store.delete(kind("inlays"), "kite", store.get(kind("inlays"), "kite")!.revision);
+            },
         ],
     ] as Row[])("concerns every request when %s", (_, write) => {
         expectWithdrawals(write, {});
@@ -192,6 +202,14 @@ describe("a write that takes something back", () => {
                 chat([{ op: "patchLore", field: "localLore", order: [], remove: ["rain"] } as ChatOp]);
             },
         ],
+        [
+            "an out-of-character question is deleted",
+            ({ chat }) => {
+                chat([ask]);
+                chat([{ op: "meta", mergeUnset: { oocLog: ["q"] } }]);
+            },
+        ],
+        ["its out-of-character log is unset", ({ chat }) => chat([{ op: "meta", unset: ["oocLog"] }])],
         [
             "it is replaced as a whole",
             ({ chat }) => chat([{ op: "replace", chat: { name: "K", message: [] } } as never]),
@@ -287,6 +305,15 @@ describe("a write that takes nothing back", () => {
                 ] as never),
         ],
         ["a script's variable is set", ({ chat }) => chat([{ op: "meta", merge: { scriptstate: { $a: "1" } } }])],
+        [
+            "an out-of-character answer drops the oldest exchange of a full log",
+            ({ chat }) => {
+                chat([ask]);
+                const answered = { oocLog: { q: { ...QUESTION, answer: "Because." } } };
+                chat([{ op: "meta", ifOocUnanswered: "q", merge: answered, mergeUnset: { oocLog: ["oldest"] } }]);
+            },
+        ],
+        ["a picture is stored", ({ put }) => put("inlays", () => PICTURE, "kite")],
         ["a chat is created", ({ store, create }) => store.applyChanges({ chats: [create("new")] })],
         ["another display setting changes", ({ put }) => put("ui", (data) => ({ ...data, zoomsize: 90 }))],
         ["another display setting is patched", ({ patch }) => patch("ui", { set: { zoomsize: 90 } })],

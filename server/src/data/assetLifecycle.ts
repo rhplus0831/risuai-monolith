@@ -1615,6 +1615,8 @@ export function createAssetLifecycle(
                         if (eligible.length) {
                             const committed: string[] = [];
                             const replaced: string[] = [];
+                            // Only the schedule asks for an age: nobody took these pictures back.
+                            const automatic = request.minimumAgeMs !== undefined;
                             try {
                                 store.transaction(() => {
                                     for (const id of eligible) {
@@ -1625,7 +1627,8 @@ export function createAssetLifecycle(
                                             result.skippedInlays.push({ id, reason: "replaced" });
                                             replaced.push(id);
                                         } else {
-                                            if (!request.dryRun) store.delete(options.inlaysKind!, id, record.revision);
+                                            if (!request.dryRun)
+                                                store.delete(options.inlaysKind!, id, record.revision, { automatic });
                                             committed.push(id);
                                         }
                                     }

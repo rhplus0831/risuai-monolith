@@ -356,7 +356,8 @@ the vector cache and the [token count cache](tokenizers.md#state) keep `synchron
   `memoryTasks.invalidate`. `server/src/prompt/displayScope.ts` keys its transcript cache by `chatSourceGeneration`.
 - `onWithdrawn` tells the [Claude cache warmer](llm-requests.md#server-request-layer) which requests a committed write
   may have taken something back from. `server/src/data/withdrawals.ts` lists the records and chat fields that count. A
-  writer that is part of an exchange passes `automatic` to `applyChanges` or `memory.write`, which then report nothing.
+  writer that is part of an exchange passes `automatic` to `applyChanges` or `memory.write`, and the scheduled sweep of
+  unused pictures passes it to `delete`. They then report nothing.
 - `onMessagesChanged` sends committed rewrites and retractions to
   [memory reconciliation](structured-memory/lifecycle.md#retraction-and-edits), including speaker changes a legacy
   content hash could miss.

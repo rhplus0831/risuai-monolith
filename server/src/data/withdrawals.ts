@@ -4,9 +4,10 @@
 //
 // The store asks here about each write (`onWithdrawn`, `withdrawals`). A write counts whenever it may take something
 // back: a request ended too early costs one cache miss, one kept too long sends and pays for what a person removed.
-// What an exchange writes by itself never counts (`automatic` of `applyChanges` and `memory.write`), or no request
-// would outlive its own reply. Not decided, and so left out: an edited or deleted message without its memory, a module
-// taken off a chat or off the list, another card version for a chat, and a loaded checkpoint.
+// What an exchange or the scheduled sweep of unused pictures writes by itself never counts (`automatic` of
+// `applyChanges`, `delete` and `memory.write`), or no request would outlive its own reply. Not decided, and so left
+// out: an edited or deleted message without its memory, a module taken off a chat or off the list, another card version
+// for a chat, and a loaded checkpoint.
 import type { ChatMeta } from "../../../shared/chats.ts";
 import { type CheckedRecordWritePatch, diffItems } from "../../../shared/recordPatch.ts";
 import { RESOURCE_KIND } from "../../../shared/resources.ts";
@@ -60,6 +61,9 @@ export function withdrawalOfRecord(kind: string, id: string, change: RecordChang
             return change && !changesModule(change) ? null : {};
         case RESOURCE_KIND.ui:
             return change && !switchesJailbreak(change) ? null : {};
+        case RESOURCE_KIND.inlays:
+            // A request holds the picture itself, and which chats show it is not known here.
+            return change ? null : {};
         default:
             return REQUEST_SETTINGS.has(kind) ? {} : null;
     }
@@ -115,10 +119,13 @@ export function withdrawsFromChat({ baseRevision, ops }: Pick<PreparedChatGroup,
                 op.op === "replace" ||
                 op.op === "patchLore" ||
                 (op.op === "meta" &&
-                    [op.set, op.merge, op.mergeUnset]
+                    ([op.set, op.merge, op.mergeUnset]
                         .flatMap((fields) => Object.keys(fields))
                         .concat(op.unset)
-                        .some((field) => CHAT_SOURCES.has(field))),
+                        .some((field) => CHAT_SOURCES.has(field)) ||
+                        // Every question and answer adds to this log, and an answer drops the oldest of a full one.
+                        op.unset.includes("oocLog") ||
+                        (op.ifOocUnanswered === undefined && !!op.mergeUnset.oocLog?.length))),
         )
     );
 }

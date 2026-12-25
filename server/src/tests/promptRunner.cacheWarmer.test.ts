@@ -1,5 +1,7 @@
 // @vitest-environment node
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { mkdirSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { extractCardSnapshot } from "../../../shared/characterVersions.ts";
 import { CHAT_HISTORY_RUN_PATH } from "../../../shared/chatHistory.ts";
 import {
@@ -48,6 +50,7 @@ import {
     providerUrl,
     readChat,
     requests,
+    rootDir,
     runnerStore,
     runnerTokens,
     server,
@@ -157,6 +160,8 @@ const settings: [what: string, change: Change][] = [
     ["the key is deleted", deleteKey],
 ];
 
+const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
 /** Gives the chat the tools of the built-in `mcp` server and lets the model call `name` in its next answer. */
 async function letModelCall({ chaId, module }: World, mcp: string, name: string, input: Record<string, unknown>) {
     const tools = `${module}-tools`;
@@ -227,6 +232,47 @@ describe("the registered request, once a person takes back what it carries", () 
         ]);
         await deleteLore(world);
         expect((await warmsWithin(QUIET_WAIT_MS)).map(seen)).toEqual([]);
+    });
+
+    describe("with the history in front of its last marker", () => {
+        beforeEach(() =>
+            patchPreset("presets", presetId, {
+                promptTemplate: [
+                    { type: "description" },
+                    { type: "chat", rangeStart: 0, rangeEnd: "end" },
+                    { type: "dynamic" },
+                ],
+            }),
+        );
+        const renewalsWith = async (text: string, ms: number) =>
+            (await warmsWithin(ms)).map((warm) => JSON.stringify(warm.body).includes(text));
+
+        it("is not sent again after an out-of-character question is deleted", async () => {
+            const { chaId } = await setUp();
+            await send(chaId);
+            await askOoc(chaId);
+            expect(await renewalsWith("Why?", WARM_WAIT_MS)).toEqual([true]);
+            await chatOps(chaId, { op: "meta", mergeUnset: { oocLog: ["q"] } });
+            expect(await renewalsWith("Why?", QUIET_WAIT_MS)).toEqual([]);
+        });
+
+        it("is not sent again after a picture is deleted", async () => {
+            routeAnthropic();
+            await writeSecret({ kind: "flat", field: "claudeAPIKey" }, "fake-default");
+            const { chaId } = await setUp({ modelId: "claude-sonnet-4-5-20250929", credentialId: undefined });
+            const file = path.join(rootDir, "save", "assets", "kite.png");
+            mkdirSync(path.dirname(file), { recursive: true });
+            writeFileSync(file, Buffer.from(PNG, "base64"));
+            const data = { name: "kite", ext: "png", type: "image", asset: "assets/kite.png", width: 1, height: 1 };
+            const picture = { kind: "inlays", id: "kite" };
+            const { body: saved } = await batch({ ops: [{ ...picture, baseRevision: null, data }] });
+            await send(chaId, "See {{inlay::kite}}");
+            await send(chaId, "Next.");
+            expect(await renewalsWith(PNG, WARM_WAIT_MS)).toEqual([true]);
+            const baseRevision = saved.results[0].revision;
+            expect((await batch({ ops: [{ ...picture, baseRevision, delete: true }] })).status).toBe(200);
+            expect(await renewalsWith(PNG, QUIET_WAIT_MS)).toEqual([]);
+        });
     });
 
     it("is not sent again when a streamed reply registered it", async () => {
