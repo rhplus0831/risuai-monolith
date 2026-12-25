@@ -92,8 +92,11 @@ export function guardedChanges(kind: RecordKind, record: Fields, stored?: Fields
         const known = new Set([...allows(held), ...allows(before)]);
         if (wanted.every((each) => known.has(each))) return [];
         const path = kind === "persona" ? `embeddedModule.${field}` : field;
+        // An answer counts for the record that this id finds, not for what else a plugin writes into one. A new record
+        // can come without an id: its name goes in quotes, as it can be the id of another one.
+        const id = kind === "character" ? record.chaId : record.id;
         return {
-            what: `${kind} ${record.chaId || record.id || record.name}.${path}`,
+            what: `${kind} ${typeof id === "string" && id ? id : JSON.stringify(record.name)}.${path}`,
             value: scripts ? "" : JSON.stringify(wanted),
             text: text(short(String(stored?.name ?? record.name ?? "")), value),
             undo: () => {

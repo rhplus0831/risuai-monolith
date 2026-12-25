@@ -1388,6 +1388,19 @@ describe("Low Level Access and tool servers in a plugin's save", () => {
         expect(asked()).toEqual([lowLevel("Module off"), toolServer("Module new")]);
     });
 
+    it("still asks about a record after a Yes for a new one that has no id and is named like its id", async () => {
+        const api = await guarded();
+        const { modules } = await api.getDatabase(["modules"]);
+        const on = { lowLevelAccess: true };
+        const more = Array.from({ length: 7 }, (_, i) => module(`new ${i}`, on));
+        await api.setDatabaseLite({
+            modules: [{ name: "off", description: "", ...on }, ...more, { ...modules[0], ...on }, modules[1]],
+        });
+        expect(stored("off").lowLevelAccess).toBe(true);
+        expect(confirm).toHaveBeenCalledTimes(2);
+        expect(asked()).toEqual([lowLevel("Module off")]);
+    });
+
     it("asks nothing to turn off, to remove, to enable, or to hand back", async () => {
         const api = await guarded();
         const db = await api.getDatabase(["modules", "personas"]);
@@ -1504,6 +1517,28 @@ describe("Low Level Access and tool servers in a plugin's save", () => {
             expect(confirm).toHaveBeenCalledTimes(2);
             expect(asked()).toEqual([scripts("Alice")]);
         });
+
+        it.each(["modules", "personas"] as const)(
+            "in %s keep the answer for each entry apart, whatever `chaId` the plugin writes into it",
+            async (key) => {
+                const own = { ...access, trigger: lua("old") };
+                const entry = (id: string) => (key === "modules" ? module(id, own) : persona(id, own));
+                const scriptsOf = (list: any[]) => list.map((each) => each.embeddedModule ?? each);
+                const api = await guarded({ [key]: [entry("one"), entry("two")] });
+                async function change(index: number, chaId: string) {
+                    const db = await api.getDatabase([key]);
+                    db[key][index].chaId = chaId;
+                    scriptsOf(db[key])[index].trigger = lua("new");
+                    await api.setDatabaseLite(db);
+                }
+                await change(0, "same");
+                confirm.mockResolvedValue(false);
+                await change(1, "same");
+                await change(1, "another");
+                expect(scriptsOf(settings[key]!).map(({ trigger }) => trigger)).toEqual([lua("new"), lua("old")]);
+                expect(confirm).toHaveBeenCalledTimes(2);
+            },
+        );
 
         it("are left to their setter when they are no JSON data, and the rest is saved", async () => {
             const api = await withScripts();
