@@ -2,6 +2,10 @@ import { expectNoChatWork } from "./expectNoChatWork";
 import { expectedRemoval, expectedTextEdit } from "./expectedTextEdit";
 import { tick } from "svelte";
 import { describe, expect, it, vi } from "vitest";
+import type { ChatOp } from "../../../../shared/chats.ts";
+import type { Message } from "../../../../shared/database.ts";
+import { sumFigures } from "../../../../shared/llm/usage.ts";
+import { messageFigures } from "../../../../shared/rerollCandidates.ts";
 import { m, recoverOldDelete, refK } from "./mutationStoresHarness";
 import {
     B,
@@ -880,6 +884,113 @@ describe("a refused edit of the locked message is dropped", () => {
         expect(fake.texts("c", "k")).toEqual(["A", "FINAL", "C"]);
         expect(text("b")).toBe("FINAL");
         expect(fake.batchCount()).toBe(1);
+    });
+
+    // Undo Reroll swaps the last reply for the one it had replaced, which then holds what the leaving one had cost.
+    describe("Undo Reroll of a reply that another device continues", () => {
+        const figures = (tokens: number) => ({
+            usage: {
+                inputTokens: tokens,
+                uncachedInputTokens: tokens,
+                cacheReadTokens: 0,
+                outputTokens: 0,
+                totalTokens: tokens,
+                calls: 1,
+                source: "provider" as const,
+            },
+        });
+        const reply = (id: string, text: string, tokens: number, discarded?: number): Message => ({
+            ...m(id, text, "char"),
+            generationInfo: figures(tokens),
+            scriptstateCheckpoint: { before: {}, after: { $last: id } },
+            ...(discarded ? { discarded: figures(discarded) } : {}),
+        });
+
+        /** `k` ends in `r3`, the third reply to its last message, and the lock of its Continue has not reached this tab. */
+        async function thirdReply() {
+            const booted = await boot();
+            const { fake, chat } = booted;
+            const last = reply("r3", "Third.", 400, 300);
+            const store = (ops: ChatOp[], jobToken?: string) =>
+                fake.store.applyChanges(
+                    { chats: [{ characterId: "c", chatId: "k", baseRevision: fake.chat("c", "k")!.revision, ops }] },
+                    { epoch: fake.store.epoch(), ...(jobToken ? { jobToken } : {}) },
+                );
+            store([
+                { op: "append", messages: [last], anchor: { end: true } },
+                { op: "meta", merge: { scriptstate: { $last: "r3" } } },
+            ]);
+            const { revision, data } = fake.chat("c", "k")!;
+            chat.hydrateChat({ characterId: "c", id: "k", revision, data });
+            const { createRerollHistory } = await import("../../process/rerollHistory");
+            const history = createRerollHistory();
+            history.begin(refK, "c", [
+                { ...m("n", "A note", "char"), isComment: true },
+                reply("r1", "First reply,\n\nin two parts.", 100),
+                m("s", "A line of a script", "char"),
+            ]);
+            history.record(refK, "c", [reply("r2", "<Thoughts>\nHm.\n</Thoughts>\n\nSecond.", 200, 100)]);
+            history.record(refK, "c", chat.findChat(refK)!.message.slice(-1));
+            fake.lock!.addToken("T");
+            fake.lock!.acquire({ ...B, messageId: "r3" }, { jobId: "J", generationId: "g1", token: "T" });
+            /** The job's end: the longer reply, with one more request. */
+            const finish = async () => {
+                store(
+                    [
+                        { op: "setMessage", message: { ...last, data: "Third, longer.", ...paid(1200) } },
+                        { op: "meta", merge: { scriptstate: { $last: "r3, longer" } } },
+                    ],
+                    "T",
+                );
+                fake.lock!.endJob("T");
+                await vi.advanceTimersByTimeAsync(8000);
+            };
+            const paid = (tokens: number) => ({ generationInfo: figures(tokens) });
+            const cost = () => sumFigures(fake.chat("c", "k")!.data.message.flatMap(messageFigures)).usage?.inputTokens;
+            return { ...booted, history, finish, cost };
+        }
+        /** The notices about the chat, without the one about the running job. */
+        const notices = () =>
+            alerts.normal.mock.calls.map(([value]) => value).filter((value) => value !== "generating");
+
+        it.each([
+            { presses: 1, back: "Second." },
+            { presses: 2, back: "First reply, in two parts." },
+        ])(
+            "after $presses press(es): the reply that was to come back is named and not added",
+            async ({ presses, back }) => {
+                const { fake, sync, chat, history, ids, finish, cost } = await thirdReply();
+                for (let i = 0; i < presses; i++) expect(history.back(refK)).toBe(true);
+                await expect(sync.flushResources()).resolves.toEqual({ discarded: ["chats/c/k"], refused: [] });
+                expect(notices()).toEqual([
+                    expect.stringMatching(
+                        new RegExp(`^Not saved in K:\\n- Reply brought back: ${back}\\n\\nCopy it now:\\n`),
+                    ),
+                ]);
+                expect(chat.hasUnsavedChatWork()).toBe(false);
+                await finish();
+                expect(fake.texts("c", "k")).toEqual(["A", "B", "C", "Third, longer."]);
+                expect(ids()).toEqual(["a", "b", "c", "r3"]);
+                expect(fake.chat("c", "k")!.data.scriptstate).toEqual({ $last: "r3, longer" });
+                // Every request once: 1200 for the reply and 300 for the two that it replaced.
+                expect(cost()).toBe(1500);
+                expect(notices()).toHaveLength(1);
+                expect(fake.batchCount()).toBe(1);
+            },
+        );
+
+        it("keeps what was typed after the press", async () => {
+            const { fake, sync, chat, history, finish, cost } = await thirdReply();
+            expect(history.back(refK)).toBe(true);
+            chat.appendMessage(refK, m("typed", "My next line"));
+            chat.setMessageText(refK, "a", "Also mine");
+            await expect(sync.flushResources()).rejects.toThrow(/still being generated/);
+            await finish();
+            expect(fake.texts("c", "k")).toEqual(["Also mine", "B", "C", "Third, longer.", "My next line"]);
+            expect(fake.chat("c", "k")!.data.scriptstate).toEqual({ $last: "r3, longer" });
+            expect(cost()).toBe(1500);
+            expect(chat.hasUnsavedChatWork()).toBe(false);
+        });
     });
 
     describe("the reroll's rollback (`restoreUnsentRemoval`)", () => {

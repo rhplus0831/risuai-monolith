@@ -56,12 +56,14 @@ vi.mock("src/lang", () => ({
             recovered: "See Recovered changes",
             notKept: (text: string) => `Copy it now:\n${text}`,
             messageText: "Message text",
+            returnedReply: "Reply brought back",
             deletion: "Message deletion",
             localLore: "Chat lorebook",
             hypaV3Data: "HypaV3 memory",
             other: "Other changes",
         },
         chatLoreOverrides: { title: "Overrides", unnamedEntry: "Unnamed entry", unnamedFolder: "Unnamed folder" },
+        authorNote: "Author's note",
     },
     changeLanguage: vi.fn(),
 }));
@@ -707,6 +709,75 @@ describe("the reload notice", () => {
                     [expect.stringContaining("See Recovered changes")],
                     ["Copy it now:\nMine"],
                 ]);
+            } finally {
+                sync.stopResourceSync();
+                await journal.close();
+            }
+        },
+    );
+
+    it.each(["is continuing", "has continued"])(
+        "names the reply that Undo Reroll was to bring back when another device %s the shown one",
+        async (state) => {
+            const { booted, journal } = await bootWithJournal();
+            const { chat, fake, sync } = booted;
+            try {
+                const paid = (totalUsd: number) => ({
+                    cost: { totalUsd, inputUsd: 0, cacheReadUsd: 0, outputUsd: 0, pricingSource: "provider" as const },
+                });
+                const store = (ops: any[]) => {
+                    const { revision } = fake.chat("c", "k")!;
+                    fake.chatBatch([{ characterId: "c", chatId: "k", baseRevision: revision, ops }]);
+                };
+                const reply = (id: string, data: string, usd: number) => ({
+                    ...m(id, data, "char"),
+                    generationInfo: paid(usd),
+                    scriptstateCheckpoint: { before: {}, after: { $last: id } },
+                });
+                const second = { ...reply("r2", "Second", 2), discarded: paid(1) };
+                store([
+                    { op: "append", messages: [second], anchor: { end: true } },
+                    { op: "meta", merge: { scriptstate: { $last: "r2" } } },
+                ]);
+                const { revision, data } = fake.chat("c", "k")!;
+                chat.hydrateChat({ characterId: "c", id: "k", revision, data });
+                const { createRerollHistory } = await import("../../process/rerollHistory");
+                const history = createRerollHistory();
+                history.record(refK, "c", [reply("r1", `She looked up.\n\n${"And up. ".repeat(9)}`, 1)]);
+                history.record(refK, "c", [second]);
+                if (state === "is continuing") {
+                    fake.lock!.addToken("T");
+                    fake.lock!.acquire({ ...B, messageId: "r2" }, { jobId: "J", generationId: "g1", token: "T" });
+                } else {
+                    store([{ op: "setText", id: "r2", text: "Second, longer" }]);
+                }
+                expect(history.back(refK)).toBe(true);
+                // Written into the op that puts the variables of the first reply back.
+                chat.setChatMeta(refK, { note: "My note" });
+                expect((await sync.flushResources()).discarded).toEqual(["chats/c/k"]);
+                expect(alerts.normal.mock.calls.map(([text]) => text).filter((text) => text !== "generating")).toEqual([
+                    "Not saved in K:\n- Reply brought back: She looked up. And up. And up. And up. A…\n- Author's note See Recovered changes",
+                ]);
+                await vi.advanceTimersByTimeAsync(3000);
+                expect(fake.texts("c", "k").slice(3)).toEqual([
+                    state === "is continuing" ? "Second" : "Second, longer",
+                ]);
+                expect(fake.chat("c", "k")!.data.scriptstate).toEqual({ $last: "r2" });
+                const [draft] = await journal.listDrafts();
+                expect(draft).toMatchObject({
+                    target: "c\0k",
+                    layers: {
+                        resend: {
+                            value: {
+                                ops: [
+                                    { op: "remove" },
+                                    { op: "append", messages: [{ chatId: "r1" }] },
+                                    { op: "meta", set: { note: "My note" }, merge: { scriptstate: { $last: "r1" } } },
+                                ],
+                            },
+                        },
+                    },
+                });
             } finally {
                 sync.stopResourceSync();
                 await journal.close();

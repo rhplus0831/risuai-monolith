@@ -206,6 +206,8 @@ wrappers.
   named-message discard and `JOB_RETRY_MS` retry rules shared with `recoverChatConflicts` and `dropLockedEdits`.
   `chatGenerating` shows once per episode. The server's message ids also cover edits sent before the
   [feed lock](live-updates.md#feed-locks) arrives or while an observer has no local job lock.
+- Undo Reroll of a locked reply falls as a whole (`replySwaps`), and a notice names the reply that was to come back. It
+  holds what the locked one [had cost](chat-metadata.md#messages), which would count twice, and brings older variables.
 
 ### Record hydration
 

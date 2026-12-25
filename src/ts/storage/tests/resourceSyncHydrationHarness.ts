@@ -23,6 +23,7 @@ export function createHydrationLanguageMock() {
                 recovered: "See Recovered changes",
                 notKept: (text: string) => `Copy it now:\n${text}`,
                 messageText: "Message text",
+                returnedReply: "Reply brought back",
                 deletion: "Message deletion",
                 localLore: "Chat lorebook",
                 hypaV3Data: "HypaV3 memory",

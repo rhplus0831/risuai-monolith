@@ -2152,6 +2152,7 @@ export const languageEnglish = {
         notKept: (text: string) =>
             `Your text is only in this notice now. Copy it before you dismiss the notice:\n\n${text}`,
         messageText: "Message text",
+        returnedReply: "Reply brought back",
         deletion: "Message deletion",
         localLore: "Chat lorebook",
         hypaV3Data: "HypaV3 memory",

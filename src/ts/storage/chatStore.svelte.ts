@@ -77,6 +77,8 @@ import {
     type ChatTranslationFields,
 } from "../../../shared/translation/chatSettings.ts";
 import { normalizeCandidateFields, selectCandidateChange } from "../../../shared/rerollCandidates.ts";
+import { visibleResponseText } from "../../../shared/llm/responseChecks.ts";
+import { truncateGraphemes } from "../../../shared/notifications.ts";
 import { textHash } from "../../../shared/textHash.ts";
 import { translationSourceHash } from "../../../shared/translation/hash.ts";
 import { dropInvalidTranslation, isMessageTranslation } from "../../../shared/translation/messageTranslation.ts";
@@ -8010,11 +8012,12 @@ export function recoverChatConflicts(
             quarantineChat(group, language.chatRecoveryExpired);
             continue;
         }
+        const ref = { chaId: group.characterId, chatId: group.chatId };
         if (generating.has(group.key)) {
             const outcome = dropLockedEdits(group, new Set(lockedMessages.get(group.key) ?? []));
-            if (outcome.dropped) {
-                reloaded = true;
-            }
+            // Lost edits of the locked reply get the general notice. A reply that was to come back is named.
+            if (replySwaps(outcome.refused).size > 0) noteRefusedOps(ref, outcome.refused);
+            else if (outcome.refused.length > 0) reloaded = true;
             if (outcome.kept.length > 0) {
                 // Refused, so not applied (the server answers a known id before the lock check):
                 // no longer in doubt, and a new id once its ops changed.
@@ -8036,7 +8039,6 @@ export function recoverChatConflicts(
             retry.push(group);
             continue;
         }
-        const ref = { chaId: group.characterId, chatId: group.chatId };
         const create = group.ops[0]?.op === "create";
         if (server.revision !== null) installChatTrashState(ref, server.revision, server.trashedAt);
         // A refused hard delete (`useTrash`) keeps the chat at its server position, which a
@@ -8138,6 +8140,8 @@ export function recoverChatConflicts(
 const refusedChanges: string[] = [];
 /** How much refused text a notice carries when nothing else keeps it. */
 const MAX_REFUSED_TEXT = 2000;
+/** How many characters of a reply name it in a notice. */
+const MAX_REPLY_LABEL = 40;
 
 /** The notices that name the changes refused since the last call. */
 export function takeRefusedChanges(): string[] {
@@ -8161,11 +8165,15 @@ function changedLoreLabels(chaId: string, op: Extract<ChatOp, { op: "patchLore" 
     });
 }
 
-/** What the notice calls refused work, by chat field (`data`: a message's text) or op. Work without a title is another change. */
+/**
+ * What the notice calls refused work, by chat field (`data`: a message's text), op or swap (`returnedReply`, see
+ * `replySwaps`). Work without a title is another change.
+ */
 const refusedTitles: Record<string, () => string> = {
     localLore: () => language.chatChangesRefused.localLore,
     loreOverrides: () => language.chatLoreOverrides.title,
     data: () => language.chatChangesRefused.messageText,
+    returnedReply: () => language.chatChangesRefused.returnedReply,
     remove: () => language.chatChangesRefused.deletion,
     note: () => language.authorNote,
     name: () => language.openChat.name,
@@ -8280,13 +8288,30 @@ function noteRefusedChanges(ref: ChatRef, group?: SentChatGroup): boolean {
 
 function noteRefusedOps(ref: ChatRef, ops: readonly ChatOp[]): boolean {
     const lore = ops.filter((op) => op.op === "patchLore");
-    const fields = new Set(ops.flatMap(refusedFields));
+    const swaps = replySwaps(ops);
+    const returning = [...swaps.values()].flat();
+    const fields = new Set(
+        ops.flatMap((op) => {
+            if (swaps.has(op)) return "returnedReply";
+            // The title of the reply covers its variables, but not a field folded into their op since.
+            const ofReply = returning.includes(op) ? ["append", "scriptstate"] : [];
+            return refusedFields(op).filter((field) => !ofReply.includes(field));
+        }),
+    );
+    // After several swaps only the last reply was on screen.
+    const shown = returning
+        .flatMap((op) => (op.op === "append" ? op.messages : []))
+        .findLast((message) => message.discarded);
+    const reply = visibleResponseText(shown?.data ?? "")
+        .replace(/\s+/g, " ")
+        .trim();
     // The version picker sets the greeting along with the version.
     if (fields.has("characterVersionId")) fields.delete("fmIndex");
     const lines = Object.keys(refusedTitles)
         .filter((field) => fields.delete(field))
         .map((field) => {
             const title = refusedTitles[field]();
+            if (field === "returnedReply" && reply) return `${title}: ${truncateGraphemes(reply, MAX_REPLY_LABEL)}`;
             const patches = lore.filter((op) => op.field === field);
             // An entry typed into over several patches counts once, under its last label.
             const labels = [...new Set(new Map(patches.flatMap((op) => changedLoreLabels(ref.chaId, op))).values())];
@@ -8391,9 +8416,52 @@ function targetsLocked(op: ChatOp, locked: ReadonlySet<string>): boolean {
 }
 
 /**
+ * The swaps of Undo Reroll in `ops`: the removal of a reply → the ops right after it, which bring an earlier turn back
+ * with its variables. A reply of that turn holds what the removed one had cost.
+ */
+function replySwaps(ops: readonly ChatOp[]): Map<ChatOp, ChatOp[]> {
+    const swaps = new Map<ChatOp, ChatOp[]>();
+    ops.forEach((removal, index) => {
+        if (removal.op !== "remove") return;
+        const turn: Message[] = [];
+        let end = index + 1;
+        for (let op = ops[end]; op?.op === "append"; op = ops[++end]) {
+            const { anchor } = op;
+            if (turn.length > 0 && !("after" in anchor && turn.some(({ chatId }) => chatId === anchor.after))) break;
+            turn.push(...op.messages);
+        }
+        if (!turn.some(({ discarded }) => discarded)) return;
+        const next = ops[end];
+        if (next?.op === "meta" && (next.merge?.scriptstate || next.mergeUnset?.scriptstate)) end += 1;
+        swaps.set(removal, ops.slice(index + 1, end));
+    });
+    return swaps;
+}
+
+/**
+ * The ops that fall with the `locked` messages: the by-id edits of those, and a swap that takes one of them away, with
+ * the edits of the returning turn since. Beside the locked reply, what that one had cost would count twice, and the
+ * variables of the other would replace its own.
+ */
+function opsLostWith(ops: readonly ChatOp[], locked: ReadonlySet<string>): Set<ChatOp> {
+    const swaps = replySwaps(ops);
+    const lost = new Set<ChatOp>();
+    const gone = new Set(locked);
+    for (const op of ops) {
+        if (!targetsLocked(op, gone)) continue;
+        lost.add(op);
+        for (const returning of swaps.get(op) ?? []) {
+            lost.add(returning);
+            if (returning.op === "append") for (const { chatId } of returning.messages) gone.add(chatId!);
+        }
+    }
+    return lost;
+}
+
+/**
  * A group the server refused because a generation job owns messages it touches (`locked`, the
- * conflict's `messageIds`): its by-id edits of those messages, and those of the chat's newer unsent
- * work, are dropped, since a retry after the job would land over the finished reply. They count as
+ * conflict's `messageIds`): what falls with those messages (`opsLostWith`), also of the chat's newer unsent
+ * work, is dropped, since a retry after the job would land over the finished reply. It counts as
  * discarded (the flush report and the reload notice), and the chat is marked stale, so it is read
  * whole once its remaining work has landed (the mirror then shows the server's message again; the
  * split itself leaves the held revision unchanged). Everything else (chat-level ops, a multi-id `remove`,
@@ -8405,18 +8473,17 @@ function targetsLocked(op: ChatOp, locked: ReadonlySet<string>): boolean {
 function dropLockedEdits(
     group: SentChatGroup,
     locked: ReadonlySet<string>,
-): { kept: ChatOp[]; dropped: boolean; waiting: boolean } {
+): { kept: ChatOp[]; refused: ChatOp[]; waiting: boolean } {
     const newer = pending.get(group.key);
-    const filtered = group.ops.filter((op) => !targetsLocked(op, locked));
-    const kept = filtered.length === group.ops.length ? group.ops : filtered;
-    const newerKept = newer?.ops.filter((op) => !targetsLocked(op, locked)) ?? [];
-    const dropped = kept.length < group.ops.length || (newer !== undefined && newerKept.length < newer.ops.length);
-    if (!dropped) {
-        return { kept: group.ops, dropped: false, waiting: true };
+    const lost = opsLostWith([...group.ops, ...(newer?.ops ?? [])], locked);
+    if (lost.size === 0) {
+        return { kept: group.ops, refused: [], waiting: true };
     }
+    const removed = group.ops.filter((op) => lost.has(op));
+    const kept = removed.length === 0 ? group.ops : group.ops.filter((op) => !lost.has(op));
+    const newerKept = newer?.ops.filter((op) => !lost.has(op)) ?? [];
     if (conflictListener) {
-        const removed = group.ops.filter((op) => targetsLocked(op, locked));
-        const removedPending = newer?.ops.filter((op) => targetsLocked(op, locked)) ?? [];
+        const removedPending = newer?.ops.filter((op) => lost.has(op)) ?? [];
         conflictListener({
             scope: "chat",
             target: group.key,
@@ -8448,7 +8515,7 @@ function dropLockedEdits(
             settleKey(group.key, newer.seq);
         }
     }
-    return { kept, dropped: true, waiting: kept.length > 0 || pending.has(group.key) };
+    return { kept, refused: [...lost], waiting: kept.length > 0 || pending.has(group.key) };
 }
 
 /**
