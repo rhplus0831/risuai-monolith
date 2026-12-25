@@ -734,6 +734,25 @@ describe("files in a plugin's window", () => {
         expect(restart).toHaveBeenCalledTimes(1);
     });
 
+    it("appear in a window opened a few seconds after it was closed, as the notice says, so that a plugin can save first", async () => {
+        const { api } = await startPlugin("script-window-again");
+        const [frame] = frames;
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        onTestFinished(() => void vi.useRealTimers());
+        api.showContainer();
+        frame.refuse("https://cdn.example.com");
+        await vi.waitFor(() => expect(alertToast).toHaveBeenCalledOnce());
+        expect(vi.mocked(alertToast).mock.calls[0][0]).toMatch(/cdn\.example\.com.* wait a few seconds /);
+        // Opened again too early, the window keeps its old frame until it has been closed for that long.
+        for (const closed of [2_500, 3_000]) {
+            api.hideContainer();
+            expect(restart).not.toHaveBeenCalled();
+            await vi.advanceTimersByTimeAsync(closed);
+            if (closed < 3_000) api.showContainer();
+        }
+        expect(restart).toHaveBeenCalledOnce();
+    });
+
     it("ask at most five times in a page load, and never for a server that no answer could allow", async () => {
         confirm.mockResolvedValue(false);
         const { plugin } = await startPlugin("script-many-servers");

@@ -1282,7 +1282,7 @@ export const languageKorean = {
         `플러그인 "${plugin}"이(가) "${host}" 서버에 연결하려고 합니다. 요청을 보내거나 이미지, 글꼴, 소리, 코드를 불러올 때 필요합니다.\n\n보내는 내용에 채팅이 포함될 수 있습니다. 이 서버에서 불러온 코드는 플러그인에 허용된 모든 일을 할 수 있습니다.\n\n이 서버를 허용할까요?`,
     pluginStyleConsent: (plugin: string, setting: string, host: string) =>
         `플러그인 "${plugin}"이(가) ${setting}에 "${host}" 서버의 이미지나 글꼴 같은 파일을 넣으려고 합니다. 그러면 모든 기기가 이 서버에 연결합니다.\n\n보내는 내용에 채팅이 포함될 수 있습니다. 허용하면 플러그인이 코드를 불러오는 등 다른 방법으로도 이 서버에 연결할 수 있습니다.\n\n이 서버를 허용할까요?`,
-    pluginFilesLater: "이 창이 {host}에서 불러오는 내용은 창을 다음에 열 때 표시됩니다.",
+    pluginFilesLater: "이 창이 {host}에서 불러오는 내용을 보려면 창을 닫고 몇 초 기다린 뒤 다시 열어 주세요.",
     pluginGuardedConsent: (plugin: string, changes: string) =>
         `플러그인 "${plugin}"이(가) 따로 동의가 필요한 변경을 하려고 합니다.\n\n${changes}\n\n허용할까요? NO를 누르면 이 변경만 빼고 저장합니다.`,
     pluginGuardedMore: (count: number) => `그 외 ${count}개는 이어서 묻습니다.`,

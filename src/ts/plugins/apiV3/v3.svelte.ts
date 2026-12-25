@@ -1852,7 +1852,7 @@ function restartForMore() {
 
 /**
  * Restarts the plugins for what was allowed meanwhile, once no plugin window and no question is open. The wait lets a
- * plugin save what it saves as it closes its window.
+ * plugin save what it saves as it closes its window; `pluginFilesLater` tells the person to wait as well.
  */
 function makeNewFrames() {
     clearTimeout(newFramesTimer);

@@ -1260,7 +1260,7 @@ export const languageEnglish = {
         `Plugin "${plugin}" wants to connect to "${host}", for example to send requests or load pictures, fonts, sounds or code.\n\nWhat it sends can include your chats. Code from this server can do everything the plugin is allowed to do.\n\nAllow this server?`,
     pluginStyleConsent: (plugin: string, setting: string, host: string) =>
         `Plugin "${plugin}" wants to add files from "${host}" to ${setting}, for example pictures or fonts. All your devices then connect to this server.\n\nWhat they send can include your chats. Yes also lets the plugin connect to this server in other ways, for example to load code.\n\nAllow this server?`,
-    pluginFilesLater: "What this window loads from {host} appears the next time you open it.",
+    pluginFilesLater: "To see what this window loads from {host}, close it, wait a few seconds and open it again.",
     pluginGuardedConsent: (plugin: string, changes: string) =>
         `Plugin "${plugin}" wants to make changes that need your agreement:\n\n${changes}\n\nAllow them? If you answer No, only these changes are left out.`,
     pluginGuardedMore: (count: number) => `and ${count} more, which you are asked about next`,
