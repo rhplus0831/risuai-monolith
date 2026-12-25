@@ -478,11 +478,11 @@ describe("one chat's trouble does not block the rest", () => {
                 expect(fake.record("characterOrder", "main")!.data).toEqual(order);
                 expect(characters().map(({ chaId }) => chaId)).toEqual(["c", "new"]);
                 expect(chat.findChat({ chaId: "new", chatId: "first" })!.message).toHaveLength(2);
-                expect((await drafts()).map(({ target }) => target)).toEqual(
-                    theirOrder ? ["characterOrder\0main"] : [],
-                );
+                const filed = await drafts();
+                expect(filed.map(({ target }) => target)).toEqual(theirOrder ? ["characterOrder\0main"] : []);
                 expect(alerts.error).not.toHaveBeenCalled();
-                expect(alerts.normal.mock.calls).toEqual(theirOrder ? [["reloaded"]] : []);
+                expect(alerts.normal).not.toHaveBeenCalled();
+                for (const draft of filed) expect(await noticed(draft)).toBeNull();
             }),
     );
 
@@ -822,6 +822,13 @@ const saveElsewhere = (fake: StoreBackedServer, set: Partial<Chat>) =>
         { characterId: "c", chatId: "k", baseRevision: fake.chat("c", "k")!.revision, ops: [{ op: "meta", set }] },
     ]);
 
+/** What the notice with Review names of the refused change in `draft`; null for other data than a chat. */
+async function noticed({ id }: DraftEntry) {
+    // Nothing is told in a second notice.
+    expect(alerts.normal).not.toHaveBeenCalled();
+    return (await import("../../alert")).refusedDrafts.get(id);
+}
+
 /** Runs a test in a browser that files refused changes, which `drafts` lists. */
 async function withRecoveredChanges(
     run: (tab: Awaited<ReturnType<typeof boot>> & { drafts: () => Promise<DraftEntry[]> }) => Promise<void>,
@@ -895,14 +902,17 @@ describe("chat text of a tab that is behind another device", () => {
                 expect(stored(fake).memos).toEqual({ plot: memo("Theirs"), cast: memo("Cast, theirs") });
                 expect(result.discarded).toEqual(["chats/c/k"]);
                 expect(chat.findChat(refK)!.memos).toEqual(stored(fake).memos);
-                expect(alerts.normal.mock.calls).toEqual([["Not saved in K:\n- Memos See Recovered changes"]]);
 
                 const [draft, ...more] = await drafts();
                 expect(more).toEqual([]);
+                expect(await noticed(draft)).toEqual({ chat: "K", changes: ["Memos"] });
                 const { applyRecoveryDraft, recoveryDraftReplacements } = await import("../journalRecovery");
                 const { units, names } = await recoveryDraftReplacements(draft);
                 expect(names).toEqual(["Memos: Theirs"]);
+                await (await import("../recoveryDrafts.svelte")).recoveryDrafts.refresh();
+                expect(await noticed(draft)).toBeDefined();
                 expect(await applyRecoveryDraft(draft, units)).toEqual({ skipped: [] });
+                expect(await noticed(draft)).toBeUndefined();
                 const applied = { ...memo("Mine"), updatedAt: 2 };
                 expect(stored(fake).memos).toEqual({ plot: applied, cast: memo("Cast, theirs") });
                 expect(await drafts()).toEqual([]);
@@ -926,10 +936,10 @@ describe("chat text of a tab that is behind another device", () => {
             expect(fake.texts("c", "k")).toEqual(["A", "B", "Rerolled there"]);
             expect(result.discarded).toEqual(["chats/c/k"]);
             expect(chat.findChat(refK)!.message.map((message) => message.data)).toEqual(["A", "B", "Rerolled there"]);
-            expect(alerts.normal.mock.calls).toEqual([["Not saved in K:\n- Message deletion See Recovered changes"]]);
 
             const [draft, ...more] = await drafts();
             expect(more).toEqual([]);
+            expect(await noticed(draft)).toEqual({ chat: "K", changes: ["Message deletion"] });
             const { applyRecoveryDraft } = await import("../journalRecovery");
             expect(await applyRecoveryDraft(draft)).toEqual({ skipped: ["remove: c"] });
             expect(fake.texts("c", "k")).toEqual(["A", "B", "Rerolled there"]);
@@ -1197,12 +1207,10 @@ describe("HypaV3 memory of a tab that is behind another device", () => {
             expect(stored(fake).hypaV3Data).toEqual(corrected);
             expect(result).toEqual({ discarded: ["chats/c/k"], refused: [] });
             expect(chat.findChat(refK)!.hypaV3Data).toEqual(corrected);
-            expect(alerts.normal.mock.calls).toEqual([
-                ["Not saved in K:\n- Author's note\n- HypaV3 memory See Recovered changes"],
-            ]);
 
             const [draft, ...more] = await drafts();
             expect(more).toEqual([]);
+            expect(await noticed(draft)).toEqual({ chat: "K", changes: ["Author's note", "HypaV3 memory"] });
             const { applyRecoveryDraft } = await import("../journalRecovery");
             expect(await applyRecoveryDraft(draft)).toEqual({ skipped: ["meta: hypaV3Data"], kept: true });
             expect(stored(fake)).toMatchObject({ note: "Typed in the same chat", hypaV3Data: corrected });
@@ -1391,13 +1399,11 @@ describe("lorebook changes of a tab that is behind another device", () => {
                 const result = await sync.flushResources();
                 expect(stored(fake).localLore).toEqual(elsewhere);
                 expect(result).toEqual({ discarded: ["chats/c/k"], refused: [] });
-                expect(alerts.normal.mock.calls).toEqual([
-                    ["Not saved in K:\n- Chat lorebook: Dragon See Recovered changes"],
-                ]);
                 flushSync();
                 expect(editor.value).toEqual(elsewhere);
 
                 const [draft, ...more] = await drafts();
+                expect(await noticed(draft)).toEqual({ chat: "K", changes: ["Chat lorebook: Dragon"] });
                 expect(more).toEqual([]);
                 const { applyRecoveryDraft, recoveryDraftReplacements } = await import("../journalRecovery");
                 const { units, names } = await recoveryDraftReplacements(draft);

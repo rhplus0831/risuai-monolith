@@ -1,6 +1,6 @@
 import { downloadFile } from "../globalApi.svelte";
 import { language } from "src/lang";
-import { alertConfirm, alertError } from "../alert";
+import { alertConfirm, alertError, refusedDrafts } from "../alert";
 import { chatReadRevision, heldMessageById } from "./chatStore.svelte";
 import { JOURNAL_ENTRY_TTL_MS, pageDraftJournal, type ComposerRecovery, type DraftEntry } from "./draftJournal";
 import { isJournalEligible } from "./journalEligibility";
@@ -115,6 +115,12 @@ $effect.root(() => {
     });
 });
 
+/** Lists `rows`. The notice of a refused change ends with its draft. */
+function list(rows: DraftEntry[]) {
+    for (const { id } of drafts) if (!rows.some((row) => row.id === id)) refusedDrafts.delete(id);
+    drafts = rows;
+}
+
 function expire() {
     now = Date.now();
     for (const [id, attempt] of recoveryApplyAttempts) {
@@ -122,7 +128,7 @@ function expire() {
     }
     // Keep the dialog's rows stable when only the remaining time changed.
     const live = drafts.filter((entry) => entry.createdAt + JOURNAL_ENTRY_TTL_MS > now);
-    if (live.length !== drafts.length) drafts = live;
+    if (live.length !== drafts.length) list(live);
     const needsExpiry = drafts.length > 0 || recoveryApplyAttempts.size > 0;
     if (needsExpiry && timer === undefined) timer = setInterval(expire, 60_000);
     if (!needsExpiry && timer !== undefined) {
@@ -169,7 +175,7 @@ export const recoveryDrafts = {
                     }),
                 ),
         );
-        drafts = eligible.sort(inOrder);
+        list(eligible.sort(inOrder));
         expire();
     },
     async refresh() {
@@ -216,7 +222,7 @@ export const recoveryDrafts = {
         forgetRecoveryAttempt(id);
         const removed = drafts.find((entry) => entry.id === id);
         refreshVersion += 1;
-        drafts = drafts.filter((entry) => entry.id !== id);
+        list(drafts.filter((entry) => entry.id !== id));
         expire();
         if (removed?.scope === "composer")
             (await import("../process/composerDrafts.svelte")).releaseRecoveredSend(removed);

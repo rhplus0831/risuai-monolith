@@ -284,9 +284,16 @@ export async function session(context: BrowserContext, baseURL: string): Promise
         async observations() {
             return guard(() =>
                 page.evaluate(async () => {
-                    const { chatDiscardsSince } = await import("/src/ts/storage/chatStore.svelte.ts");
+                    const { chatDiscardsSince, refusedNotice } = await import("/src/ts/storage/chatStore.svelte.ts");
+                    const { refusedDrafts } = await import("/src/ts/alert.ts");
                     const { reloads, alerts, discardStart } = window.__multiClient;
-                    return { reloads, alerts, discards: chatDiscardsSince(discardStart).map((key) => `chats/${key}`) };
+                    // The notice with Review, for refused changes that wait as recovery drafts.
+                    const refused = refusedDrafts.size > 0 ? refusedNotice([...refusedDrafts.values()]) : null;
+                    return {
+                        reloads: [...reloads, { value: refused, time: Date.now() }],
+                        alerts,
+                        discards: chatDiscardsSince(discardStart).map((key) => `chats/${key}`),
+                    };
                 }),
             );
         },

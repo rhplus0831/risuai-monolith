@@ -42,6 +42,7 @@ vi.mock("../../alert", async (importOriginal) => {
         },
         reloadNotice: actual.reloadNotice,
         dismissReloadNotice: actual.dismissReloadNotice,
+        refusedDrafts: actual.refusedDrafts,
         alertNormalWait: alerts.normalWait,
     });
 });
@@ -190,7 +191,9 @@ beforeEach(() => {
 
 afterEach(async () => {
     // The real reload notice store outlives a test's module graph.
-    (await import("../../alert")).dismissReloadNotice();
+    const { dismissReloadNotice, refusedDrafts } = await import("../../alert");
+    dismissReloadNotice();
+    refusedDrafts.clear();
     adapters.stopAll();
     vi.clearAllTimers();
     vi.useRealTimers();
@@ -619,19 +622,24 @@ describe("the reload notice", () => {
         return { booted, journal };
     }
 
-    it("names the chat and the refused message edit, and points to the recovered change", async () => {
+    it("names the chat and the refused message edit in the notice of its recovered change alone", async () => {
         const { booted, journal } = await bootWithJournal();
+        const { refusedDrafts } = await import("../../alert");
         try {
             await refuseEdit(booted, "Mine");
-            expect(alerts.normal.mock.calls).toEqual([["Not saved in K:\n- Message text See Recovered changes"]]);
+            const refused = [...refusedDrafts];
+            expect(refused).toEqual([[expect.any(String), { chat: "K", changes: ["Message text"] }]]);
             // A read waits for the write before it, so the draft's own write starts on the timer below.
             await journal.listDrafts();
             await vi.advanceTimersByTimeAsync(500);
             const [draft] = await journal.listDrafts();
             expect(draft).toMatchObject({
+                id: refused[0][0],
                 target: "c\0k",
                 layers: { resend: { value: { ops: [{ op: "setText", id: "b", text: "Mine" }] } } },
             });
+            expect([...refusedDrafts]).toEqual(refused);
+            expect(alerts.normal).not.toHaveBeenCalled();
         } finally {
             booted.sync.stopResourceSync();
             await journal.close();
@@ -657,7 +665,8 @@ describe("the reload notice", () => {
             // As above: the draft's own write starts on the timer.
             await listed();
             await vi.advanceTimersByTimeAsync(500);
-            expect(alerts.normal).toHaveBeenCalledWith("Not saved in K:\n- Message text See Recovered changes");
+            const { refusedDrafts } = await import("../../alert");
+            expect([...refusedDrafts.values()]).toEqual([{ chat: "K", changes: ["Message text"] }]);
             expect(await listed()).toEqual([["Mine"]]);
             vi.setSystemTime(Date.now() + 47 * HOUR);
             expect(await listed(), "a day and 23 hours later").toEqual([["Mine"]]);
@@ -680,10 +689,16 @@ describe("the reload notice", () => {
         }),
     };
 
-    it.each(["a message edit", ...Object.keys(wholeFields)])(
-        "carries the text of %s once in a second notice when the browser has no room for the recovered change",
-        async (kind) => {
+    it.each([
+        ["a message edit", "Message text"],
+        ["a memory edit", "HypaV3 memory"],
+        ["a lorebook edit", "Chat lorebook: edited"],
+        ["an override edit", "Overrides: edited"],
+    ])(
+        "carries the text of %s once, in the one notice, when the browser has no room for the recovered change",
+        async (kind, title) => {
             const { booted, journal } = await bootWithJournal();
+            const { refusedDrafts } = await import("../../alert");
             const { chat, fake, sync } = booted;
             const field = wholeFields[kind];
             try {
@@ -700,15 +715,14 @@ describe("the reload notice", () => {
                     chat.setChatMeta(refK, field("Mine") as never);
                     expect((await sync.flushResources()).discarded).toEqual(["chats/c/k"]);
                 }
+                expect([...refusedDrafts.values()]).toEqual([{ chat: "K", changes: [title] }]);
                 // The first write of the draft fails, and so do its retries.
                 for (const ms of [500, 1000, 2000]) {
                     await vi.advanceTimersByTimeAsync(ms);
                     expect(await journal.listDrafts()).toEqual([]);
                 }
-                expect(alerts.normal.mock.calls).toEqual([
-                    [expect.stringContaining("See Recovered changes")],
-                    ["Copy it now:\nMine"],
-                ]);
+                expect(refusedDrafts.size).toBe(0);
+                expect(alerts.normal.mock.calls).toEqual([[`Not saved in K:\n- ${title}\n\nCopy it now:\nMine`]]);
             } finally {
                 sync.stopResourceSync();
                 await journal.close();
@@ -755,8 +769,14 @@ describe("the reload notice", () => {
                 // Written into the op that puts the variables of the first reply back.
                 chat.setChatMeta(refK, { note: "My note" });
                 expect((await sync.flushResources()).discarded).toEqual(["chats/c/k"]);
-                expect(alerts.normal.mock.calls.map(([text]) => text).filter((text) => text !== "generating")).toEqual([
-                    "Not saved in K:\n- Reply brought back: She looked up. And up. And up. And up. A…\n- Author's note See Recovered changes",
+                expect(alerts.normal.mock.calls.map(([text]) => text).filter((text) => text !== "generating")).toEqual(
+                    [],
+                );
+                expect([...(await import("../../alert")).refusedDrafts.values()]).toEqual([
+                    {
+                        chat: "K",
+                        changes: ["Reply brought back: She looked up. And up. And up. And up. A…", "Author's note"],
+                    },
                 ]);
                 await vi.advanceTimersByTimeAsync(3000);
                 expect(fake.texts("c", "k").slice(3)).toEqual([

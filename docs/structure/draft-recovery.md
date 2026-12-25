@@ -157,10 +157,11 @@
 - A draft that cannot be cloned fails alone (`journalFailed` `uncloneable`, answer `failed`). The cleanup, writes and
   other drafts of its batch still commit, so its replaced layers go without a draft and `flushJournal` does not retry
   it.
-- The notice of a refused chat change points to Recovered changes before the draft is stored. For a draft that was not
-  stored, `tellUnkeptDrafts` shows its text in a second notice, once and up to the limit in `refusedText`. The notice
-  for records promises no draft, so they get none.
-- Committed captures refresh `recoveryDrafts`, allowing the reload notice to offer Review.
+- `showReloadedNotice` links the notice of refused work to its captured drafts by id (`refusedDrafts` in
+  `src/ts/alert.ts`), before they are stored. That notice offers Review and ends with its drafts. For a draft that was
+  not stored, `tellUnkeptDrafts` shows a plain notice in its place, once, with a chat's text up to the limit in
+  `refusedText`.
+- Committed captures refresh `recoveryDrafts`.
 
 ### Boot recovery
 
@@ -314,9 +315,9 @@
   `journalChatViews`, and pending-key sets are described under [Journal writes](#journal-writes); the chat module's
   `journalChats`, `journalOrders`, `createSnapshots`, and `beforeValues` under [Chat journal](#chat-journal).
 - `conflictDrafts` holds detached captures with stable ids until [their commit](#conflict-capture).
-- `recoveryDrafts` is the reactive view, tagging rows from another epoch as `otherEpoch`. Notice dismissal is
-  page-local, independent of conflict dismissal, and covers the rows listed by then: one filed later brings the notice
-  back. Discard and confirmed Apply remove rows from both the view and the journal.
+- `recoveryDrafts` is the reactive view, tagging rows from another epoch as `otherEpoch`. The notice of refused changes
+  and the reminder of other drafts are dismissed each for itself, page-locally and for the rows they spoke for: one
+  filed later brings them back. Discard and confirmed Apply remove rows from the view, the journal and that notice.
 
 ## Coupling
 

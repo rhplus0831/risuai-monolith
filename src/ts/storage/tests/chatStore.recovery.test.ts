@@ -278,9 +278,13 @@ describe("conflict recovery", () => {
         // The refused note has a notice of its own, so the general one is not owed.
         expect(reloaded).toBe(false);
         expect(chat.takeRefusedChanges()).toEqual([
-            expect.stringMatching(
-                /“K”.*\n- Message deletion\n- Author's Note\n\n[^]*local note, discarded with the chat$/,
-            ),
+            {
+                key: "c\0k",
+                change: { chat: "K", changes: ["Message deletion", "Author's Note"] },
+                notice: expect.stringMatching(
+                    /“K”.*\n- Message deletion\n- Author's Note\n\n[^]*local note, discarded with the chat$/,
+                ),
+            },
         ]);
         expect(texts(chat.findChat(ref))).toEqual(["remote", "B", "C"]);
         expect((chat.findChat(ref) as any).note).toBe("");

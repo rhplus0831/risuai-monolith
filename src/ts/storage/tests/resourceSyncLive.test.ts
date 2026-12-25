@@ -608,12 +608,13 @@ describe("records another writer committed", () => {
             ]);
             await vi.advanceTimersByTimeAsync(3000);
             // Both tabs changed the same field: the server wins and the sent local text is recoverable.
-            expect(alerts.normal).toHaveBeenCalledWith("reloaded");
             expect(settings.ui.iconsize).toBe(200);
             expect(fake.record("ui", "main")!.data.iconsize).toBe(200);
             expect(fake.batchCount()).toBe(1);
             const drafts = await journal.listDrafts();
             expect(drafts).toHaveLength(1);
+            expect((await import("../../alert")).refusedDrafts.get(drafts[0].id)).toBeNull();
+            expect(alerts.normal).not.toHaveBeenCalled();
             expect(drafts[0]).toMatchObject({
                 id: expect.any(String),
                 epoch: fake.store.epoch(),

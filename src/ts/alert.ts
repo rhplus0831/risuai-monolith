@@ -1,4 +1,5 @@
 import { settings } from "./storage/settingsViews.svelte";
+import { SvelteMap } from "svelte/reactivity";
 import { get, readonly, writable } from "svelte/store";
 import { language } from "../lang";
 import type { Message, MessageGenerationInfo } from "./storage/database.svelte";
@@ -290,6 +291,15 @@ export function alertReloadNotice(msg: string) {
 export function dismissReloadNotice() {
     reloadNoticeStore.set(pendingReloadNotices.shift() ?? null);
 }
+
+/** What was not saved of a chat, for a notice: the chat's name and the title of each change. */
+export type RefusedChange = { chat: string; changes: readonly string[] };
+
+/**
+ * The refused changes that wait under Recovered changes, by the id of their draft. Null: of other data than a chat.
+ * `src/lib/Others/ReloadNotice.svelte` tells them in one notice, until each draft is applied or discarded.
+ */
+export const refusedDrafts = new SvelteMap<string, RefusedChange | null>();
 
 /** Queues a plain-text notice without waiting for its dismissal. */
 export function alertNormal(msg: string) {

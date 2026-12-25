@@ -68,7 +68,8 @@
 
 - `src/ts/alert.ts`: see `alertTerminal`, `terminalNotice`, `terminalNoticeShown`, and `acknowledgeTerminalNotice` for
   restore acknowledgement. See `alertReloadNotice`, `reloadNotice`, and `dismissReloadNotice` for distinct notice
-  reasons and dismissal order.
+  reasons and dismissal order, and `refusedDrafts` for refused changes that wait as
+  [recovery drafts](draft-recovery.md#conflict-capture), all told in one notice.
 - `src/lib/Others/TerminalNotice.svelte` renders the restore notice; it prevents default `Escape` keydown events (with
   `oncancel`/`onclose` fallbacks) so repeated `Escape` strokes never close the modal or leak keys.
   `src/lib/Others/ReloadNotice.svelte` renders the save and refusal notices, the independent reminders of recovery
@@ -160,10 +161,10 @@
   `data-plugin-secret` marker excludes credentials, including visibly typed text, from
   [plugin keyboard listeners](plugin-sandbox.md#limitations).
 - The save adapter emits `resourceReloaded`, or a notice that names a chat's refused changes (`takeRefusedChanges`) and
-  holds their text where the browser keeps no recovery drafts. Other writers use the same reload notice for chat trash,
-  a refused memory, translation or OOC answer edit, and a character write refused in favor of character trash. At
-  restore, `resourceSync.svelte.ts` waits for the terminal notice's OK before reloading. The plugin key gate stays
-  closed through the acknowledgement and reload.
+  holds their text where the browser keeps no recovery drafts. Where it keeps them, both go to `refusedDrafts` instead.
+  Other writers use the same reload notice for chat trash, a refused memory, translation or OOC answer edit, and a
+  character write refused in favor of character trash. At restore, `resourceSync.svelte.ts` waits for the terminal
+  notice's OK before reloading. The plugin key gate stays closed through the acknowledgement and reload.
 - Review in `ReloadNotice` and Settings open the same [recovery dialog](draft-recovery.md#recovery-drafts).
   `ReloadNotice` renders `RecoveryDrafts.svelte` outside the notice panel, so Settings can open it after dismissal.
 - `alertChatOptions` offers Chat History. `SideChatList.svelte` rechecks the captured chat's active membership before

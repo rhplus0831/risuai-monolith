@@ -2,7 +2,7 @@ import { flushSync, mount, unmount } from "svelte";
 import { get } from "svelte/store";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { language } from "src/lang";
-import { alertReloadNotice, dismissReloadNotice, reloadNotice } from "src/ts/alert";
+import { alertReloadNotice, dismissReloadNotice, refusedDrafts, reloadNotice, type RefusedChange } from "src/ts/alert";
 import { createEditorDraft, discardEditorDraft, updateEditorDraft } from "src/ts/gui/editorDrafts.svelte";
 import { noteServerBuild } from "src/ts/network/serverUpdateNotice";
 import { recoveryDrafts } from "src/ts/storage/recoveryDrafts.svelte";
@@ -55,6 +55,7 @@ afterEach(async () => {
     target.remove();
     recoveryDrafts.replace([], "current-epoch");
     recoveryDrafts.noteWaiting();
+    refusedDrafts.clear();
     dismissReloadNotice();
     noteServerBuild("123456789");
     vi.clearAllTimers();
@@ -161,6 +162,86 @@ it("reminds again of a draft that is filed after the reminder was dismissed, not
     click(language.resourceNoticeDismiss);
     expect(list(second, third)).toBe(false);
     expect(list()).toBe(false);
+});
+
+const count = (text: string) => target.textContent!.split(text).length - 1;
+const refuse = (id: string, change: RefusedChange | null) => {
+    refusedDrafts.set(id, change);
+    flushSync();
+};
+const list = (...ids: string[]) => {
+    recoveryDrafts.replace(
+        ids.map((id) => ({ ...draft, id })),
+        "current-epoch",
+    );
+    flushSync();
+};
+
+it("tells a refused change in one notice with Review until its draft is gone, apart from an earlier draft's reminder", () => {
+    const refused = language.chatChangesRefused.notice("Harbor", "- Message text");
+    list("earlier");
+    // The notice does not wait for the draft to be stored and listed.
+    refuse("new", { chat: "Harbor", changes: ["Message text"] });
+    for (const listed of [false, true]) {
+        if (listed) list("earlier", "new");
+        expect([count(refused), count(language.resourceRecoveryDrafts)]).toEqual([1, 1]);
+        expect(target.querySelector("[data-reload-notice]")).not.toBeNull();
+        expect(buttons().map((button) => button.textContent?.trim())).toEqual([
+            language.recoveryDrafts.review,
+            language.resourceNoticeDismiss,
+            language.recoveryDrafts.review,
+            language.resourceNoticeDismiss,
+        ]);
+    }
+    click(language.recoveryDrafts.review);
+    expect(recoveryDrafts.isOpen).toBe(true);
+    expect(count(refused)).toBe(0);
+    expect(buttons().some((button) => button.textContent?.trim() === language.recoveryDrafts.review)).toBe(false);
+    recoveryDrafts.close();
+    flushSync();
+    expect(count(refused)).toBe(1);
+    // Applied or discarded.
+    list("earlier");
+    expect([count(refused), count(language.resourceRecoveryDrafts)]).toEqual([0, 1]);
+    expect(target.querySelector("[data-reload-notice]")).toBeNull();
+});
+
+it("dismisses the notice of a refused change and the reminder of an earlier draft each for itself", () => {
+    const refused = (chat: string) => language.chatChangesRefused.notice(chat, "- Message text");
+    list("earlier", "new");
+    refuse("new", { chat: "Harbor", changes: ["Message text"] });
+    click(language.resourceNoticeDismiss, 0);
+    expect([count(refused("Harbor")), count(language.resourceRecoveryDrafts)]).toEqual([0, 1]);
+    click(language.resourceNoticeDismiss);
+    expect(target.querySelector('[role="status"]')).toBeNull();
+    refuse("newer", { chat: "Lighthouse", changes: ["Message text"] });
+    list("earlier", "new", "newer");
+    expect([count(refused("Lighthouse")), count(language.resourceRecoveryDrafts)]).toEqual([1, 0]);
+    expect(recoveryDrafts.entries).toHaveLength(3);
+});
+
+it("tells several refused changes in one notice, each until its own draft is gone", () => {
+    const { notice } = language.chatChangesRefused;
+    const other = `${language.resourceReloaded} ${language.resourceRecoveryDrafts}`;
+    list("a", "b", "c", "d");
+    refuse("a", { chat: "Harbor", changes: ["Message text", "Author's Note"] });
+    refuse("b", { chat: "Harbor", changes: ["Message text"] });
+    refuse("c", { chat: "Lighthouse", changes: ["Message text"] });
+    refuse("d", null);
+    const text = () => target.querySelector('[role="status"] span')!.textContent;
+    expect(text()).toBe(
+        `${notice("Harbor”, “Lighthouse", "- Harbor: Message text\n- Harbor: Author's Note\n- Lighthouse: Message text")}\n\n${other}`,
+    );
+    expect(buttons().map((button) => button.textContent?.trim())).toEqual([
+        language.recoveryDrafts.review,
+        language.resourceNoticeDismiss,
+    ]);
+    list("b", "d");
+    expect(text()).toBe(`${notice("Harbor", "- Message text")}\n\n${other}`);
+    list("d");
+    expect(text()).toBe(other);
+    list();
+    expect(target.querySelector('[role="status"]')).toBeNull();
 });
 
 it("says that unsaved edits still wait until they are recovered, apart from the draft reminder", () => {

@@ -80,7 +80,8 @@ import {
     type SecretEntryMap,
     type SecretPath,
 } from "../../../shared/llmSecrets.ts";
-import { alertError, alertNormal, alertReloadNotice, alertTerminal, reloadNotice } from "../alert";
+import { alertError, alertNormal, alertReloadNotice, alertTerminal, refusedDrafts, reloadNotice } from "../alert";
+import type { RefusedChange } from "../alert";
 import { assignsInherited, CHARACTER_FIXED_FIELDS } from "./mutationValidation";
 import { OWNED_PLUGIN_STORAGE_KEY, PLUGIN_STORAGE_KEY } from "./pluginStorageStore.svelte";
 import { PLUGIN_STORAGE_DICTIONARIES } from "../../../shared/pluginStorage.ts";
@@ -199,6 +200,7 @@ import {
     noteIdleChatRead,
     settleUnloadWork,
     takeChatWork,
+    refusedNotice,
     takeRefusedChanges,
     trackUnloadWork,
     unkeptChatWork,
@@ -706,15 +708,20 @@ function queueConflictDraft(input: DraftInput) {
 }
 
 /**
- * The notice of refused chat work names Recovered changes before the draft is stored there. For one that was not
- * stored only another notice can carry the text; it says so once, also when a retry stores the draft after all.
+ * The notice of refused work offers Review before the draft is stored. For one that was not stored, another notice
+ * takes its place and carries the text of a chat; it comes once, also when a retry stores the draft after all.
  */
 function tellUnkeptDrafts(drafts: Iterable<ConflictDraft>) {
     for (const draft of drafts) {
-        if (draft.scope !== "chat" || toldDrafts.has(draft)) continue;
+        if (toldDrafts.has(draft)) continue;
         toldDrafts.add(draft);
-        const notice = unkeptChatWork(draft.target, draft.layers);
-        if (notice) showReloadedNotice(notice);
+        const refused = refusedDrafts.get(draft.id);
+        refusedDrafts.delete(draft.id);
+        const notices = [
+            refused ? refusedNotice([refused]) : refused === null && language.resourceReloaded,
+            draft.scope === "chat" && unkeptChatWork(draft.target, draft.layers),
+        ].filter(Boolean);
+        if (notices.length > 0) alertReloadNotice(notices.join("\n\n"));
     }
 }
 
@@ -4430,12 +4437,20 @@ function announcePluginStorageLosses(lost: PluginStorageDiscard) {
 }
 
 /**
- * Shows the reload notice; one already on screen is kept (it latches until dismissed). Only a notice
- * this call put on screen is a `notice` event.
+ * Shows the reload notice; one already on screen is kept (it latches until dismissed). Work just captured as drafts,
+ * of the chat `key` or of all data, gets the notice with Review instead (`refusedDrafts`), which names `change`.
+ * Only a notice this call put on screen is a `notice` event.
  */
-function showReloadedNotice(notice = language.resourceReloaded) {
-    const shown = get(reloadNotice) === null;
-    alertReloadNotice(notice);
+function showReloadedNotice(notice = language.resourceReloaded, change: RefusedChange | null = null, key?: string) {
+    const drafts = [...conflictDrafts.values()].filter(
+        (draft) =>
+            !toldDrafts.has(draft) &&
+            !refusedDrafts.has(draft.id) &&
+            (key === undefined || (draft.scope === "chat" && draft.target === key)),
+    );
+    const shown = drafts.length > 0 || get(reloadNotice) === null;
+    for (const { id } of drafts) refusedDrafts.set(id, change);
+    if (drafts.length === 0) alertReloadNotice(notice);
     if (shown) {
         recordClientEvent({ kind: "notice", notice: "resourceReloaded" });
     }
@@ -4443,9 +4458,9 @@ function showReloadedNotice(notice = language.resourceReloaded) {
 
 /** Shows the notices that name refused chat changes; false when there are none. */
 function showRefusedChanges(): boolean {
-    const notices = takeRefusedChanges();
-    for (const notice of notices) showReloadedNotice(notice);
-    return notices.length > 0;
+    const changes = takeRefusedChanges();
+    for (const { key, change, notice } of changes) showReloadedNotice(notice, change, key);
+    return changes.length > 0;
 }
 
 /** A record's own fields in a null-prototype dictionary (no client-only character keys), or null when it is not an object. */

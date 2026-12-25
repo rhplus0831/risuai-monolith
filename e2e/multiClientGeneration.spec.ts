@@ -574,7 +574,10 @@ test("an edit before the continue lock frame is refused with a reload notice and
     await expect.poll(refused, { timeout: CONVERGENCE_TIMEOUT }).toBeDefined();
     generatingRefusal(refused()!, "m4");
     const reloadMessage = await b.guard(() =>
-        b.page.evaluate(async () => (await import("/src/lang/index.ts")).language.resourceReloaded),
+        b.page.evaluate(async () => {
+            const { resourceReloaded, resourceRecoveryDrafts } = (await import("/src/lang/index.ts")).language;
+            return `${resourceReloaded} ${resourceRecoveryDrafts}`;
+        }),
     );
     await expect
         .poll(

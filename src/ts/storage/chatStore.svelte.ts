@@ -83,7 +83,7 @@ import { textHash } from "../../../shared/textHash.ts";
 import { translationSourceHash } from "../../../shared/translation/hash.ts";
 import { dropInvalidTranslation, isMessageTranslation } from "../../../shared/translation/messageTranslation.ts";
 import { language } from "src/lang";
-import { alertConfirm, alertError, alertReloadNotice, alertToast } from "../alert";
+import { alertConfirm, alertError, alertReloadNotice, alertToast, type RefusedChange } from "../alert";
 import type { character, Chat, groupChat, Message, MessageTranslation } from "./database.svelte";
 import { characterData, setCharacterChatView } from "./records.svelte";
 import { expectationOf } from "./chatExpectation";
@@ -8149,7 +8149,7 @@ export function recoverChatConflicts(
     return { reloaded, refresh, refreshOrders, blocked };
 }
 
-const refusedChanges: string[] = [];
+const refusedChanges: { key: string; change: RefusedChange; notice: string }[] = [];
 /** How much refused text a notice carries when nothing else keeps it. */
 const MAX_REFUSED_TEXT = 2000;
 /** How many characters of a message name it in a notice. */
@@ -8158,9 +8158,24 @@ const MAX_REPLY_LABEL = 40;
 export const firstWords = (text: string) =>
     truncateGraphemes(visibleResponseText(text).replace(/\s+/g, " ").trim(), MAX_REPLY_LABEL);
 
-/** The notices that name the changes refused since the last call. */
-export function takeRefusedChanges(): string[] {
+/** The changes refused since the last call: each with its chat's key and the notice to show when no draft holds it. */
+export function takeRefusedChanges() {
     return refusedChanges.splice(0);
+}
+
+/** One text for all of `refused`: what was not saved of which chat, and that other data (null) was not saved. */
+export function refusedNotice(refused: readonly (RefusedChange | null)[]): string {
+    const named = refused.filter((change) => change !== null);
+    const chats = [...new Set(named.map(({ chat }) => chat))];
+    const lines = named.flatMap(({ chat, changes }) =>
+        changes.map((change) => (chats.length > 1 ? `- ${chat}: ${change}` : `- ${change}`)),
+    );
+    const notices: string[] = [];
+    // The text puts quotation marks around the name.
+    if (named.length > 0)
+        notices.push(language.chatChangesRefused.notice(chats.join("”, “"), [...new Set(lines)].join("\n")));
+    if (named.length < refused.length) notices.push(`${language.resourceReloaded} ${language.resourceRecoveryDrafts}`);
+    return notices.join("\n\n");
 }
 
 /** An entry's label in the lorebook. Undefined for a value that is no entry. */
@@ -8340,13 +8355,19 @@ function noteRefusedOps(ref: ChatRef, ops: readonly ChatOp[]): boolean {
     if (lines.length === 0) return false;
     const text = language.chatChangesRefused;
     if (fields.size > 0) lines.push(text.other);
-    const name = chatEntry(ref)?.name || language.recentChats.unnamed;
-    const notice = text.notice(name, lines.map((line) => `- ${line}`).join("\n"));
+    const change = { chat: chatEntry(ref)?.name || language.recentChats.unnamed, changes: lines };
+    const notice = refusedNotice([change]);
     // Without the draft journal nothing but the notice keeps the refused work.
     const written = conflictListener ? "" : refusedText(ref.chaId, ops);
-    refusedChanges.push(
-        conflictListener ? `${notice} ${text.recovered}` : written ? `${notice}\n\n${text.notKept(written)}` : notice,
-    );
+    refusedChanges.push({
+        key: keyOf(ref.chaId, ref.chatId),
+        change,
+        notice: conflictListener
+            ? `${notice} ${text.recovered}`
+            : written
+              ? `${notice}\n\n${text.notKept(written)}`
+              : notice,
+    });
     return true;
 }
 

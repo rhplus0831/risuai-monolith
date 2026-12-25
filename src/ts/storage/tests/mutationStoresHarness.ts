@@ -141,6 +141,8 @@ async function bootTab(fake: StoreBackedServer) {
         ],
     });
 
+    // A mocked alert module outlives `vi.resetModules()`, and a notice of the test before with it.
+    (await import("../../alert")).refusedDrafts.clear();
     const stores = await import("../../stores.svelte");
     const sync = await import("../resourceSync.svelte");
     const chat = await import("../chatStore.svelte");

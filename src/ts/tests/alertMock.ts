@@ -1,3 +1,4 @@
+import { SvelteMap } from "svelte/reactivity";
 import { readable, writable } from "svelte/store";
 import { vi } from "vitest";
 
@@ -43,6 +44,7 @@ export function createAlertMock(overrides: Partial<AlertModule> = {}): AlertModu
         reloadNotice: readable<string | null>(null),
         alertReloadNotice: vi.fn<AlertModule["alertReloadNotice"]>(),
         dismissReloadNotice: vi.fn(),
+        refusedDrafts: new SvelteMap(),
         alertNormal: vi.fn<AlertModule["alertNormal"]>(),
         alertNormalWait: vi.fn(async (_msg: string) => {}),
         alertAddCharacter: vi.fn(async () => ""),

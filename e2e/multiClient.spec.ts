@@ -201,9 +201,10 @@ test("a stale client merges independent edits and recovers its edit of a deleted
         )
         .toEqual([drafts[0].id]);
     const notices = await a.observations();
-    const reloadMessage = await a.page.evaluate(
-        async () => (await import("/src/lang/index.ts")).language.resourceReloaded,
-    );
+    const reloadMessage = await a.page.evaluate(async () => {
+        const { resourceReloaded, resourceRecoveryDrafts } = (await import("/src/lang/index.ts")).language;
+        return `${resourceReloaded} ${resourceRecoveryDrafts}`;
+    });
     expect(notices.reloads.some((entry) => entry.value === reloadMessage)).toBe(true);
     expect(notices.discards).toEqual([`chats/${chaId}/s2`]);
     expect(
@@ -384,8 +385,8 @@ test("overlapping edits to the same message keep the first edit and preserve the
     const notices = await b.observations();
     const refusedMessage = await b.guard(() =>
         b.page.evaluate(async (chatName) => {
-            const { notice, messageText, recovered } = (await import("/src/lang/index.ts")).language.chatChangesRefused;
-            return `${notice(chatName, `- ${messageText}`)} ${recovered}`;
+            const { notice, messageText } = (await import("/src/lang/index.ts")).language.chatChangesRefused;
+            return notice(chatName, `- ${messageText}`);
         }, seed!.chats.s3.name),
     );
     expect(notices.reloads.filter((entry) => entry.value).map((entry) => entry.value)).toEqual([refusedMessage]);

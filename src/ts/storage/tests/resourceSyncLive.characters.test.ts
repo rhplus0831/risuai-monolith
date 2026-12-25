@@ -567,7 +567,6 @@ describe("a trashed character's create that the server answers with a conflict",
             expect(await settleFlush(sync.flushResources())).toEqual({ discarded: ["characters/n"], refused: [] });
             await settle(fake);
 
-            expect(alerts.normal).toHaveBeenCalledWith("reloaded");
             expect(character("n").desc).toBe(expected.desc);
             const serverMark = fake.record("characters", "n")!.data.trashTime;
             expect(serverMark >= NOW).toBe(expected.trashed);
@@ -575,6 +574,8 @@ describe("a trashed character's create that the server answers with a conflict",
             expect(chatIds("n")).toEqual(["theirs"]);
             const drafts = (await journal.listDrafts()).filter((draft) => draft.scope === "record");
             expect(drafts.map((draft) => draft.target)).toEqual(["characters\0n"]);
+            expect((await import("../../alert")).refusedDrafts.get(drafts[0].id)).toBeNull();
+            expect(alerts.normal).not.toHaveBeenCalled();
         } finally {
             await close();
         }
