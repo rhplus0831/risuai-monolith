@@ -6,6 +6,7 @@
     import { language } from "src/lang";
     import { alertConfirm, alertError, doingAlert, terminalNotice } from "src/ts/alert";
     import { topBindingLayer } from "src/ts/gui/dialogLayers";
+    import { useEditorDraft } from "src/ts/gui/editorDrafts.svelte";
     import { ColorSchemeTypeStore } from "src/ts/gui/colorscheme";
     import { messageSearchPanel } from "src/ts/messageSearch.svelte";
     import { closeOocPanel, oocPanel } from "src/ts/ooc/oocPanel.svelte";
@@ -55,6 +56,12 @@
      * the draft survives a close; the wide panel leaves the chat beside it interactive.
      */
     let draft = $state("");
+    let asking = $state.raw<{ target: ChatRef; text: string } | null>(null);
+    useEditorDraft(() => {
+        // While its answer is on the way, the chat's log holds the question too.
+        const logged = asking?.text === draft && readOocState(asking.target).streamingExchangeId !== null;
+        return { label: language.oocPanel.title, base: "", value: logged || !draft.trim() ? "" : draft };
+    });
     let panel: HTMLDivElement | undefined = $state();
     let settingsFor = $state<string | null>(null);
     let settingsContainer: HTMLDivElement | undefined = $state();
@@ -166,7 +173,10 @@
         const text = draft.trim();
         if (!target || !chat || character?.type === "group" || !text || session?.busy || chatBusy) return;
         const submitted = draft;
+        const question = { target, text: submitted };
+        asking = question;
         const result = await askOoc(target, text);
+        if (asking === question) asking = null;
         // An error names an exchange only once the question is stored; until then the box holds the only copy.
         const stored = result.status === "done" || result.error.exchangeId !== undefined;
         // A late answer must not erase text edited while the question was in flight.

@@ -1,13 +1,16 @@
 // @vitest-environment happy-dom
 
 import { flushSync, mount, tick, unmount } from "svelte";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { Chat } from "../../../shared/database";
 import type { OocExchange } from "../../../shared/ooc";
 import { language } from "src/lang";
+import { discardEditorDraft, editorDrafts } from "src/ts/gui/editorDrafts.svelte";
 import type { OocSessionState, readOocSegments } from "src/ts/ooc/oocSession.svelte";
 import { openOocPanel, closeOocPanel } from "src/ts/ooc/oocPanel.svelte";
 import { beginLocalSend } from "src/ts/process/localSends";
+import { pageDraftJournal } from "src/ts/storage/draftJournal";
+import { guardEditorDrafts } from "src/ts/storage/editorDraftGuard.svelte";
 import { readPresetFieldOf, writePresetField } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
 import { bookmarkListOpen } from "src/ts/stores.svelte";
@@ -230,6 +233,7 @@ afterEach(async () => {
     bookmarkListOpen.set(false);
     if (instance) await unmount(instance);
     instance = undefined;
+    for (const { id } of [...editorDrafts.records]) discardEditorDraft(id);
     document.body.replaceChildren();
     localStorage.clear();
 });
@@ -346,6 +350,74 @@ it.each([
     await tick();
     flushSync();
     expect(element<HTMLTextAreaElement>("textarea").value).toBe(expected);
+});
+
+describe("closing the page over the question box", () => {
+    /** Whether the browser asks before the page closes. */
+    function watchClose() {
+        const release = vi.fn();
+        const hold = vi.fn(() => release);
+        onTestFinished(guardEditorDrafts(hold));
+        return () => {
+            flushSync();
+            return hold.mock.calls.length > release.mock.calls.length;
+        };
+    }
+
+    it("asks while the box holds a question, also behind the closed panel, until the box is cleared", () => {
+        const asks = watchClose();
+        render();
+        typeQuestion("  ");
+        expect(asks()).toBe(false);
+        typeQuestion("Which road did she take?");
+        expect(asks()).toBe(true);
+        closeOocPanel();
+        expect(asks()).toBe(true);
+        openOocPanel();
+        flushSync();
+        typeQuestion("");
+        expect(asks()).toBe(false);
+    });
+
+    it("stores the question when the page is hidden, and asks no more", async () => {
+        const store = vi.spyOn(pageDraftJournal(), "putEditorText").mockResolvedValue("written");
+        onTestFinished(() => store.mockRestore());
+        const asks = watchClose();
+        render();
+        typeQuestion("Which road did she take?");
+        window.dispatchEvent(new Event("pagehide"));
+        expect(store).toHaveBeenCalledExactlyOnceWith(
+            expect.any(String),
+            language.oocPanel.title,
+            "Which road did she take?",
+        );
+        await store.mock.results[0].value;
+        await tick();
+        expect(asks()).toBe(false);
+    });
+
+    it("does not ask for a question the chat holds while its answer is on the way", async () => {
+        let complete!: (result: Awaited<ReturnType<typeof mocks.askOoc>>) => void;
+        const first = new Promise<Awaited<ReturnType<typeof mocks.askOoc>>>((resolve) => (complete = resolve));
+        mocks.askOoc.mockReturnValueOnce(first).mockReturnValueOnce(new Promise(() => {}));
+        const send = () => element<HTMLButtonElement>("[data-ooc-send]").click();
+        const asks = watchClose();
+        render();
+        typeQuestion("Which road did she take?");
+        send();
+        expect(asks()).toBe(true);
+        fixture.session.streamingExchangeId = "current-unanswered";
+        expect(asks()).toBe(false);
+        typeQuestion("Who gave her the map?");
+        expect(asks()).toBe(true);
+        // Another chat can be asked before the first answer ends.
+        send();
+        expect(asks()).toBe(false);
+        complete({ status: "done" });
+        await first;
+        await tick();
+        expect(asks()).toBe(false);
+    });
 });
 
 it("opens the current segment and expands earlier exchanges in their supplied order", () => {

@@ -121,7 +121,8 @@ This guide covers per-chat OOC questions, answer paths, partial answers, pruning
 
 - Chat metadata holds exchanges and anchors. `OocSessionState` (text, busy, error, picks) and flights are tab-local per
   `chatStatusKey`. Trash stops the flight. Permanent removal clears state and partials. The panel draft survives closing
-  and switching chats. Expansion and translation flags reset with the open chat.
+  and switching chats. Until the chat's log holds the question, it is an unsaved
+  [editor draft](ui-theming.md#editor-drafts). Expansion and translation flags reset with the open chat.
 - `partialPrefix` scopes browser `localStorage` by epoch and chat. Boot discards old epochs. Retry clears a partial on
   reservation, before the second admission check. Deletion and confirmed saves clear the affected drafts, including
   pruned exchanges.
