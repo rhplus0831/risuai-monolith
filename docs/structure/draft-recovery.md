@@ -308,8 +308,9 @@
   `journalChatViews`, and pending-key sets are described under [Journal writes](#journal-writes); the chat module's
   `journalChats`, `journalOrders`, `createSnapshots`, and `beforeValues` under [Chat journal](#chat-journal).
 - `conflictDrafts` holds detached captures with stable ids until [their commit](#conflict-capture).
-- `recoveryDrafts` is the reactive view, tagging rows from another epoch as `otherEpoch`. Notice dismissal is page-local
-  and independent of conflict dismissal. Discard and confirmed Apply remove rows from both the view and the journal.
+- `recoveryDrafts` is the reactive view, tagging rows from another epoch as `otherEpoch`. Notice dismissal is
+  page-local, independent of conflict dismissal, and covers the rows listed by then: one filed later brings the notice
+  back. Discard and confirmed Apply remove rows from both the view and the journal.
 
 ## Coupling
 

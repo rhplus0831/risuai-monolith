@@ -10,7 +10,8 @@
      * Shows the save-conflict notice opened by src/ts/storage/resourceSync.svelte.ts through
      * src/ts/alert.ts, plus a recovery-draft reminder from src/ts/storage/recoveryDrafts.svelte.ts.
      * Dismiss shows the next queued conflict reason, and clears the conflict store when none is queued;
-     * the draft reminder's own dismissal lasts for this component lifetime and leaves drafts intact.
+     * the draft reminder's own dismissal lasts for this component lifetime, leaves drafts intact and covers
+     * those listed by then, so one filed later brings the reminder back.
      * Review opens RecoveryDrafts and hides its reminder while open. While recovery still owes rows an
      * answer (`recoveryDrafts.waiting`), a separate reminder says so until they settle or it is dismissed.
      * The server update notice offers a reload and dismisses by server build; util/headlessHost.mjs
@@ -21,8 +22,10 @@
      * listeners still see those keys.
      */
 
-    let draftsDismissed = $state(false);
-    const showDrafts = $derived(!draftsDismissed && !recoveryDrafts.isOpen && recoveryDrafts.entries.length > 0);
+    let dismissedDrafts: ReadonlySet<string> = $state.raw(new Set());
+    const showDrafts = $derived(
+        !recoveryDrafts.isOpen && recoveryDrafts.entries.some((entry) => !dismissedDrafts.has(entry.id)),
+    );
     let waitingDismissed = $state(false);
     const showWaiting = $derived(!waitingDismissed && recoveryDrafts.waiting > 0);
 </script>
@@ -52,7 +55,9 @@
             {#if showDrafts}
                 <span class="text-textcolor whitespace-pre-wrap">{language.resourceRecoveryDrafts}</span>
                 <Button className="mt-4" onclick={() => recoveryDrafts.open()}>{language.recoveryDrafts.review}</Button>
-                <Button className="mt-4" onclick={() => (draftsDismissed = true)}
+                <Button
+                    className="mt-4"
+                    onclick={() => (dismissedDrafts = new Set(recoveryDrafts.entries.map((entry) => entry.id)))}
                     >{language.resourceNoticeDismiss}</Button
                 >
             {/if}

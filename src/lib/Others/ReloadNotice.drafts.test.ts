@@ -127,6 +127,23 @@ it("reactively links to the recovery dialog without a conflict and keeps drafts 
     flushSync();
 });
 
+it("reminds again of a draft that is filed after the reminder was dismissed, not of those it covered", () => {
+    const [first, second, third] = ["first", "second", "third"].map((id) => ({ ...draft, id }));
+    const list = (...entries: (typeof draft)[]) => {
+        recoveryDrafts.replace(entries, "current-epoch");
+        flushSync();
+        return target.textContent!.includes(language.resourceRecoveryDrafts);
+    };
+    expect(list(first, second)).toBe(true);
+    click(language.resourceNoticeDismiss);
+    expect(list(first, second)).toBe(false);
+    expect(list(second)).toBe(false);
+    expect(list(second, third)).toBe(true);
+    click(language.resourceNoticeDismiss);
+    expect(list(second, third)).toBe(false);
+    expect(list()).toBe(false);
+});
+
 it("says that unsaved edits still wait until they are recovered, apart from the draft reminder", () => {
     const wait = (keys: string[]) => {
         recoveryDrafts.noteWaiting({ enabled: true, reserved: new Set(keys) } as unknown as DraftJournal);
