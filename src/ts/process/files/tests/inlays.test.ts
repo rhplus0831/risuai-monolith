@@ -554,6 +554,20 @@ describe("reads", () => {
         }
     });
 
+    test("hands no playlist to an element, which would request the files it names, but keeps its bytes readable", async () => {
+        const create = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:playlist");
+        try {
+            const list = "#EXTM3U\n#EXTINF:4,\nhttps://files.example/a.ts\n";
+            await I.setInlayAsset("list", { data: blobOf(list), ext: "mp3", type: "audio", name: "a" });
+            expect(await I.getInlayObjectUrl("list")).toBeNull();
+            expect(await I.getInlayAssetBlob("list")).toBeNull();
+            expect(create).not.toHaveBeenCalled();
+            expect((await I.getInlayAsset("list"))!.data).toBe(`data:audio/mpeg;base64,${btoa(list)}`);
+        } finally {
+            create.mockRestore();
+        }
+    });
+
     test("returns null when the metadata exists but the media file is gone", async () => {
         await I.setInlayAsset("gone", image(blobOf("bytes")));
         assets.clear();

@@ -269,6 +269,17 @@ describe("readAsset", () => {
         expect(calls).toHaveLength(4);
     });
 
+    it("reads a playlist, which the server answers by no address, on the legacy route", async () => {
+        const key = `assets/${"a".repeat(64)}.mp3`;
+        const hex = Buffer.from(key).toString("hex");
+        const signal = new AbortController().signal;
+        answer.current = (path) => (path === "/api/read" ? new Response(BYTES) : new Response("{}", { status: 415 }));
+        expect(await readAsset(key, { signal })).toEqual(Buffer.from(BYTES));
+        expect(calls.map(({ path }) => path)).toEqual([`/api/asset/${hex}`, "/api/read"]);
+        expect(new Headers(calls[1].init.headers).get("file-path")).toBe(hex);
+        expect(calls[1].init.signal).toBe(signal);
+    });
+
     it("retries canonical reads through authFetch and aborts their retry wait", async () => {
         vi.useFakeTimers();
         const key = `assets/inlay_${"a".repeat(64)}.png`;

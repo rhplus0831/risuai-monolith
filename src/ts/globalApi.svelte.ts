@@ -1,4 +1,5 @@
 import { clearHtmlToImageResourceCache } from "./process/files/htmlToImageDataUrl";
+import { isPlaylistText, PLAYLIST_HEAD } from "../../shared/assetMime.ts";
 import { THUMBNAIL_VERSION } from "../../shared/assetThumbnails.ts";
 import { selectedCharacter } from "./storage/characterStore.svelte";
 import { settings } from "./storage/settingsViews.svelte";
@@ -576,8 +577,8 @@ class MissingFileError extends Error {
  * Without a controller (checked again after worker awaits), with `usingSw` false, or after a failed
  * worker request, falls back to a `blob:` URL of type `image/png`.
  * Never a data URL: it would inflate the text `serverProcessScript` sends to the server in
- * `src/ts/parser/transformClient.ts`. Missing or empty bytes are never registered or shown: they
- * resolve `""`, as does an empty key or failed load. Only terminal non-missing failures are recorded
+ * `src/ts/parser/transformClient.ts`. Missing or empty bytes and playlists are never registered or shown:
+ * they resolve `""`, as does an empty key or failed load. Only terminal non-missing failures are recorded
  * on the shared source for opt-in readers, marking network failures, 408, 429 and 5xx as retryable;
  * permanent HTTP refusals reject without render retries. A successful blob fallback records no failure.
  */
@@ -587,7 +588,8 @@ async function loadFileSrc(loc: string, source: FileSource): Promise<string> {
     const read = () =>
         (bytes ??= (async () => {
             const data = (await readAsset(loc)) as unknown as Uint8Array | null;
-            if (!data || data.length === 0) {
+            // The server answers no playlist by its address either: a player would request the files it names.
+            if (!data?.length || isPlaylistText(Buffer.from(data.subarray(0, PLAYLIST_HEAD)).toString("latin1"))) {
                 throw new MissingFileError(loc);
             }
             return data;

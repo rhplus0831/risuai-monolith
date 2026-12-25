@@ -333,6 +333,28 @@ describe("authenticated asset URLs", () => {
         }
     });
 
+    it("answers no playlist by its address, whatever its name, so that no player requests the files it names", async () => {
+        const list = "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\nhttps://files.example/a.ts\n#EXT-X-ENDLIST\n";
+        for (const [extension, bytes] of [
+            ["mp3", list],
+            ["mp4", list],
+            ["png", list],
+            ["unknown", `\ufeff\n${list}`],
+        ]) {
+            const key = `assets/list.${extension}`;
+            await write(key, bytes);
+            for (const init of [{}, { headers: { Range: "bytes=0-" } }, { method: "HEAD" }]) {
+                const response = await read(key, init);
+                expect(await response.text(), extension).not.toContain("files.example");
+                expect(response.status, extension).toBe(415);
+                expect(response.headers.get("cache-control"), extension).toBe("no-store");
+            }
+            // An element cannot send this header, so a copy of the card still gets its file.
+            const copy = await s.request("/api/read", { headers: { "file-path": hex(key) } });
+            expect(await copy.text(), extension).toContain("files.example");
+        }
+    });
+
     it("answers HEAD with the full Content-Length and no body", async () => {
         const key = "assets/head.png";
         const bytes = new Uint8Array([0, 255, 128, 13, 10]);

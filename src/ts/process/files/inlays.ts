@@ -4,7 +4,7 @@ import { getImageType } from "src/ts/media";
 import { language } from "src/lang";
 import { getModelInfoForMode, LLMFlags, LLMFormat } from "src/ts/model/modellist";
 import { asBuffer } from "../../util";
-import { assetMimeType } from "../../../../shared/assetMime.ts";
+import { assetMimeType, isPlaylistText, PLAYLIST_HEAD } from "../../../../shared/assetMime.ts";
 import {
     compareRevision,
     type InlayResource,
@@ -553,6 +553,12 @@ async function getBlob(meta: InlayResource): Promise<Blob | null> {
     return pending;
 }
 
+/** `getBlob` for an element, which gets no playlist: a player would request the files it names. */
+async function getElementBlob(meta: InlayResource): Promise<Blob | null> {
+    const blob = await getBlob(meta);
+    return blob && !isPlaylistText(await blob.slice(0, PLAYLIST_HEAD).text()) ? blob : null;
+}
+
 function serialize<T>(id: string, task: () => Promise<T>): Promise<T> {
     const previous = writeQueues.get(id) ?? Promise.resolve();
     const run = previous.then(task, task);
@@ -970,7 +976,7 @@ export async function getInlayObjectUrl(id: string): Promise<string | null> {
     loadingUrls.set(id, (loadingUrls.get(id) ?? 0) + 1);
     let blob: Blob | null;
     try {
-        blob = await getBlob(meta.data);
+        blob = await getElementBlob(meta.data);
         if (
             !blob ||
             generation !== mediaUrlGeneration ||
@@ -1001,7 +1007,10 @@ export async function getInlayObjectUrl(id: string): Promise<string | null> {
     return url;
 }
 
-/** `getInlayAsset` with the media as a Blob (a signature: its JSON text as `application/json`). */
+/**
+ * `getInlayAsset` with the media as a Blob for a preview (a signature: its JSON text as `application/json`); a playlist
+ * is null.
+ */
 export async function getInlayAssetBlob(id: string): Promise<(InlayAsset & { data: Blob }) | null> {
     const meta = await getMeta(id);
     if (!meta) {
@@ -1012,7 +1021,7 @@ export async function getInlayAssetBlob(id: string): Promise<(InlayAsset & { dat
             data: Blob;
         };
     }
-    const blob = await getBlob(meta.data);
+    const blob = await getElementBlob(meta.data);
     if (!blob) {
         return null;
     }

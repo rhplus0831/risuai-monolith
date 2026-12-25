@@ -16,7 +16,13 @@ import {
     MAX_ASSET_BATCH_NAME_BYTES,
     MAX_ASSET_BATCH_RECORDS,
 } from "../../../shared/assetBatch.ts";
-import { assetExtension, assetMimeType, isActiveAssetExtension } from "../../../shared/assetMime.ts";
+import {
+    assetExtension,
+    assetMimeType,
+    isActiveAssetExtension,
+    isPlaylistText,
+    PLAYLIST_HEAD,
+} from "../../../shared/assetMime.ts";
 import { decodeFileName, decodeKeyHeader, resolveStorageKey, STORAGE_NAMESPACES } from "../data/storageKey.ts";
 import { mkdirDurable, syncDir } from "../data/durableWrite.ts";
 import { MaintenanceError, type MaintenanceGate } from "../data/snapshots.ts";
@@ -72,7 +78,7 @@ export {
  * marks every response to this route no-store, including early refusals.
  *
  * GET/HEAD /api/asset/<hex> authenticates before file access (failures are 401); malformed keys are
- * 400 and missing/non-regular files 404. shared/assetMime.ts supplies MIME/download classification;
+ * 400, missing/non-regular files 404 and playlists 415. shared/assetMime.ts supplies MIME/download classification;
  * assetHeaders wraps errors, 304s, and redirects too. Content names verified by
  * server/src/http/assetVerification.ts get strong SHA-256 validators and private year-long immutable
  * caching; others use weak stat validators and private no-cache, queuing unknown content hashes.
@@ -341,6 +347,11 @@ function matchedAssetEtag(header: string | undefined, representation: AssetRepre
           : null;
 }
 
+async function isPlaylist(handle: FileHandle): Promise<boolean> {
+    const { buffer, bytesRead } = await handle.read(Buffer.alloc(PLAYLIST_HEAD), 0, PLAYLIST_HEAD, 0);
+    return isPlaylistText(buffer.toString("latin1", 0, bytesRead));
+}
+
 /**
  * Owns the handle until a byte stream takes it, including conditional, HEAD, and range answers. A
  * matching `If-None-Match` answers 304 before Range is looked at. One satisfiable `bytes=` range is a
@@ -538,7 +549,8 @@ export function registerStorageRoutes(
     // checked before any file access (every failure a 401); a malformed key is a 400, a missing one,
     // one with no storage location, or a missing or non-regular file a 404; the bytes, stat, and
     // validators come from one open handle. The media type is the extension's (`shared/assetMime.ts`);
-    // an active type is an `application/octet-stream` attachment. An answer is `private, no-cache` with
+    // an active type is an `application/octet-stream` attachment. A playlist (`isPlaylistText`) is a 415,
+    // since a player would request the files it names. An answer is `private, no-cache` with
     // the weak tag `W/"<size>-<mtimeNs>-<ino>"` unless its canonical content name (`contentNameHash`)
     // is verified against this handle's stat: then it is `private, max-age=31536000, immutable` with
     // the strong `"sha256-<hex>"`, and the current weak tag still matches (the strong one first), so a
@@ -616,6 +628,10 @@ export function registerStorageRoutes(
             }
             const cacheControl = verified ? "private, max-age=31536000, immutable" : "private, no-cache";
             if (thumbnailSize === undefined) {
+                if (await isPlaylist(handle)) {
+                    await handle.close();
+                    return c.json({ error: "Playlists have no address" }, 415);
+                }
                 const weakEtag = `W/"${stat.size}-${stat.mtimeNs}-${stat.ino}"`;
                 const extension = assetExtension(key);
                 const active = isActiveAssetExtension(extension);

@@ -350,26 +350,24 @@ class AssetReadError extends Error {
 
 /**
  * Reads the bytes under `key`, retrying as described above: `null` when there are none (a missing or
- * empty file, including a canonical asset's 404). Throws an `AssetReadError` with the response's
- * numeric `status` and message `"getItem Error"` for any other non-2xx answer.
+ * empty file, including a canonical asset's 404). A canonical playlist has no address (415), so it is
+ * read like the other keys. Throws an `AssetReadError` with the response's numeric `status` and message
+ * `"getItem Error"` for any other non-2xx answer.
  */
 export async function readAsset(key: string, options: AssetRequestOptions = {}): Promise<Buffer | null> {
     const { signal, beforeDispatch } = options;
     const canonical = assetContentHash(key) !== null;
-    const da = await requestWithRetry(
+    const byHeader = (): RequestInit => ({ method: "GET", headers: { "file-path": encodedPath(key) } });
+    let da = await requestWithRetry(
         canonical ? `/api/asset/${encodedPath(key)}` : "/api/read",
-        () =>
-            canonical
-                ? { method: "GET", cache: "no-cache" }
-                : {
-                      method: "GET",
-                      headers: {
-                          "file-path": encodedPath(key),
-                      },
-                  },
+        canonical ? () => ({ method: "GET", cache: "no-cache" }) : byHeader,
         signal,
         beforeDispatch,
     );
+    if (canonical && da.status === 415) {
+        discardBody(da);
+        da = await requestWithRetry("/api/read", byHeader, signal, beforeDispatch);
+    }
     if (canonical && da.status === 404) {
         discardBody(da);
         return null;

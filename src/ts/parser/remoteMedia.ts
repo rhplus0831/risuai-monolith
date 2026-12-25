@@ -1,3 +1,4 @@
+import { isPlaylistText, PLAYLIST_HEAD } from "../../../shared/assetMime.ts";
 import { cssAddresses } from "./chatStyleSyntax";
 
 /**
@@ -37,10 +38,9 @@ function readData({ pathname, search }: URL, length = Infinity): { type: string;
     return { type, texts };
 }
 
-/** A `data:` playlist (HLS) names further files, and a browser that plays it requests them by itself. */
 export function isDataPlaylist(url: URL): boolean {
-    const { type, texts } = readData(url, 1024);
-    return /mpegurl/i.test(type) || texts.some((text) => /^(?:\xef\xbb\xbf)?\s*#EXTM3U/i.test(text));
+    const { type, texts } = readData(url, PLAYLIST_HEAD);
+    return /mpegurl/i.test(type) || texts.some(isPlaylistText);
 }
 
 /**

@@ -70,7 +70,8 @@ The asset routes in `server/src/routes/storage.ts` `registerStorageRoutes` and `
   [inlay claims](#inlay-claims).
 - `GET`/`HEAD /api/asset/*`: `assetHeaders`, `serveAssetFile`, `shared/assetMime.ts` (`assetMimeType`,
   `isActiveAssetExtension`), `assetVerification`. See `registerStorageRoutes` for the thumbnail variant's validators,
-  caching, and redirects (`x-risu-thumbnail`).
+  caching, and redirects (`x-risu-thumbnail`). A playlist (`isPlaylistText`) is a 415 here, and `loadFileSrc`,
+  `getInlayObjectUrl` and `getInlayAssetBlob` make no object URL of one: a player requests the files it names.
 - `GET /api/assets/{report,status,preview/*}`, `POST /api/assets/{scan,sweep}`: `server/src/routes/assetLifecycle.ts`,
   `registerAssetLifecycleRoutes`, `shared/assetLifecycle.ts`.
 
@@ -92,9 +93,9 @@ The asset routes in `server/src/routes/storage.ts` `registerStorageRoutes` and `
 
 - `readAsset` sends canonical content-named keys (`assetContentHash`) through authenticated
   `GET /api/asset/<hex of UTF-8 key>` with `cache: "no-cache"`. The browser revalidates with the server's ETag and
-  reuses cached bytes on 304. A 404 on this route or an empty successful body returns `null`. Other keys use `/api/read`
-  and its `file-path` header. Both branches use `requestWithRetry` for retries and aborts. Other non-2xx answers
-  preserve `AssetReadError.status` for fallback render retries.
+  reuses cached bytes on 304. A 404 on this route or an empty successful body returns `null`. Other keys, and playlists
+  (415 on this route), use `/api/read` and its `file-path` header. All reads use `requestWithRetry` for retries and
+  aborts. Other non-2xx answers preserve `AssetReadError.status` for fallback render retries.
 - Before an upload skips an existing canonical asset, a verified `missingAssets` answer renews its one-hour lease under
   the server's key lock. At handoff `saveAssets` rechecks only canonical keys generated without a `customId`. It reloads
   missing items, or the entire rechecked set if the check fails. It verifies each reloaded key and omits `sha256` to

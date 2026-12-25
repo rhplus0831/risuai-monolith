@@ -49,3 +49,14 @@ export function assetMimeType(extension: string): string {
 export function isActiveAssetExtension(extension: string): boolean {
     return ACTIVE_ASSET_EXTENSIONS.has(extension.toLowerCase());
 }
+
+/** How many characters from a file's start show whether it is a playlist. */
+export const PLAYLIST_HEAD = 1024;
+
+/**
+ * Whether a file with this start (as Latin-1 or UTF-8) is an HLS playlist. A browser that plays one requests the files
+ * it names from any server by itself, whatever the name and type of the playlist.
+ */
+export function isPlaylistText(head: string): boolean {
+    return /^(?:\xef\xbb\xbf)?\s*#EXTM3U/i.test(head);
+}

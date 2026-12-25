@@ -93,6 +93,8 @@ async function write(writer: Writer, id: string, data: LogPayload = payload()) {
     }
 }
 
+/** A browser that plays it requests the file it names. */
+const PLAYLIST = "#EXTM3U\n#EXTINF:4,\nhttps://files.example/a.ts\n";
 let pathIndex = 0;
 const path = () => `assets/retention-${++pathIndex}.png`;
 function deferred<T>() {
@@ -625,15 +627,15 @@ describe("held file sources", () => {
         expect(revoke).not.toHaveBeenCalled();
     });
 
-    it("resolves missing files, empty files and an empty key to an empty source even with rejection enabled", async () => {
+    it("resolves missing files, empty files, playlists and an empty key to an empty source even with rejection enabled", async () => {
         vi.spyOn(console, "error").mockImplementation(() => {});
-        for (const bytes of [null, Buffer.alloc(0)]) {
+        for (const bytes of [null, Buffer.alloc(0), Buffer.from(PLAYLIST)]) {
             vi.mocked(readAsset).mockResolvedValueOnce(bytes as Buffer);
             await expect(getFileSrc(path(), { rejectFailedReads: true })).resolves.toBe("");
         }
         vi.mocked(readAsset).mockRejectedValue(new Error("An empty key must not be read"));
         await expect(getFileSrc("", { rejectFailedReads: true })).resolves.toBe("");
-        expect(readAsset).toHaveBeenCalledTimes(2);
+        expect(readAsset).toHaveBeenCalledTimes(3);
         expect(create).not.toHaveBeenCalled();
     });
 
@@ -1032,10 +1034,14 @@ describe("worker cache lookup", () => {
         expect(fetchMock).toHaveBeenCalledTimes(3);
     });
 
-    it.each(["missing", "empty"])("does not register a %s asset or remember it as available", async (kind) => {
+    it.each([
+        ["missing", null],
+        ["empty", Buffer.alloc(0)],
+        ["playlist", Buffer.from(PLAYLIST)],
+    ])("does not register a %s asset or remember it as available", async (_kind, bytes) => {
         vi.spyOn(console, "error").mockImplementation(() => {});
         const loc = path();
-        vi.mocked(readAsset).mockResolvedValueOnce(kind === "empty" ? Buffer.alloc(0) : (null as never));
+        vi.mocked(readAsset).mockResolvedValueOnce(bytes as Buffer);
         expect(await api.getFileSrc(loc)).toBe("");
         expect(match).toHaveBeenCalledExactlyOnceWith(workerUrl(loc));
         expect(fetchMock).not.toHaveBeenCalled();
