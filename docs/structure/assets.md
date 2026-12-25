@@ -223,7 +223,8 @@ leave claims alone. The tab renews every half lease while a composer, send, or j
 - [Chat History captures](chat-history.md#coupling) keep the assets and inlays they reference even after the live chat
   is gone. The server's [asset mark and sweep](#asset-mark) include capture references.
 - Browsers and the service worker follow the asset route's thumbnail redirects to the original. The page uses the same
-  URL-loading path for either result.
+  URL-loading path for either result. Firefox loads no picture from a redirected answer of a worker, so
+  `fetchSignedAsset` in `public/sw.js` hands its content on in a new response.
 
 ## Invariants
 

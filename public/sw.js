@@ -295,9 +295,10 @@ async function getAssetAuth(){
 /**
  * A fresh same-origin request permits the auth header even for no-cors media loads. Only `Range` and
  * `If-Range` are copied from the page's request. The browser HTTP cache holds the bytes; the worker
- * caches no asset.
+ * caches no asset. Without a thumbnail to give, as for a small picture, the server redirects to the
+ * original. Firefox loads no picture from a redirected answer, so its content goes on in a new response.
  */
-function fetchSignedAsset(request, token){
+async function fetchSignedAsset(request, token){
     const headers = new Headers({ 'risu-auth': token })
     for(const name of ['Range', 'If-Range']){
         const value = request.headers.get(name)
@@ -305,7 +306,7 @@ function fetchSignedAsset(request, token){
             headers.set(name, value)
         }
     }
-    return fetch(request.url, {
+    const response = await fetch(request.url, {
         method: request.method,
         headers,
         mode: 'same-origin',
@@ -313,6 +314,7 @@ function fetchSignedAsset(request, token){
         cache: 'default',
         signal: request.signal
     })
+    return response.redirected ? new Response(response.body, response) : response
 }
 
 /**

@@ -312,6 +312,45 @@ describe("PWA direct asset requests", () => {
         expect(sw.sent(1).headers.get("range")).toBe("bytes=4-");
     });
 
+    it("answers a redirected load with a response of its own, since Firefox loads no picture from a redirected one", async () => {
+        const headers = {
+            "cache-control": "private, max-age=31536000",
+            "content-type": "image/png",
+            etag: '"sha256-1"',
+        };
+        const cases = [
+            { method: "GET", status: 200, body: "the picture" },
+            { method: "GET", status: 206, body: "picture" },
+            { method: "HEAD", status: 200, body: null },
+            { method: "GET", status: 304, body: null },
+        ];
+        for (const { method, status, body } of cases) {
+            for (const expired of [false, true]) {
+                const sw = worker();
+                await storeKeyPair(sw.indexedDB, await generateKeyPair());
+                if (expired) sw.fetch.mockResolvedValueOnce(new Response(null, { status: 401 }));
+                const answer = Object.defineProperty(new Response(body, { status, headers }), "redirected", {
+                    value: true,
+                });
+                sw.fetch.mockResolvedValueOnce(answer);
+
+                const response = await sw.respond(assetRequest("image", { method }, `${assetUrl}?w=512`));
+                expect(response.redirected, `${method} ${status}, expired token: ${expired}`).toBe(false);
+                expect(response.status).toBe(status);
+                expect(Object.fromEntries(response.headers)).toEqual(headers);
+                expect(await response.text()).toBe(body ?? "");
+            }
+        }
+    });
+
+    it("passes an answer that was not redirected on as it is", async () => {
+        const sw = worker();
+        await storeKeyPair(sw.indexedDB, await generateKeyPair());
+        const answer = new Response("sound", { status: 206, headers: { "content-range": "bytes 0-4/9" } });
+        sw.fetch.mockResolvedValueOnce(answer);
+        expect(await sw.respond(assetRequest("audio", { headers: { Range: "bytes=0-4" } }))).toBe(answer);
+    });
+
     it("passes through without a key and leaves an absent database or store uncreated", async () => {
         for (const state of ["absent database", "absent store", "empty store"] as const) {
             const sw = worker();
