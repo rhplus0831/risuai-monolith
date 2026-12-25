@@ -290,7 +290,7 @@ export type LuaBindingServices = {
      * A request of the job, recorded as `source` made it (and for `messageId`, where known).
      * An absent `toolSet` lists tools; a prepared set, including null for no registry, is reused.
      * `resent`: this call re-sends a rejected reply, so the job's retry count rises when it goes out.
-     * `requests` collects each attempt's request, also one whose answer was dropped for another.
+     * `requests` collects each attempt's request, also one whose answer was dropped or that ended with the job.
      */
     request(
         arg: RequestArgs,
@@ -1340,7 +1340,8 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
         };
         const fallbackProfileId = meta?.disableFallback ? undefined : resolveServerFallbackProfileId(db, mode, arg);
         const runInJob = async (spec: JobRequestSpec) => {
-            const response = await deps.llm.runInJob(spec);
+            const onEnded = (request: JobRequestInfo) => void meta?.requests?.push(request);
+            const response = await deps.llm.runInJob({ ...spec, onEnded });
             if (response.request) meta?.requests?.push(response.request);
             return response;
         };

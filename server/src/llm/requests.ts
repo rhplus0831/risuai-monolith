@@ -44,6 +44,7 @@ import { requestChatDataOuter } from "./outer.ts";
 import { collectSecrets, createRedactor, redactHeaderText, type Redactor } from "./redact.ts";
 import { providerCodeOf } from "./providerCode.ts";
 import {
+    type JobRequestInfo,
     requestChatDataMain,
     type requestDataResponse,
     requestModelLookup,
@@ -435,6 +436,8 @@ export type JobRequestSpec = {
      * names the request that ended it, for the job's error event.
      */
     endJob: (message: string, failure?: { requestId: string }) => void;
+    /** The job ended during the request, which rejects: what its finished exchanges used was paid all the same. */
+    onEnded?: (request: JobRequestInfo) => void;
     /**
      * The job's MCP tools: what the request offers, the job's budget (`charge` is false
      * once the `limit` calls are spent, which ends the job), and a tool's call. A tool's own failure
@@ -1187,6 +1190,9 @@ export function createLlmRequests(options: LlmRequestsOptions) {
             try {
                 // Classified before the cleanup, whose own abort would otherwise become the reason.
                 result = failed(error);
+            } catch (ended) {
+                spec.onEnded?.(jobRequestInfo(null));
+                throw ended;
             } finally {
                 finalize();
             }

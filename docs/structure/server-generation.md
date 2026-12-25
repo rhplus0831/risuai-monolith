@@ -165,8 +165,9 @@ memory step recovers or completes, a later error keeps its own status.
   `writeReplyText` skips unchanged text unless claiming a chunk. `finalizeWithTimings` stores the report and timings
   even on a streamed Continue without prior `generationInfo`.
 - Every closing write (`finalize`) stores `usage` and `cost` as one sum: what a continued reply held before the round
-  and each request of the round, also one whose answer was dropped or failed (`requests` in the `services.request`
-  options). A single request's own figures are in its [prompt snapshot](diagnostics.md#history-and-checked-failures).
+  and each request of the round, also one whose answer was dropped or failed, or that a Stop or the tool call limit
+  ended (`requests` in the `services.request` options). A single request's own figures are in its
+  [prompt snapshot](diagnostics.md#history-and-checked-failures).
 - `captureAlternatives` saves the scope before selected output hooks, or omits extras with an `alertToast` for a tab
   `editoutput` hook. Extra samples run sequentially in `createDetachedRunSetup` with private chat and metadata edits,
   refused callbacks and `null` question answers. They run `editoutput`, CBS variable commands and inlay text processing.

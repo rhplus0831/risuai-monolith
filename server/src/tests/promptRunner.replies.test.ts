@@ -7,6 +7,7 @@ import { LLMFormat } from "../../../shared/llm.ts";
 import { sumFigures } from "../../../shared/llm/usage.ts";
 import { messageFigures } from "../../../shared/rerollCandidates.ts";
 import { DICE_TOOLS } from "../mcp/dice.ts";
+import { MAX_JOB_TOOL_CALLS } from "../mcp/jobTools.ts";
 import { trimUntilPunctuation } from "../prompt/runner.ts";
 import * as resourceStores from "../data/resourceStore.ts";
 import type { ChatGroup, ChatOp } from "../../../shared/chats.ts";
@@ -732,8 +733,8 @@ describe("Half Streaming", () => {
 });
 
 describe("usage and cost of a reply made by several requests", () => {
-    /** What the provider answers next: its text, and the prompt tokens and price it reports for it. */
-    let answers: { text: string; tokens?: number; usd?: number }[] = [];
+    /** What the provider answers next: its text or a roll of the dice, and the prompt tokens and price it reports for it. */
+    let answers: { text: string; roll?: boolean; tokens?: number; usd?: number }[] = [];
     /** The figures of `calls` requests with 10 answer tokens each, as the provider of this suite reports them. */
     const figures = (tokens: number, usd: number, calls = 1) => ({
         usage: {
@@ -775,8 +776,8 @@ describe("usage and cost of a reply made by several requests", () => {
             banCharacterset: ["Cyrl"],
             requestRetrys: 0,
         });
-        providerState.respond = ({ body }) => {
-            const { text, tokens, usd } = answers.shift()!;
+        providerState.respond = ({ body, seq }) => {
+            const { text, roll, tokens, usd } = answers.shift()!;
             const usage = tokens !== undefined && {
                 prompt_tokens: tokens,
                 completion_tokens: 10,
@@ -784,12 +785,15 @@ describe("usage and cost of a reply made by several requests", () => {
                 prompt_tokens_details: { cached_tokens: 0 },
                 cost: usd,
             };
+            const call = { name: "rollDice", arguments: '{"notation":"1d1"}' };
+            const answer = {
+                content: text,
+                ...(roll && { tool_calls: [{ index: 0, id: `roll-${seq}`, type: "function", function: call }] }),
+            };
             if (!body.stream) {
-                return {
-                    json: { choices: [{ message: { role: "assistant", content: text } }], ...(usage && { usage }) },
-                };
+                return { json: { choices: [{ message: { role: "assistant", ...answer } }], ...(usage && { usage }) } };
             }
-            const frames = [{ choices: [{ delta: { content: text } }] }, ...(usage ? [{ choices: [], usage }] : [])];
+            const frames = [{ choices: [{ delta: answer }] }, ...(usage ? [{ choices: [], usage }] : [])];
             return { sse: [...frames.map((frame) => `data: ${JSON.stringify(frame)}\n\n`), "data: [DONE]\n\n"] };
         };
     });
@@ -959,6 +963,54 @@ describe("usage and cost of a reply made by several requests", () => {
             [400, 0.04],
         ]);
         expect(totals).toMatchObject({ inputTokens: 700, totalUsd: 0.07 });
+    });
+
+    /** A chat that may roll dice. */
+    const withDice = async () => {
+        const { data } = await single("modules");
+        const write = async (next: unknown) => {
+            const { revision } = await single("modules");
+            const op = { kind: "modules", id: "main", baseRevision: revision ?? null, data: next };
+            expect((await batch({ ops: [op] })).status).toBe(200);
+        };
+        onTestFinished(() => write(data ?? []));
+        await write([...(data ?? []), { id: "paid-dice", name: "Dice", mcp: { url: "internal:dice" } }]);
+        return { chat: { modules: ["paid-dice"] } };
+    };
+
+    it.each([
+        ["continue", true],
+        ["continue", false],
+        ["reroll", true],
+        ["reroll", false],
+    ])("counts what a stopped %s had used before its tool call was answered (streaming: %s)", async (kind, streams) => {
+        await patchProviders({ useStreaming: streams });
+        const chaId = await seed(await withDice());
+        answers = [
+            { text: "", roll: true, tokens: 400, usd: 0.04 },
+            { text: "Never read.", tokens: 800, usd: 0.08 },
+        ];
+        let jobId = "";
+        providerState.onRequest = async () => {
+            if (answers.length === 1) await api(`/api/generations/${jobId}?clientId=tab`, { method: "DELETE" });
+        };
+        onTestFinished(() => void (providerState.onRequest = null));
+        const { terminal } = await job(kind, chaId, kind === "reroll" ? { rerollMessageId: "r" } : {}, {
+            onEvent: (event: any) => (jobId ||= event.jobId ?? ""),
+        });
+        expect(terminal).toMatchObject({ type: "error", reason: "aborted" });
+        expect(await paid(chaId)).toEqual(figures(500, 0.05, 2));
+    });
+
+    it("counts what a reply had used when its tool calls reach the job's limit", async () => {
+        await patchProviders({ useStreaming: false });
+        const chaId = await seed(await withDice());
+        const rolls = MAX_JOB_TOOL_CALLS + 1;
+        answers = Array.from({ length: rolls + 1 }, () => ({ text: "", roll: true, tokens: 10, usd: 0.125 }));
+        const { terminal } = await job("continue", chaId);
+        expect(terminal).toMatchObject({ type: "error" });
+        expect(answers).toHaveLength(1);
+        expect(await paid(chaId)).toEqual(figures(100 + 10 * rolls, 0.01 + 0.125 * rolls, 1 + rolls));
     });
 
     it("gives a reroll that ends before its request none of the previous version's figures", async () => {
