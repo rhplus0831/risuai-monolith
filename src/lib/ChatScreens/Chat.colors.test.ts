@@ -522,6 +522,32 @@ it.each([
     expect(look("italic")[0]).toContain("italic: #8C8D93");
 });
 
+const darkCard = "background-color: #121212; --FontColorStandard: #f8f8f2;";
+
+it.each([
+    ["in its GUI HTML", "customHTML", `style="${darkCard}"`, ""],
+    ["around its GUI HTML", "customHTML", 'class="mine"', `.mine { ${darkCard} }`],
+    ["as the page", "", "", `.default-chat-screen { ${darkCard} }`],
+])("reads everything on the dark card that a person draws under a light color scheme (%s)", async (...own) => {
+    const [, theme, attributes, customCSS] = own;
+    settings.ui.guiHTML = `<div ${attributes}><risutextbox></risutextbox><risugeninfo></risugeninfo></div>`;
+    settings.ui.customCSS = customCSS;
+    await render(theme);
+    changeColorScheme("light");
+    flushSync();
+    expect(look("Plain", "“double”")).toEqual(["Plain: #f8f8f2 on #121212", "“double”: #FFB86C on #121212"]);
+    expect(readRow().filter(({ contrast }) => contrast < READABLE)).toEqual([]);
+});
+
+it("keeps the light page's colors while the GUI HTML of a theme that is not chosen has a dark card", async () => {
+    settings.ui.guiHTML = `<div style="${darkCard}"><risutextbox></risutextbox></div>`;
+    await render("");
+    changeColorScheme("light");
+    flushSync();
+    const expected = ["Plain: #0f172a on #ffffff", "“double”: #9a3412 on #ffffff", "1/3: #64748b on #ffffff"];
+    expect(look("Plain", "“double”", "1/3")).toEqual(expected);
+});
+
 it("reads the label of a message's button that is pointed at, under every color scheme", async () => {
     await render("");
     target.querySelector(".x-risu-button-default")!.setAttribute("data-hovered", "");

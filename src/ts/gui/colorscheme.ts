@@ -437,6 +437,7 @@ export function messageSurface(
     const scheme = settings.ui.colorScheme ?? defaultColorScheme;
     const page = schemeType(scheme);
     let type: "dark" | "light" = page;
+    const guiHTML = settings.ui.theme === "customHTML" ? settings.ui.guiHTML : "";
     // Empty where the color behind the text is not known: every color stays as it is there.
     let surface = "";
     let isPage = false;
@@ -458,9 +459,16 @@ export function messageSurface(
             );
         }
     } else if (
+        place === "transcript" &&
+        page === "light" &&
+        (contrast(scheme.bgcolor, ownTextColor(customCSS + guiHTML)) ?? 21) < 2
+    ) {
+        // Nobody can read such text on the page, so the person draws a dark card or page of their own.
+        type = "dark";
+    } else if (
         place !== "bubble" &&
         // GUI HTML can draw a background of its own, or set the text colors itself.
-        !(settings.ui.theme === "customHTML" && /\bbg-|background|--FontColor/.test(settings.ui.guiHTML))
+        !/\bbg-|background|--FontColor/.test(guiHTML)
     ) {
         isPage = true;
         surface = place === "bookmarks" ? scheme.darkbg : scheme.bgcolor;

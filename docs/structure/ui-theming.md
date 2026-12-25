@@ -240,7 +240,9 @@ Look for component contracts in their `<script>` headers and module contracts in
   and the text follow the palette's type, but stay dark for a person's own text color that is light or that the app
   cannot read as a color (most names, `var()`).
 - On the page and in the bookmark list, a built-in text color with a contrast under 4.5, or under 4 with a dark palette,
-  is changed for the row alone: dialogs, the OOC panel and the rich copy read the root's variables.
+  is changed for the row alone: dialogs, the OOC panel and the rich copy read the root's variables. A person's own text
+  color with a contrast under 2 on a light page means that they draw a dark card or page of their own: the row takes the
+  colors for a dark surface there.
 
 ## Flows
 
