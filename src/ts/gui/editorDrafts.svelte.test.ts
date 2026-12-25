@@ -148,6 +148,20 @@ describe("shared leave decision", () => {
         },
     );
 
+    it("keeps a form that was only opened when it is left only if its Save was refused", () => {
+        const scope = createEditorDraftScope();
+        const form = { label: "New effect", base: null, value: { type: "v2SetVar" }, untouched: true };
+        const left = scope.register(() => form);
+        left.sync();
+        left.dispose();
+        expect(editorDrafts.records).toEqual([]);
+
+        const refused = scope.register(() => form);
+        refused.preserve(true);
+        refused.dispose();
+        expect(editorDrafts.records).toMatchObject([{ value: form.value, state: "conflicted" }]);
+    });
+
     it("preserves the old base as conflicted when a mounted field is replaced remotely", () => {
         const scope = createEditorDraftScope();
         let input = { identity: identity(), label: "Section", base: "base", value: "typed" };

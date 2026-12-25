@@ -694,6 +694,23 @@ it("asks before the page closes only once a new effect's form is changed", () =>
     expect(release).toHaveBeenCalledOnce();
 });
 
+it("neither asks before the page closes nor lists a draft after a new effect's form was only opened and left", async () => {
+    const hold = vi.fn(() => () => {});
+    onTestFinished(guardEditorDrafts(hold));
+    openTriggerEditor(noteTrigger("Notes", note("old")));
+    const add = button("...")!;
+    click(add);
+    click(add);
+    click(button(language.triggerCategories.Control)!);
+    click(button(language.triggerDesc.v2SetVar)!);
+    expect(button("Save")).toBeDefined();
+    await unmount(instance!);
+    instance = null;
+    flushSync();
+    expect(hold).not.toHaveBeenCalled();
+    expect(editorDrafts.records).toEqual([]);
+});
+
 it("blocks Delete and Ctrl+C/Ctrl+V of v2EndIndent, allows pasting onto v2EndIndent, supports inner delete, and clamps selection when deleting the last effect", async () => {
     const props = openTriggerEditor({
         comment: "Block Trigger",

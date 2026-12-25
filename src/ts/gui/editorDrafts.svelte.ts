@@ -177,10 +177,12 @@ export function updateEditorDraft<T>(id: number, value: T, untouched = false): v
 export function preserveEditorDraft(id: number, conflict = false): void {
     const record = records().find((record) => record.id === id);
     if (!record) return;
-    if (sameDraft(record.base, record.value)) {
+    const conflicted = conflict || record.state === "conflicted";
+    // A form that was only opened holds nothing that a person wrote, unless its Save was refused.
+    if ((record.untouched && !conflicted) || sameDraft(record.base, record.value)) {
         discardEditorDraft(id);
     } else {
-        record.state = conflict || record.state === "conflicted" ? "conflicted" : "preserved";
+        record.state = conflicted ? "conflicted" : "preserved";
         publish();
     }
 }
