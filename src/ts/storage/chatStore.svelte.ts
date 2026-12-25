@@ -2518,6 +2518,13 @@ export function isMessageLocked(ref: ChatRef | null, messageId: string | undefin
     return isLockedKey(messageKeyOf(ref, messageId));
 }
 
+/** The generation that locks the message (reactive). Its finished reply carries the same id. */
+export function lockingGeneration(ref: ChatRef, messageId: string): string | undefined {
+    void lockState.version;
+    const messageKey = messageKeyOf(ref, messageId);
+    return (serverGenerations.get(messageKey) ?? feedLocks.get(messageKey))?.generationId;
+}
+
 /** A message key locked by this tab's job or by a job the change feed announced. */
 function isLockedKey(messageKey: string): boolean {
     return serverGenerations.has(messageKey) || feedLocks.has(messageKey);

@@ -608,13 +608,35 @@ describe("original message draft", () => {
             expect(ui.textarea()?.value).toBe("Typed text");
         });
 
-        it("finds the typed text again when the reply was continued and rewritten while its row was away", async () => {
-            const ui = editReply(standalone);
-            await ui.destroy();
-            startContinue();
-            finishContinue("Rewritten, continued");
-            expect(mountRow().textarea()?.value).toBe("Typed text");
-        });
+        it.each([
+            { where: "on another device", start: startContinue },
+            {
+                where: "on another device, with the lock announced ahead of the read,",
+                start() {
+                    const streaming = [{ messageId: "a", generationId: continued.generationId, seq: 0 }];
+                    noteRemoteStreaming([{ characterId: ref.chaId, id: ref.chatId, streaming }]);
+                },
+            },
+            {
+                where: "on this device",
+                start() {
+                    const job = { jobId: "own-job", messageId: "a", generationId: continued.generationId };
+                    applyServerGeneration(ref, { ...job, text: "Original", seq: 0 });
+                    flushSync();
+                    endServerJob(job.jobId);
+                },
+            },
+        ])(
+            "finds the typed text again when the reply was continued $where and rewritten while its row was away",
+            async ({ start }) => {
+                const ui = editReply(standalone);
+                await ui.destroy();
+                start();
+                flushSync();
+                finishContinue("Rewritten, continued");
+                expect(mountRow().textarea()?.value).toBe("Typed text");
+            },
+        );
 
         it("opens the continued text when the editor was cancelled before", async () => {
             const ui = editReply(standalone);
@@ -751,6 +773,20 @@ describe("original message draft", () => {
                     flushSync();
                 },
             },
+            {
+                run: "was generated while this device slept, after a continue it saw,",
+                reroll() {
+                    startContinue();
+                    finishContinue("Original, continued");
+                },
+            },
+            {
+                run: "was generated while this device slept, after a failed reroll it saw,",
+                reroll() {
+                    serverWrites(() => {}, "failed-reroll");
+                    serverWrites(() => {});
+                },
+            },
         ])("keeps the typed text off a new reply that $run and could not keep the old one", ({ reroll: run }) => {
             const ui = editReply(standalone);
             run();
@@ -769,6 +805,21 @@ describe("original message draft", () => {
             flushSync();
             expect(ui.textarea()).toBeNull();
             expect(unsavedEditorDrafts()).toEqual([]);
+        });
+
+        it("lists a paragraph's kept text once a later reroll could not keep the reply it belongs to", () => {
+            bootDraftChat();
+            serverWrites((reply) => Object.assign(reply, standalone));
+            openParagraph("Typed text");
+            startReroll();
+            finishReroll("Third");
+            serverWrites((reply) => {
+                delete reply.candidates;
+                delete reply.selected;
+                Object.assign(reply, { data: "Original again", generationInfo: { generationId: "next-reroll" } });
+            });
+            expect(openParagraph()).toBe("Original again");
+            expect(listed()).toEqual(["Typed text"]);
         });
 
         it("lists the typed text when the reply was continued and rewritten while this device slept", () => {
