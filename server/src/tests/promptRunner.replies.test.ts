@@ -896,6 +896,27 @@ describe("usage and cost of a reply made by several requests", () => {
         expect(await paid(chaId)).toEqual(figures(500, 0.05, 2));
     });
 
+    it.each([
+        ["a quietly streamed Send", "send", { halfStreaming: true }],
+        ["a typed Continue", "continue", {}],
+        ["a Send whose error is saved as a message", "send", { inlayErrorResponse: true }],
+    ])("lists each refused request of %s once in the overview of costs", async (_name, kind, settings) => {
+        await patchProviders({ useStreaming: false, requestRetrys: 1, ...settings });
+        const chaId = await seed({ messages: [{ role: "user", chatId: "u", data: "Question." }] });
+        answers = [
+            { text: "Привет.", tokens: 300, usd: 0.03 },
+            { text: "Привет.", tokens: 400, usd: 0.04 },
+        ];
+        await job(kind, chaId, { input: "I say", userMessageId: "typed" });
+        const { items, totals } = (await api(`/api/prompt-snapshots/chat/${chaId}/k`)).body;
+        const rows = items.map(({ usage, cost }: ReturnType<typeof figures>) => [usage.inputTokens, cost.totalUsd]);
+        expect(rows.sort()).toEqual([
+            [300, 0.03],
+            [400, 0.04],
+        ]);
+        expect(totals).toMatchObject({ inputTokens: 700, totalUsd: 0.07 });
+    });
+
     it("gives a reroll that ends before its request none of the previous version's figures", async () => {
         const profile = (await single("modelProfiles")).data.find((entry: any) => entry.id === profileId);
         onTestFinished(() => patchPreset("modelProfiles", profileId, { maxContext: profile.maxContext }));

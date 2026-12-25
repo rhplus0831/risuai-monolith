@@ -184,8 +184,8 @@ function buildChatSnapshotsResponse(
                 messageIndex: i,
                 replyPreview: previewOf(msg.data),
                 modelId,
-                // A row is one request, while a continued reply holds the sum of several.
-                ...(exactRequestMatch ? paidFor({ model: gen?.model }, matchedSnap) : paid),
+                // A row is one request, while a reply can hold the sum of several. One that names none was stopped or refused.
+                ...(exactRequestMatch || !gen?.requestId ? paidFor({ model: gen?.model }, matchedSnap) : paid),
                 cachePlacement,
             };
             collected.push(entry);

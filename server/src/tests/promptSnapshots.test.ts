@@ -350,6 +350,37 @@ describe("server/src/data/promptSnapshots", () => {
         snapshots.close();
     });
 
+    it("shows each request's own figures when the reply names none of them", async () => {
+        const snapshots = createPromptSnapshots({ filePath: tempFile("prompt-snapshots.sqlite") });
+        const usage = parseOpenAIUsage({ prompt_tokens: 1_000, completion_tokens: 100, cost: 0.01 })!;
+        const paid = { usage, cost: calculateGenerationCost("custom-m", usage)! };
+        for (const [createdAt, requestId] of ["req-refused", "req-without-usage"].entries()) {
+            snapshots.begin({ requestId, jobId: null, chaId: "char-1", chatId: "chat-1", messageId: "m-1", createdAt });
+        }
+        snapshots.setUsage("req-refused", paid.usage, paid.cost);
+        const message = [
+            { role: "char", chatId: "m-1", data: "Refused", generationInfo: { model: "custom-m", ...paid } },
+        ];
+        const app = new Hono<AppEnv>();
+        registerPromptSnapshotRoutes(app, {
+            snapshots,
+            store: { readChatSource: () => ({ data: { id: "chat-1", name: "Chat 1", message } }) } as never,
+            modelProfiles: () => null,
+            auth: { checkAuth: async () => null } as never,
+            limiter: async (_c, next) => next(),
+            shuttingDown: () => false,
+        });
+        const body = (await (
+            await app.request(`${PROMPT_SNAPSHOTS_CHAT_PATH}/char-1/chat-1`)
+        ).json()) as ChatPromptSnapshotsResponse;
+        expect(body.items.map((item) => [item.requestId, item.usage?.inputTokens, item.cost?.totalUsd])).toEqual([
+            ["req-refused", 1_000, 0.01],
+            ["req-without-usage", undefined, undefined],
+        ]);
+        expect(body.totals).toMatchObject({ turns: 1, inputTokens: 1_000, totalUsd: 0.01 });
+        snapshots.close();
+    });
+
     it("counts the other versions of a reply and what was discarded for it in the totals, each request once", async () => {
         const snapshots = createPromptSnapshots({ filePath: tempFile("prompt-snapshots.sqlite") });
         const paid = (tokens: number, cost?: number) => {

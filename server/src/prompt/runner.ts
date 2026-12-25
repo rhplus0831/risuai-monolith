@@ -1230,7 +1230,8 @@ async function runSpeaker(arg: {
             role: "char",
             data: `\`\`\`risuerror\n${error}\n\`\`\``,
             time: Date.now(),
-            chatId: randomUUID(),
+            // The id its requests were recorded for, so the overview's rows find their message.
+            chatId: generation ? randomUUID() : generationId,
         };
         if (currentChar?.chaId) {
             message.saying = currentChar.chaId;
