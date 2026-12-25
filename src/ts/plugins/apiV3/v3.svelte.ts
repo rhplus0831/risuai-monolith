@@ -1339,13 +1339,15 @@ const permissionConsentTexts: Record<PluginPermission, () => string> = {
  * holds a grant, or where `previousScript` (the version an update replaces) held one. Confirming makes the
  * checked ones standing grants of `script`, revokes the unchecked ones (for the scripts of this name still
  * running too), and counts a reset, so every tab reloads the plugin; the caller reloads this tab's
- * plugins. Answers whether the permissions were saved: declining changes nothing, and neither does
- * confirming a list that is already saved while no running script of the name and no cached answer holds an
- * unchecked permission, and no question was answered No (what is unchecked asks again once the list is saved).
+ * plugins. Answers whether the permissions were saved: declining changes nothing (but see `installing`), and
+ * neither does confirming a list that is already saved while no running script of the name and no cached
+ * answer holds an unchecked permission, and no question was answered No (what is unchecked asks again once
+ * the list is saved).
  * A list that a reset of the plugin (from any tab, a removal included) made stale while it was open is
  * not saved and throws; so is a confirmed list whose `stillCurrent` answers false (the caller's target,
  * replaced meanwhile without a reset). `installing` tells the user that declining does not cancel the
- * import, unless the same script is installed again: declining leaves it what it was allowed.
+ * import and that the plugin asks first, so declining takes back what is saved for the script. When the same
+ * script is installed again, declining leaves it what it was allowed.
  */
 export async function reviewPluginPermissions(
     plugin: { name: string; displayName?: string; script: string },
@@ -1387,7 +1389,19 @@ export async function reviewPluginPermissions(
             checked: hasPermissionGrant(`${hash}_${permission}`) || carriedOver(permission),
         })),
     );
-    if (!answer.confirmed) return false;
+    if (!answer.confirmed) {
+        // The dialog has said that the plugin asks first, so no older answer about this script may stand.
+        const own = `${hash}_`;
+        const answered = listPermissionKeys("grants", own).length + listPermissionKeys("refused", own).length > 0;
+        if (installing && previousScript !== script && answered) {
+            await revokePermissionGrants(
+                (key) => key.startsWith(own),
+                () => false,
+                name, // Every open page forgets its answers too.
+            );
+        }
+        return false;
+    }
     if (stillCurrent?.() === false) throw new Error(language.pluginPermissionsStale);
     const chosen = permissions.filter((permission) => answer.checked.includes(permission));
     // Capture before the next await: a reload can unload the old script while hashing runs.

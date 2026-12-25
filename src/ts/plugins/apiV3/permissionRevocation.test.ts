@@ -519,6 +519,26 @@ describe("the servers in the permission list", () => {
     });
 });
 
+it("a No to the list at an install takes back older answers about the script, since it says that the plugin asks", async () => {
+    const old = (script: string) => ({ [`${hash(script)}_db`]: true as const });
+    const record = { grants: { ...old("v2"), ...old("other") }, lastGrantTime: {}, refused: old("v3") };
+    fake.set("pluginPermissions", "main", record);
+    await loadPluginPermissions();
+    const saved = () => fake.data("pluginPermissions", "main");
+    vi.mocked(alertConfirmWithChecklist).mockResolvedValue({ confirmed: false, checked: [] });
+    // The list of an installed plugin and the same script once more: a No changes nothing.
+    expect(await reviewPluginPermissions(plugin("foo", "v2"))).toBe(false);
+    expect(await reviewPluginPermissions(plugin("foo", "v2"), { installing: true, previousScript: "v2" })).toBe(false);
+    expect(saved()).toEqual(record);
+
+    // An update, and a plugin that was removed before. A script without older answers writes nothing.
+    expect(await reviewPluginPermissions(plugin("foo", "v2"), { installing: true, previousScript: "v1" })).toBe(false);
+    expect(await reviewPluginPermissions(plugin("foo", "v3"), { installing: true })).toBe(false);
+    expect(await reviewPluginPermissions(plugin("foo", "v4"), { installing: true })).toBe(false);
+    // The count of resets makes the other pages forget their answers.
+    expect(saved()).toEqual({ grants: old("other"), lastGrantTime: {}, refused: {}, resets: { foo: 2 } });
+});
+
 describe("an answer given on another device", () => {
     const script = "asked on two devices";
     const key = `${hash(script)}_db`;
