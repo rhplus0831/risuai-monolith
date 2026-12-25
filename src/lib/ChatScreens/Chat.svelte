@@ -466,7 +466,15 @@
      * something else (another greeting, say), the cached translation of that is not the one to replace.
      */
     let retranslateKey = $state<string | null>(null);
+    /** The same key with the row's own text, before CBS. */
+    let retranslateSource = "";
     const retranslate = $derived(retranslateKey !== null && retranslateKey === llmTranslationCacheKey(msgDisplay));
+    // Left for another text, preset or language, it is over: the way back must not send and pay for it again. A
+    // variable or the loaded part of the chat can change what the same text shows, and change it back.
+    $effect(() => {
+        if (retranslateKey === null || retranslate) return;
+        if (retranslateSource !== llmTranslationCacheKey(message)) retranslateKey = null;
+    });
     let translationViewControlsDisabled = $derived(editMode || editTranslationMode || loadingTranslationEdit);
     /** The chat this message is shown in (a branched or copied chat shares its source's message ids). */
     let displayedChat = $derived(chatRef);
@@ -1253,11 +1261,13 @@
         if (!storedPath) {
             if (retranslate) return;
             const key = llmTranslationCacheKey(msgDisplay);
+            const source = llmTranslationCacheKey(message);
             if (!(await alertConfirm(language.retranslateConfirm))) return;
             // The row can show another text by now, whose translation the question was not about.
             if (popupEditorsDestroyed || storedPath || key !== llmTranslationCacheKey(msgDisplay)) return;
             explicitTranslation = true;
             retranslateKey = key;
+            retranslateSource = source;
             return;
         }
         // The message and its chat's owner as the click found them. During the dialog the row can move to

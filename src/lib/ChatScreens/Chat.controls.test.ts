@@ -1238,10 +1238,10 @@ it.each([
 });
 
 /**
- * The greeting with its translations in the browser cache, by their text, the first one shown. The test holds
- * the model's answers.
+ * The greeting with its translations in the browser cache, by the text they translate, the first one shown. The
+ * test holds the model's answers.
  */
-async function translatedGreeting(cached: Record<string, string>) {
+async function translatedGreeting(cached: Record<string, string>, greeting = Object.keys(cached)[0]) {
     const entries = new Map<string, unknown>(
         Object.entries(cached).map(([text, translation]) => [llmTranslationCacheKey(text), translation]),
     );
@@ -1259,7 +1259,7 @@ async function translatedGreeting(cached: Record<string, string>) {
     );
     vi.mocked(alertConfirm).mockResolvedValue(true);
     onTestFinished(() => void vi.mocked(alertConfirm).mockReset().mockResolvedValue(false));
-    await render("off", { messageId: undefined, idx: -1, firstMessage: true, message: Object.keys(cached)[0] });
+    await render("off", { messageId: undefined, idx: -1, firstMessage: true, message: greeting });
 
     const settle = async () => {
         // A finished retranslation ends on a 10 ms timer, and the row then renders once more.
@@ -1355,6 +1355,55 @@ it("drops a running retranslation when the target language changes", async () =>
     await row.settle();
     expect(row.text()).toBe("直した訳");
     expect(row.sent).toHaveLength(1);
+});
+
+it.each([
+    {
+        left: "another greeting",
+        leave: () => instance.updateRow({ message: "Second greeting" }),
+        comeBack: () => instance.updateRow({ message: "First greeting" }),
+    },
+    {
+        left: "another language",
+        leave: () => (settings.memoryTranslateMedia.translator = "ja"),
+        comeBack: () => (settings.memoryTranslateMedia.translator = "ko"),
+    },
+])("sends no second retranslation on the way back from $left that is still untranslated", async (visit) => {
+    const row = await translatedGreeting({ "First greeting": "첫 번역" });
+    await row.press(language.retranslate);
+    expect(row.sent).toHaveLength(1);
+
+    visit.leave();
+    await row.settle();
+    // What is shown now has its own first translation on the way.
+    expect(row.sent.map(({ signal }) => signal?.aborted)).toEqual([true, false]);
+    visit.comeBack();
+    await row.settle();
+    expect(row.text()).toBe("첫 번역");
+    expect(row.sent).toHaveLength(2);
+});
+
+it.each([
+    { meanwhile: "it renders again", during: [() => ReloadGUIPointer.update((value) => value + 1)] },
+    {
+        meanwhile: "a chat variable changes its text and back",
+        during: ["grey", "clear"].map((sky) => () => chatStore.mergeChatMeta(ref, "scriptstate", { $sky: sky })),
+    },
+])("finishes a running retranslation of a greeting when $meanwhile", async ({ during }) => {
+    chatStore.mergeChatMeta(ref, "scriptstate", { $sky: "clear" });
+    const row = await translatedGreeting({ "The sky is clear.": "하늘이 맑다." }, "The sky is {{getvar::sky}}.");
+    expect(row.text()).toBe("하늘이 맑다.");
+    await row.press(language.retranslate);
+    expect(row.sent).toHaveLength(1);
+
+    for (const step of during) {
+        step();
+        await row.settle();
+    }
+    row.sent.at(-1)!.answer("맑은 하늘이다.");
+    await row.settle();
+    expect(row.text()).toBe("맑은 하늘이다.");
+    expect(await row.cached("The sky is clear.")).toBe("맑은 하늘이다.");
 });
 
 it("ends a running retranslation when the translation is turned off", async () => {
