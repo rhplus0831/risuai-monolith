@@ -1347,6 +1347,7 @@ export const languageEnglish = {
     backupLoadConfirm2: "Confirm loading this backup?\n\nReplaced data cannot be recovered without a snapshot.",
     backupNoKeys:
         "A local backup has no API keys. Loading it clears the API keys on the server, and you have to enter them again.",
+    backupLoadRisuKeys: "A RisuAI backup replaces the API keys with the ones it holds.",
     backupKeepPrivate:
         "Other parts of the file can still hold keys, such as MCP OAuth sign-ins, plugin settings and data, and web addresses. Keep the file private.",
     backupKeysCleared: "The API keys on the server were cleared. Enter them again in Settings.",

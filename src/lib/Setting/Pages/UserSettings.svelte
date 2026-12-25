@@ -56,7 +56,9 @@
 <Button
     onclick={async () => {
         if (
-            (await alertConfirm(`${language.backupLoadConfirm}\n\n${language.backupNoKeys}`)) &&
+            (await alertConfirm(
+                [language.backupLoadConfirm, language.backupNoKeys, language.backupLoadRisuKeys].join("\n\n"),
+            )) &&
             (await alertConfirm(language.backupLoadConfirm2))
         ) {
             LoadLocalBackup();

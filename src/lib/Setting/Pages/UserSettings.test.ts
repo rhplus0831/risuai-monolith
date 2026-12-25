@@ -107,6 +107,12 @@ it.each([
     },
 );
 
+it("says before loading that a RisuAI backup brings its own API keys", async () => {
+    expect(await questionOf(language.loadBackupLocal)).toMatch(
+        /RisuAI backup replaces the API keys with the ones it holds/,
+    );
+});
+
 it.each([language.saveBackupLocal, language.savePartialLocalBackup])(
     "%s: says that other parts of the file can still hold keys",
     async (label) => {

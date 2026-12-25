@@ -1360,6 +1360,7 @@ export const languageKorean = {
     backupLoadConfirm2: "정말로 백업을 불러올까요?\n\n교체된 데이터는 스냅샷이 없으면 되돌릴 수 없습니다.",
     backupNoKeys:
         "로컬 백업에는 API 키가 들어 있지 않습니다. 불러오면 서버에 저장된 API 키가 지워지므로 다시 입력해야 합니다.",
+    backupLoadRisuKeys: "RisuAI 백업을 불러오면 서버에 저장된 API 키가 그 파일에 들어 있는 키로 바뀝니다.",
     backupKeepPrivate:
         "MCP OAuth 비밀값, 플러그인 설정과 데이터, 웹 주소처럼 파일의 다른 부분에는 키가 남아 있을 수 있습니다. 파일을 타인과 공유하지 말고 안전하게 보관해 주세요.",
     backupKeysCleared: "서버에 저장된 API 키가 지워졌습니다. 설정에서 다시 입력해 주세요.",
