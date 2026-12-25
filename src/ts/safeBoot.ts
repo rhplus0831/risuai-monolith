@@ -23,7 +23,8 @@ import { SafeModeStore } from "./stores.svelte";
  *   `?safe` categories off, so a stale count cannot force later boots into safe mode while writes fail. Two boots
  *   that reached user content and did not settle make the third safe. A boot that settles removes only the record it
  *   wrote, so another tab's newer write or a storage error can leave one in place. A page closed while a plugin's
- *   permission question is open removes it too, unless something failed: the person left the question, not a broken page.
+ *   permission question is open takes back its own count, unless something failed: the person left the question, not a
+ *   broken page. The boots counted before it stay.
  * - The notice: one `alertNormal` at the content stage when anything is off, naming what is off, why when the
  *   counter tripped it, and how to leave. A boot that fails before its content stage with `?safe` categories already
  *   off shows it from its catch (`bootErrorWithSafeBootHint`).
@@ -115,8 +116,10 @@ export function createSafeBoot(deps: SafeBootDeps) {
     /** The unsettled boots before this one when they tripped safe boot (0: not tripped). */
     let tripped = 0;
     let counted = false;
-    /** What this boot wrote at the content stage; only that record is cleared when it settles. */
+    /** What this boot stored last; only that record is cleared when it settles. */
     let written: string | null = null;
+    /** The boots counted before this one, as they were stored. */
+    let earlier: string | null = null;
     let failed = false;
     let noticed = false;
     let windowStarted = false;
@@ -137,13 +140,13 @@ export function createSafeBoot(deps: SafeBootDeps) {
         failed = true;
     }
 
-    /** Only this boot's own record: a newer attempt of another tab stays counted. */
-    function clearRecord() {
+    /** Only this boot's own record: a newer attempt of another tab stays counted. `back` takes its place. */
+    function clearRecord(back: string | null = null) {
         try {
             const storage = deps.storage();
-            if (written !== null && storage?.getItem(SAFE_BOOT_KEY) === written) {
-                storage.removeItem(SAFE_BOOT_KEY);
-            }
+            if (written === null || storage?.getItem(SAFE_BOOT_KEY) !== written) return;
+            if (back === null) storage.removeItem(SAFE_BOOT_KEY);
+            else storage.setItem(SAFE_BOOT_KEY, (written = back));
         } catch {}
     }
 
@@ -202,6 +205,7 @@ export function createSafeBoot(deps: SafeBootDeps) {
             counted = true;
             // Use the current count: another tab may have counted or cleared during loading.
             const previous = readRecord();
+            earlier = previous && JSON.stringify(previous);
             const record = JSON.stringify({
                 count: Math.min((previous?.count ?? 0) + 1, Number.MAX_SAFE_INTEGER),
                 at: deps.now(),
@@ -258,9 +262,9 @@ export function createSafeBoot(deps: SafeBootDeps) {
                 clearRecord();
             }, SAFE_BOOT_SETTLE_MS);
         },
-        /** The page closes while a plugin's question is open. */
+        /** The page closes while a plugin's question is open: this boot does not count, those before it still do. */
         closedAtQuestion() {
-            if (!failed) clearRecord();
+            if (!failed) clearRecord(earlier);
         },
         /** For the boot's error alert: shows the notice if the boot failed before its content stage. */
         noticeOnFailure: notice,

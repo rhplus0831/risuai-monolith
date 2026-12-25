@@ -160,12 +160,20 @@ describe("the attempt counter", () => {
         expect(h.storage!.getItem(SAFE_BOOT_KEY)).toBe(newer);
     });
 
-    it("removes its record when the page closes at a plugin's open question, unless something failed", () => {
+    it("takes back its own count alone when the page closes at a plugin's open question, unless something failed", async () => {
+        const first = harness();
+        contentStage(first);
+        first.boot.closedAtQuestion();
+        expect(first.record()).toBeNull();
+
         const h = harness();
         h.write(1);
         contentStage(h);
         expect(h.record()).toMatchObject({ count: 2 });
         h.boot.closedAtQuestion();
+        expect(h.record()).toEqual({ count: 1, at: 5 });
+        // The browser can keep such a page and show it again.
+        await settle(h);
         expect(h.record()).toBeNull();
 
         const failing = harness();
