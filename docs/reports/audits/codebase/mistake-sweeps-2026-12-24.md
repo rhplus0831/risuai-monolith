@@ -3,6 +3,7 @@
 - **Read at:** commit `2713e782e`, branch `dev`
 - **Kind:** reading only. No test, probe or browser was run and no code was changed.
 - **Read by:** Opus 5.6 and Fable 5.2, blind to each other, on every slice; a third agent tried to disprove what they found.
+- **Fixed:** both P1s and all P2s, on 2026-12-25. See [Fixed](#fixed-2026-12-25).
 
 Earlier audits read the source file by file and asked for any defect. This one hunted **one type of mistake at a time across the whole source**: 21 types, 16,060 places in 206 slices. Twelve types follow code patterns (text lost on save, wrong chat after a dialog, keys in logs, odd imports, work without a limit, requests built wrongly, and so on). Nine go through the app by feature: pairs of actions at the same time, every stored field, every setting, every function that scripts and plugins can call, old data, deletions, outside access, paid requests, and every text that promises something.
 
@@ -342,3 +343,15 @@ These 14 P2s could not be fixed without a decision. The owner answered:
 - **P2-096, P2-138, P2-142:** a plugin cannot change a voice's address or key, turn on Low Level Access or add a tool server without the user's agreement.
 - **P2-097:** a plugin that may read the database does not get the settings of other plugins.
 - **P2-092, P2-093, P2-139, P2-140:** what these entries let a plugin do without asking needs the same permission as its other ways. Existing plugins may ask more often.
+- **Changes a closed page could not save** (found while fixing): they are no longer deleted after two days. They move to Recovered changes with a notice and stay there for two more days. Nothing that old is sent by itself.
+
+## Fixed, 2026-12-25
+
+Both P1s and all 165 P2s are fixed on `dev`, in 406 commits after `07bfc8066`. [fixed.md](mistake-sweeps-2026-12-24/fixed.md) names those of each finding.
+
+- **How it was checked.** Every fix has tests that fail without it. This was tried for each of the 388 commits that change what the app does. A second agent then tried to break the fixes of every area: with random runs of two devices, lost answers and closed pages, and, for cards and plugins, in Chrome, Firefox and WebKit. What it found was fixed too. 204 of the commits are such corrections or faults seen on the way. The complete suite passes at `6c553cfad`: 22,588 tests and 54 slow ones. All 107 browser specs pass at the commit before it, after which only a help text changed.
+- **Tried in the app.** Three trials ran the built app against the state before the fixes and against the version of October: updating data that was in use, an ordinary day on a computer and a phone, and speed with large chats. No message, text, card or setting was lost. The update from the state before the fixes changes no record. Going back to that state works on the same folder, but it refuses a snapshot that was taken while a reroll was running. The version of October cannot open the folder again. The speed is the same.
+- **Not checked:** real providers, a real phone, Safari itself, Docker, and other people's plugins and cards. [Manual checks](../../../backlog/manual-checks.md) lists what a person should look at, under "Mistake Sweeps Fix Round".
+- **The P3s are open**, except those that a P2's fix took along. Their lists were not checked again.
+- **What the fixes leave open** is in [left-after-fixes.md](mistake-sweeps-2026-12-24/left-after-fixes.md). Three questions for the owner are in [open decisions](../../../backlog/open-decisions.md#mistake-sweeps-fix-round).
+- **Found while fixing, on no earlier list:** a character that had just been made disappeared when another device had changed any record of the same save (`a25d8ac7d`, `52a04ceeb`); the whole server could die while scripts ran, by a fault in Node 24 (`7b8dd3466`); and the arrows for another reply could stand at the wrong message, by a fault in Svelte (`c8cfa7d49`).

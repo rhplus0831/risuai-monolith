@@ -12,7 +12,7 @@ The rest were read against the later plans and the code on 2026-11-11: a questio
 
 ## RisuNest ([§3](../reports/surveys/risunest-ideas.md#3-open-questions))
 
-- Plugin storage isolation (item 11): does any plugin in use intentionally read another plugin's keys and need access after those keys become owned?
+- Plugin storage isolation (item 11): does any plugin in use intentionally read another plugin's keys and need access after those keys become owned? Since 2026-12-25 a database read leaves out what other plugins store for themselves (`997f1ab7c`), so the question is left for the shared stores.
 
 ## CBS compatibility
 
@@ -21,3 +21,11 @@ The rest were read against the later plans and the code on 2026-11-11: a questio
 - Should `#when::3::tis::3::or::7::tis::7` keep evaluating from the right, or should both toggle comparisons run
   before `or`? With the test toggles set to their names, the current grouping hides the body. The alternative shows
   it. The proposed grouping remains skipped in `src/ts/parser/tests/cbs/conditionals.test.ts`.
+
+## Mistake sweeps fix round
+
+Left by the fixes of [the audit of 2026-12-24](../reports/audits/codebase/mistake-sweeps-2026-12-24.md#fixed-2026-12-25). Smaller points with a suggestion each are in its [left-after-fixes.md](../reports/audits/codebase/mistake-sweeps-2026-12-24/left-after-fixes.md).
+
+- Should the question about pictures from the web also offer "for all my characters"? Today every card asks once for each server. Suggested: yes, for one server at a time, and it can be undone in the settings.
+- Should HypaV3 summaries always get at least 2,000 tokens, whatever "Max Response Size" says? New presets start at 500. A summary that is cut off is not stored, so its messages are missing from the prompt until the limit is raised, and every reply pays for one more try. Suggested: yes. It takes about 25 lines in ten files.
+- Should the Claude cache renewal ("Claude Caching Retrival", off by default) also end when an earlier message is edited or deleted, a module is taken off, an older checkpoint is loaded, another card version is chosen or a chat variable changes? Today it goes on with the prompt as it was, so what was taken back is sent up to five more times. Suggested: yes. It costs one cache miss at most. These are the questions Q7 to Q9 of [the audit of 2026-12-23](../reports/audits/codebase/dynamic-section-2026-12-23.md).

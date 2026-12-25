@@ -30,10 +30,10 @@ Words the entries use:
 ## Contents
 
 - [Assets](#assets): 1
-- [CBS rendering](#cbs-rendering): 5
+- [CBS rendering](#cbs-rendering): 4
 - [Characters and modules](#characters-and-modules): 9
 - [Chat pipeline](#chat-pipeline): 1
-- [Chat screen](#chat-screen): 10
+- [Chat screen](#chat-screen): 9
 - [Client chat store](#client-chat-store): 2
 - [Client job channel](#client-job-channel): 1
 - [Diagnostics](#diagnostics): 3
@@ -47,7 +47,7 @@ Words the entries use:
 - [Memory](#memory): 1
 - [OOC session](#ooc-session): 1
 - [Persistence](#persistence): 1
-- [Plugin data access](#plugin-data-access): 2
+- [Plugin data access](#plugin-data-access): 1
 - [Plugin sandbox](#plugin-sandbox): 3
 - [Plugin storage](#plugin-storage): 1
 - [Scripts and triggers](#scripts-and-triggers): 3
@@ -56,7 +56,7 @@ Words the entries use:
 - [Server generation](#server-generation): 6
 - [Server resources](#server-resources): 1
 - [Settings and i18n](#settings-and-i18n): 4
-- [Structured Memory](#structured-memory): 12
+- [Structured Memory](#structured-memory): 10
 - [UI and theming](#ui-and-theming): 6
 
 ## Assets
@@ -110,18 +110,6 @@ the server transform does too. The request uses the chat's display IDs. Plugin h
 **Why it matters:** a job's `presetChain` selection can differ from the chat's display preset.
 
 **Suggested handling:** correct the comment to distinguish the scoped parse, server request and plugin handlers.
-
-### The codeblock macro drops code before a double colon
-
-The matcher splits the whole macro body on `::`, and the `codeblock` callback (`shared/cbs/registry.ts:2346`)
-keeps only the last argument. `{{codeblock::cpp::std::cout << 1}}` gives the code `cout << 1`, and
-`{{codeblock::Foo::bar()}}` gives the language `Foo` with the code `bar()`. Reproduced with the evaluator.
-
-**Why it matters:** C++, Rust, Perl and PHP code loses text. A send stores the evaluated message
-(`server/src/prompt/runner.ts:1527`), so the lost part cannot be recovered.
-
-**Suggested handling:** join the arguments after the language with `::`. The form without a language stays
-ambiguous. Compare with upstream first, since the behavior is old.
 
 ### A literal placeholder closing tag cuts the code of a fence with a language
 
@@ -301,18 +289,6 @@ until remount.
 
 **Suggested handling:** derive `externalStyles` reactively. Test updating those settings while the chat stays mounted.
 
-### Reopening a partial edit can promise an overwrite that fails
-
-When a paragraph changes between mounts, `src/lib/ChatScreens/PartialEditController.svelte:380–382,928–933`
-can reuse the draft's old `textExpectation` while promising an overwrite (`src/lang/en.ts:2925`).
-Save sends that expectation and closes the editor (`:478–485`, `Chat.svelte:1250–1253`). The server rejects
-a mismatched base (`server/src/data/chatStore.ts:3604–3615`). Traced for original messages only.
-
-**Why it matters:** a user can close the editor expecting a change that never reaches storage.
-
-**Suggested handling:** test reopening a changed paragraph. Preserve the draft on conflict and require review
-before using a fresh expectation.
-
 ### Autopilot accepts a JSON array whose items are not strings
 
 The Autopilot import in `src/lib/SideBars/DevTool.svelte:292–293` takes any parsed array. Run then passes each
@@ -352,18 +328,18 @@ source near both ends, as CBS output and display regexes make it.
 **Suggested handling:** slide the bigram profile by one pair per step instead of rebuilding it, and keep the
 results of fast inputs identical.
 
-### Removing a bookmark from the transcript overwrites other bookmark names
+### Naming a bookmark can write to a chat trashed meanwhile
 
-`toggleBookmark` in `src/lib/ChatScreens/Chat.svelte:1964` removes a bookmark by sending the whole
-`bookmarkNames` map, while its add path merges one key (`:2033`). After the name dialog, the add path checks the
-owner token and the message but not `isActiveChat`, so a chat trashed meanwhile still gets a write the server
-refuses. Read from code.
+After the name dialog, the add path of `toggleBookmark` (`src/lib/ChatScreens/Chat.svelte:2036–2038,2088–2089`)
+checks the owner token and the message but not `isActiveChat`. If the chat went to the trash while the dialog was
+open, the bookmark is still written, and the server refuses it. The dialog path was read from code. The refused
+write was reproduced with the store-backed test server: the bookmark is dropped, and the only notice is the general
+one that another tab or device changed this data.
 
-**Why it matters:** a bookmark name that another tab set meanwhile is lost.
+**Why it matters:** the bookmark the user just named is lost, and the notice does not mention it.
 
-**Suggested handling:** on removal, send `bookmarks` with `setChatMeta` and the removed name with
-`mergeChatMeta`; after the dialog, stop unless the chat is active. `BookmarkList.svelte`'s `removeBookmark` and
-`editName` are the model.
+**Suggested handling:** after the dialog, stop unless the chat is active, as the removal above it and `editName` in
+`src/lib/Others/BookmarkList.svelte:127–139` do.
 
 ### A message row picks the playground sender icon from the selected character
 
@@ -407,8 +383,8 @@ Add a character whose only chat the server refuses (413): the character is saved
 Retrying after the server accepts it, or creating a second chat, sends nothing. The character's create answer
 carries no chat order, nothing queues a list read for it (`src/ts/storage/resourceSync.svelte.ts:3678–3680`),
 and `isCharacterKnown` (`src/ts/storage/chatStore.svelte.ts:6957`) then holds every create of that character.
-Reproduced with the `resourceSyncChatsHarness` server, which has no live feed; whether the feed's echo of the
-new character repairs it in the app is unchecked. A reload reads the order.
+Reproduced with the `resourceSyncChatsHarness` server, which has no live feed. With the live feed on, Retry saves
+the chat. A reload reads the order.
 
 **Why it matters:** new chats of that character are not saved until a reload, and every action that needs a
 flush fails.
@@ -485,27 +461,13 @@ Attachment loss was not tested.
 **Suggested handling:** use the exclusive successor of each NUL-terminated prefix as at `draftJournal.ts:1910–1911`.
 Test listing, expiry and character removal.
 
-### Apply is offered for a composer draft in the trash and always fails
-
-`recoveryDraftDetails` (`src/ts/storage/journalRecovery.ts:840–851`) allows Apply for a composer draft whenever
-its chat row exists and its character is no archived group. It checks neither `character.trashTime` nor
-`chat.trashedAt`. `restoreRecovered` (`src/ts/process/composerDrafts.svelte.ts:640–662`) needs the chat to be
-open and the character to pass `canSelectCharacter`, so the press fails with the generic
-`recoveryDrafts.unavailable`. The draft stays. Read from code, not reproduced.
-
-**Why it matters:** nothing tells the user that a restore would make Apply work before the draft expires. A chat
-draft already says so (`recoveryDrafts.chatTrashed`).
-
-**Suggested handling:** give the composer branch the same reason for a trashed chat and a new one for a trashed
-character, and update “Apply” in `docs/structure/draft-recovery.md`.
-
 ### Boot recovery drafts a trashed character whose create landed
 
-`decideRecordRecovery` (`src/ts/storage/journalRecovery.ts:170,177`) compares the journaled create with the
-server record through `sameJson`. The server stamps a trashed create with its own clock
-(`ownCharacterTrashTime`, `server/src/data/resourceStore.ts:1844`), so the two never match. A create with a
-valid `trashTime` whose answer is lost before a page reload should therefore become a recovery draft. Read
-from code.
+`decideRecordRecovery` and `recordHolds` (`src/ts/storage/journalRecovery.ts:200,1135`) compare the journaled create
+with the server record as it is. The server stamps a trashed create with its own clock (`ownCharacterTrashTime`,
+`server/src/data/resourceStore.ts:1953`), so the two never match. A create with a valid `trashTime` whose answer is
+lost before the page closes therefore becomes a recovery draft. Reproduced with the harness of
+`src/ts/bootstrap.journalRecovery.test.ts`, one hour and 49 hours later. The same create without `trashTime` is settled.
 
 **Why it matters:** the user sees a draft of a character they already have. No stored data is lost.
 
@@ -734,13 +696,16 @@ index. Cover all three exclusions in `HypaV3Modal.fence.test.ts`.
 
 ### A refused retry can erase a partial answer
 
-`src/lib/Others/OocPanel.svelte:404–415` offers Retry on a current unanswered exchange. The retry clears
-the displayed text and local storage before loading and rechecking the binding, version, lore and anchor
-(`src/ts/ooc/oocSession.svelte.ts:131–151,299–306,337–366`). Traced in code.
+`runQuestion` clears a stopped answer, shown and stored, before the server has prepared the prompt
+(`src/ts/ooc/oocSession.svelte.ts:423–442`), and puts it back only after `dynamicSlotPreferenceMismatch`
+(`:444–454`). Any other refusal by the server, such as `oocAnchorGone` or `oocMemoryAhead`, a preview that does not
+start and a failed request leave the exchange without the text. Reproduced with the fixture of
+`src/ts/ooc/oocSession.test.ts`. The panel was not run.
 
-**Why it matters:** a missing anchor or failed load can discard a stopped answer before a replacement request starts.
+**Why it matters:** the text of a stopped answer is lost although no new answer replaces it.
 
-**Suggested handling:** retain the previous partial through admission and test a retry after removing the anchor.
+**Suggested handling:** put the answer back whenever a retry ends before new text arrives. Test a refusal by the
+server and a failed request.
 
 ## Persistence
 
@@ -758,24 +723,13 @@ or document that datasets always use the current card.
 
 ## Plugin data access
 
-### A setting changed during plugin confirmation or chat loading can be overwritten
-
-`setDatabaseWithPermission` compares supplied fields with their initial values just after `dbWrite` consent
-(`src/ts/plugins/apiV3/v3.svelte.ts:3677–3701`). A plugin installation prompt or chat load can still intervene
-(`:3359,3241`). The final write at `:3105–3109,3072` passes a setting such as `lineHeight` to `updateSettings`
-without comparing it again (`src/ts/storage/collectionStore.svelte.ts:190–196`). Traced in code only.
-
-**Why it matters:** a newer local or remote edit can disappear without a conflict.
-
-**Suggested handling:** recheck the captured values before any synchronous writes. Exercise both waits using the
-fixture at `src/ts/plugins/apiV3/v3SetDatabase.test.ts:564`.
-
 ### A declined plugin install can count as an applied write
 
 After database write permission, declining every install leaves an empty list
 (`src/ts/plugins/plugins.svelte.ts:999–1015`). `setDatabase` retains the `plugins` key
 (`src/ts/plugins/apiV3/v3.svelte.ts:3359`). The loop at `:3020–3053` performs no upserts, but `:3109,3727` can return
-`{ applied: true, conflicts: [] }` for a plugins-only call with `{}` options. Traced in code only.
+`{ applied: true, conflicts: [] }` for a plugins-only call with `{}` options. A call from a hook declines its installs
+without a question and has the same result. Traced in code only.
 
 **Why it matters:** plugin authors relying on `docs/plugin-api/data.md:382–385` can report success for an installation
 that never happened.
@@ -1095,19 +1049,6 @@ HTTP 200 without them.
 **Suggested handling:** use repeated `id` parameters, keep legacy `ids` support and test both forms on
 `/story`, `/threads` and `/facts`.
 
-### The writer can still embed a suppressed fact
-
-A Node probe repeating an unlocked suppressed fact matched it by normalized text and returned it as changed
-(`server/src/prompt/memory/structured/facts.ts:106–107,159`). `promptFacts` excluded it. With the pages lane on,
-`writer.ts:1654,1713,1120–1127` warms all changed facts. `server/src/prompt/embeddings.ts:967–973` embeds cache
-misses. No provider call was made in the probe.
-
-**Why it matters:** a cold cache can send hidden fact text to the configured embedding service even though
-retrieval ignores it.
-
-**Suggested handling:** exclude suppressed facts before building writer vector text. Test repeated hidden and
-visible facts with a cold cache.
-
 ### Entry patches can link to threads omitted from the prompt
 
 `server/src/prompt/memory/structured/prompts.ts:211,630` asks for a listed thread ID and omits ended threads.
@@ -1141,18 +1082,6 @@ kept a locked entry's target with state `done` and reminder `never` while removi
 **Why it matters:** users may avoid rebuilding or expect a linked reminder choice to reset.
 
 **Suggested handling:** qualify both confirmations to explain the retained links and keep Start over separate.
-
-### An open thread rename can overwrite a newer title after refresh
-
-`src/lib/Others/StructuredMemory/ThreadsTab.svelte:271–288,325–346` updates the contents revision on refresh
-while retaining the rename draft. Save sends the draft with that newer revision (`:433–463,746–747`).
-The server applies the title to the current thread (`server/src/routes/structuredMemory.ts:2095–2105`).
-Traced in code without a two-tab run.
-
-**Why it matters:** a title changed in another tab can be overwritten without a revision conflict.
-
-**Suggested handling:** compare the current title with the one at rename start. Preserve the draft and ask
-before overwriting a changed title. Test two renames separated by a panel refresh.
 
 ### The cache replay undercounts Anthropic history reads and ignores cache expiry
 
@@ -1251,14 +1180,16 @@ edited there.
 **Suggested handling:** ignore a value that is not a finite number, which `NumberInput.svelte` supports, and
 test clearing and retyping in `DevTool.test.ts`.
 
-### Three copy actions fail silently without the clipboard API
+### Three copy actions do not work on a plain HTTP origin
 
 Copying the version (`src/lib/UI/MainMenu.svelte:65`), the HTML chat export to the clipboard
-(`src/ts/characters.ts:544`) and the Realm copy-link button (`src/lib/UI/Realm/RealmPopUp.svelte:144`) call
-`navigator.clipboard` without handling a failure. The API is missing on a plain HTTP origin, which self-hosted
-servers often use, and it rejects when permission is denied. Read from code.
+(`src/ts/characters.ts:553–557`) and the Realm copy-link button (`src/lib/UI/Realm/RealmPopUp.svelte:144`) rely on
+`navigator.clipboard` alone. The API is missing on a plain HTTP origin, which self-hosted servers often use, and it
+rejects when permission is denied. The user then sees the raw exception, such as “ClipboardItem is not defined”,
+from the export's own `catch` or the `unhandledrejection` handler (`src/ts/bootstrap.ts:452–455`). Read from code,
+and the same calls were tried in Chrome on a plain HTTP page.
 
-**Why it matters:** nothing is copied and the user sees no message.
+**Why it matters:** nothing is copied, and the message does not say why.
 
-**Suggested handling:** use the copy helper in `src/lib/Others/RequestLogs/requestLogView.ts` for text, and
-alert on failure in all three.
+**Suggested handling:** use `copyText` in `src/lib/Others/RequestLogs/requestLogView.ts` for text, which falls back
+to `execCommand`, and name the cause in all three when a copy still fails.

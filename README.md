@@ -145,6 +145,15 @@ docker compose -f deploy/docker-compose.caddy.yml up -d --no-build
 
 The Caddy Compose file ignores `RISU_BUILD_*` values saved in `.env` because a stale commit can cause the server to skip record normalization after an upgrade. A plain `up --build` still works with an unknown build ID. The server then normalizes on every start and clients cannot detect upgrades by build ID.
 
+### Updating
+
+1. Let running replies finish, and save or copy the text in open editors.
+2. Stop the server and copy its data folder: `save/`, the folder in `RISU_SAVE_DIR`, or the Docker volume. An older version may refuse data that a newer one has used, so this copy is your way back.
+3. Get the new version, run `pnpm install` and `pnpm build`, and start the server. With Docker, build the image again and start a new container with the same volume.
+4. Reload every open page, one after the other. Most of them say that the server was updated and offer the button. Wait about ten seconds between two pages: several starts that end early turn on Safe boot, which leaves out plugins and custom CSS. If that happens, close its notice, wait ten seconds, and reload.
+
+Data from October 2026 or earlier is converted at the first start, and those versions cannot open the folder afterwards. A chat that used memory then asks you to choose its memory mode before the next message.
+
 ## Coming from Risuai
 
 - **Import**: Settings → Backups → Load Backup Locally accepts a backup file (`.bin`) saved by Risuai. Risu Account data is not imported, and a backup encrypted with a Risu Account is refused. Plugins older than API 3.0 are imported but do not run.

@@ -23,11 +23,26 @@ Checks that a finished plan left to a person, a device, a real provider, or a sc
 - **Structured Memory Panel Readability**. On a desktop browser and on a phone, with several flagged pages in Evidence missing: Keep on the last flagged section moves to the next page, and on the phone the detail stays shown.
 - **Structured Memory Panel Readability**. On a chat with at least thirty character pages, a character page with more than eight relationships and more than eight facts, and at least one secret, in a short window (a phone held sideways): Pages still lets every row of the list and the end of a page be reached.
 - **Character Versions and Per-Chat Version Pinning**. On a phone, open the merge dialog from a catalog row's menu ("다른 캐릭터에 새 버전으로 병합...") and the Chat Binding panel's version picker on a character with versions: both fit the screen, and the target list, the label field, the two existing-chat choices and every button can be reached.
+- **Mistake Sweeps Fix Round (2026-12-25)** (Recovered changes). Change a chat's note on the phone without a connection, close the app, and open it with a connection after more than two days: a notice appears, "Recovered changes" lists the note with the date of the change, nothing was sent by itself, and Apply saves it.
+- **Mistake Sweeps Fix Round (2026-12-25)** (Recovered changes). Make a large edit, hide the app at once and end it from the app switcher: the next start sends it or offers it in "Recovered changes".
+- **Mistake Sweeps Fix Round (2026-12-25)** (unsaved drafts). Type in a paragraph's edit box and leave with Escape or Back: the box "Unsaved editor drafts" lists the text and stands above the message box, also with several lines in it and with the keyboard open. Opening the paragraph again brings the text back and takes it off the list.
+- **Mistake Sweeps Fix Round (2026-12-25)** (attachments). With a Korean keyboard, press Send during an upload while the last word is still underlined, then confirm the word: the message goes out.
+- **Mistake Sweeps Fix Round (2026-12-25)** (attachments). Pick a `.mov` file, on a computer with "All files": a dialog names it. Pick several files that fail: one dialog at once and one with the rest at the end, whose list scrolls.
+- **Mistake Sweeps Fix Round (2026-12-25)** (questions). The longer questions fit and scroll: saving and loading a backup, a tool that changes many fields, deleting a selected passage, the questions on top of the trigger editor.
+- **Mistake Sweeps Fix Round (2026-12-25)** (commands). On a phone that has just woken, `/cut -1` in a long chat that another device has extended removes the last message the phone showed and no other.
+- **Mistake Sweeps Fix Round (2026-12-25)** (two devices). Make a character on the PC and at once another one on the phone, which has not shown the first yet: both are in the list on both devices, and no error appears. An entry "Character order" under "Recovered changes" is known and can be discarded.
+- **Mistake Sweeps Fix Round (2026-12-25)** (message box). Type six lines while a reply runs and "New Message" shows: Send, the menu button, the text and the open chat menu stay free. The same in every style of the button that you use.
+- **Mistake Sweeps Fix Round (2026-12-25)** (message box). With "Auto Translate Input" on, send without a connection: both texts come back into their boxes.
+- **Mistake Sweeps Fix Round (2026-12-25)** (themes). In the Mobile Chat theme, edit a message and tap Save: the text is stored.
+- **Mistake Sweeps Fix Round (2026-12-25)** (themes). Waifulike on a phone, upright and turned: the chat stays inside the window and scrolls, and the picture is left out where there is no room for it.
+- **Mistake Sweeps Fix Round (2026-12-25)** (card pictures). A card with the emotion window open and pictures from the web: the question lies over the window, and both of its buttons can be pressed.
 
 ## iOS Safari and the Home Screen app
 
 - **Whole-source static audit (2026-12-10)** (`SHELL`). Check whether iOS Safari or the Home Screen app fires `touchcancel` when a native drag lifts, to determine whether the drag polyfill can drop twice.
 - **Static Audit Remediation Phase 1 (2026-12-20)** (`S8`). Type in a HypaV3 summary and press a button of the dialog at once: the typed text is saved. Also on Android Chrome.
+- **Mistake Sweeps Fix Round (2026-12-25)** (card pictures). Open a chat whose card shows pictures from the web, tap "Choose servers", read the dialog and tap "Load these" after a second: the pictures appear. "Don't load" on another card keeps them closed.
+- **Mistake Sweeps Fix Round (2026-12-25)** (reading). While a long reply is being written, scroll up to an older message: the line you read should stay where it is. In WebKit on Linux it moved; nobody has tried an iPhone.
 
 ## Firefox, Safari, and other browsers than headless Chrome
 
@@ -38,6 +53,9 @@ Checks that a finished plan left to a person, a device, a real provider, or a sc
 - **Whole-source static audit (2026-12-10)** (`MEDIA`). Check in Firefox and Safari whether the Whisper-mode preview labelled `data:audio/wav` (`PlaygroundSubtitle.svelte:404`) plays.
 - **Static Audit Remediation Phase 1 (2026-12-20)** (`S6`). In Firefox and Safari, load a v3 plugin with its own settings screen: it starts, its screen works, and a plugin whose code contains `</script>` loads too. `e2e/pluginSandbox.spec.ts` covers Chromium only.
 - **Static Audit Remediation Phase 1 (2026-12-20)** (`S10`). In Chrome, Firefox and Safari, type in a toggle's text field in the sidebar and switch chats with a keyboard shortcut without leaving the field: the value is saved in the first chat and does not appear in the second.
+- **Mistake Sweeps Fix Round (2026-12-25)** (plugins). Installed plugins start and keep running in Firefox and Safari, their settings windows work, and a plugin whose window opens a website is stopped with a notice.
+- **Mistake Sweeps Fix Round (2026-12-25)** (typing). Type Korean with pauses in a toggle's text field, then press the send shortcut, Ctrl+S or reload: the text is saved. A tap outside the OOC settings closes them.
+- **Mistake Sweeps Fix Round (2026-12-25)** (pictures). In Firefox, a card whose picture is 512×768 or smaller: it shows in the grid, as portrait and in the emotion window.
 
 ## A real desktop browser, by hand
 
@@ -76,6 +94,34 @@ Checks that a finished plan left to a person, a device, a real provider, or a sc
 - **Static Audit Remediation Phase 2 (2026-12-20)** (`S6`). In the real app, use local embeddings and switch the local embedding model, then speak with one VITS card and then with another: each switch loads the new model and both cards still speak. The unit tests replace the Transformers library, so no real model was loaded or released.
 - **Dynamic Section Manual Compaction**. In a real desktop browser, in English and in Korean, on a chat whose context meter shows Dynamic Content with several updates: open the popover, press Compact Dynamic Content, check the figures, then Cancel. The popover stays open and the next send appends as before. Compact now: the line shows the result, and the next reply's meter and Prompt Cache Inspector show "Compacted on request" with the updates cleared. Press it twice quickly: one compaction only.
 - **Dynamic Section Manual Compaction**. In a real desktop browser, schedule Compact at cache expiry, send once before the estimated expiry (no compaction, the schedule stays), wait past it and send again: the meter shows "Compacted at cache expiry, as scheduled" once, and Cancel schedule before the expiry leaves the section as it was.
+- **Mistake Sweeps Fix Round (2026-12-25)** (card pictures). A card with an outside style sheet: "Allow domain" opens a dialog that says its files then load in every chat. Cards with fonts of their own look as before, unless the font has the name of the app's own font.
+- **Mistake Sweeps Fix Round (2026-12-25)** (plugins). First start with your own plugins: the questions come one after another, and a message can be sent while one is open. A plugin window with a picture from a new server asks once, and the picture shows the next time the window opens. Settings > Plugins > Permissions lists the servers, and a No can be changed there.
+- **Mistake Sweeps Fix Round (2026-12-25)** (plugins). Creator notes with pictures from another server: the bar of the chat asks once, and "Don't load" holds for the notes too.
+- **Mistake Sweeps Fix Round (2026-12-25)** (plugins). Type into an open plugin window and answer Yes to a question of that plugin on another device: the window stays, and the plugins restart after it is closed.
+- **Mistake Sweeps Fix Round (2026-12-25)** (colors). Mobile Chat and CardBoard with the default color scheme, and Metatron and Standard Risu with Light, each with a card that draws a dark status window: text, quotes and headings can be read.
+- **Mistake Sweeps Fix Round (2026-12-25)** (attachments). Press Send during a large upload and open another chat: a toast says that the message was not sent, and the text is still in its box. Closing the tab while the line says "before sending" asks first. A slash command typed during an upload runs at once.
+- **Mistake Sweeps Fix Round (2026-12-25)** (message box). Fill the message box, the translation box and the Draft box, visit Settings and the character list, and come back: everything is still there, also with site storage blocked.
+- **Mistake Sweeps Fix Round (2026-12-25)** (two devices). With one device offline, change the same note, memo, lore entry or summary on both, then reconnect: check the notice, "Recovered changes" and Apply.
+- **Mistake Sweeps Fix Round (2026-12-25)** (two devices). Edit a reply on one device while another one rerolls it. In "Recovered changes" press Apply, switch to the edited version in the chat and press Apply again: the edit is in that version only.
+- **Mistake Sweeps Fix Round (2026-12-25)** (two devices). Press Continue on one device and at once Undo Reroll on the other: one reply stays, and the notice names the other.
+- **Mistake Sweeps Fix Round (2026-12-25)** (two devices). Correct a translation on the phone while the Retranslate question is open on the computer: the correction stays.
+- **Mistake Sweeps Fix Round (2026-12-25)** (editors). Type in a prompt item and leave with Ctrl+2 or Back; rename a chat and press Ctrl with a digit: the text and the name are saved.
+- **Mistake Sweeps Fix Round (2026-12-25)** (replies). With streaming off and "Remove Incomplete Sentences" on, continue a reply whose last sentence is unfinished: the sentence is completed. Stop a reroll before its first words: the old reply comes back.
+- **Mistake Sweeps Fix Round (2026-12-25)** (memory). Delete one old message under an edited HypaV3 summary and send: the summary stays. In a Structured Memory chat from before 7 December, old goals and belongings are in the prompt preview.
+- **Mistake Sweeps Fix Round (2026-12-25)** (triggers). Leave a module's trigger editor inside Settings step by step with Escape. Select a range with Shift and a click, and drag a trigger from below above it.
+- **Mistake Sweeps Fix Round (2026-12-25)** (scripts). Send `Hi {{comment::note}}{{hidden_key::X}}`: the comment box survives the next send and a reload, the key shows only in the editor, and its lore entry is active.
+- **Mistake Sweeps Fix Round (2026-12-25)** (cards). A persona picture as portrait and a card picture as emotion, then PNG and CharX exports; a message with a video of 50 to 100 MiB as CharX: each file imports again complete.
+- **Mistake Sweeps Fix Round (2026-12-25)** (first start). On an empty server, start the app, load a RisuAI backup and reload: settings, characters and chats are there, and the report names what was left out.
+- **Mistake Sweeps Fix Round (2026-12-25)** (settings). Type a larger "Request history size" slowly: nothing is pruned at a half-typed number. After restoring a snapshot with shorter limits, the Storage page shows the longer ones.
+- **Mistake Sweeps Fix Round (2026-12-25)** (two windows). Open one chat in two windows. Type in the first and open Settings there, send another text in the second and come back: the typed text is offered once under "Recovered changes". If the second window sent the typed text itself, nothing is offered.
+- **Mistake Sweeps Fix Round (2026-12-25)** (Recovered changes). Change a note and a message without a connection and close the page, change both on another device, then press Apply: the question names "Author's Note" and the first words of the message.
+- **Mistake Sweeps Fix Round (2026-12-25)** (OOC toggles). Untick "Use this chat's own OOC toggles" after typing texts there: the question names them, and No keeps them.
+- **Mistake Sweeps Fix Round (2026-12-25)** (plugins). Save a theme of a plugin that loads a picture from a new server: a question names the server, and No keeps the CSS as it was. Your own Chat HTML and Custom CSS look as before.
+- **Mistake Sweeps Fix Round (2026-12-25)** (arrows). Reroll the newest reply twice, then delete the newest message three times: the arrows stand at the newest reply only, and an edit from another device still appears in every row.
+- **Mistake Sweeps Fix Round (2026-12-25)** (message box). With "Auto Translate Input" on, type into the translation box, reload before the translation comes and press Send: the typed text is translated and sent.
+- **Mistake Sweeps Fix Round (2026-12-25)** (files). Export a character, a chat and a module, and save a local backup: each file name says what it holds, also with a Korean name.
+- **Mistake Sweeps Fix Round (2026-12-25)** (themes). Own CSS for Waifulike still fits. The picture has lost the class `mr-10`.
+- **Mistake Sweeps Fix Round (2026-12-25)** (themes). Own Chat HTML with macros in its `<style>` or `style=`, for a message of yours and one of the character: it looks as in RisuAI. Known differences: a value such as `16/9` or `calc()` from a macro is left out, and `{{user}}` in a list entry stays as typed.
 
 ## Real providers and external services
 
@@ -94,12 +140,21 @@ Checks that a finished plan left to a person, a device, a real provider, or a sc
 - **Lorebook Prompt Cache**. In the same chat with the mode on `snapshot`, wait longer than the connection's assumed cache lifetime and send: the entries that were in the tail are now in the card.
 - **Lorebook Prompt Cache**. In the same chat, compare a few replies with the mode off and on, for tone and for lore quoted too literally.
 - **Dynamic Section Cache Boundary**. With a real Claude model, directly and through OpenRouter, automatic cache points on, a prompt preset whose `dynamic` card stands in front of its `chat` cards, and Structured Memory on: send a message that changes a record the section shows, one that changes nothing, then one more change. Provider usage (`cache_read_input_tokens`, or OpenRouter's cached tokens) shows each later send reading up to the last send's section end, and in the Prompt Cache Inspector the first break is the new update or the current point, never an earlier system block. A prompt under the model's cacheable minimum reads nothing.
+- **Mistake Sweeps Fix Round (2026-12-25)** (cut-off answers). With HypaV3 and a small "Max Response Size", a send names the setting instead of storing a cut summary. After raising it to 2,000 the next send makes the summary. Translate a long message at the default size, too.
+- **Mistake Sweeps Fix Round (2026-12-25)** (costs). Stop a Claude and a Gemini reply in the middle: the badge of the message and the cost overview show its tokens. Continue a reply: its badge grows by the added part.
+- **Mistake Sweeps Fix Round (2026-12-25)** (Claude). A Claude model with a tool shows text, notice and text in the order they came. A picture over 1 MB read with the file tool does not break the next send.
+- **Mistake Sweeps Fix Round (2026-12-25)** (cache renewal). With renewal on, delete a lore entry and wait five minutes: the provider's usage page shows no renewal. The same without a change shows one.
+- **Mistake Sweeps Fix Round (2026-12-25)** (providers). ComfyUI on another computer from an HTTPS page, a real Ollama with changed sliders, and a streaming plugin model for memory, translation and Lua.
+- **Mistake Sweeps Fix Round (2026-12-25)** (tools). With Risu Access on, let the model read a lore entry, edit it by hand, and ask the model to save: it reads again and asks, naming the fields.
+- **Mistake Sweeps Fix Round (2026-12-25)** (translation). Automatic translation with "Ax. model" on "Rendered output" or DeepL, and a second device that only watches a running reply: each device asks once, after the end.
 
 ## The server process, Docker, and a production deployment
 
 - **Test Suite Audit**. On native Windows, start and restart the [browser stack](../structure/playwright-harness.md) and launch a production measurement with mixed-case save and diagnostics environment names pointing at empty scratch folders. Check that each child uses its own temporary store and journal and that those scratch folders remain empty. The automated fixture simulates case-insensitive lookup.
 - **Auxiliary Secrets Write-Only** (2). In a Docker install, a keyed DeepLX or embedding endpoint at `localhost` on the host fails with the provider error (the plan's Limitation) and works again once its URL names the host's address.
 - **Whole-source static audit (2026-12-10)** (`GEN3`). Check on host memory whether a `v2Impersonate` loop followed by `structuredClone` in `applyTriggerChat` (`chatResult.ts:91`) of ~50,000 rows sharing one `2^28`-character string fails with a catchable error or triggers an OOM kill.
+- **Mistake Sweeps Fix Round (2026-12-25)** (Node). Start the server with Node 24 on Windows and on macOS: no message about a V8 option appears, and a card with a Lua script works. Only Linux was tried.
+- **Mistake Sweeps Fix Round (2026-12-25)** (update). Update a Docker install with its own data: the chats are there, each open page asks for a reload, and the copy of the volume starts with the old image.
 
 ## Scripts, specs, and measurements nobody ran
 
