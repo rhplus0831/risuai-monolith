@@ -112,7 +112,10 @@
                       : language.recoveryDrafts.applyConfirm(name);
                 if (!(await alertConfirm(question))) return;
             }
-            const { skipped, memoryKept, kept, superseded, applied } = await applyRecoveryDraft(entry, replaced);
+            const { skipped, memoryKept, kept, otherReroll, superseded, applied } = await applyRecoveryDraft(
+                entry,
+                replaced,
+            );
             if (superseded) {
                 alertError(language.recoveryDrafts.superseded);
                 return;
@@ -125,6 +128,7 @@
                 notice += `\n\n${memoryKept === "filed" ? language.recoveryDrafts.memoryFiled : language.recoveryDrafts.memoryKept}`;
             }
             if (kept) notice += `\n\n${language.recoveryDrafts.skippedKept}`;
+            if (otherReroll) notice += `\n\n${language.recoveryDrafts.skippedReroll}`;
             alertNormal(notice);
         });
     }

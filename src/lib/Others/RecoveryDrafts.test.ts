@@ -10,7 +10,7 @@ import { RESOURCE_EPOCH_HEADER } from "../../../shared/resources.ts";
 import { textHash } from "../../../shared/textHash.ts";
 import { translationSourceHash } from "../../../shared/translation/hash.ts";
 import type { DraftEntry, DraftInput, DraftJournal, RecordLayerValues } from "src/ts/storage/draftJournal";
-import { expectedRemoval } from "src/ts/storage/tests/expectedTextEdit";
+import { expectedRemoval, expectedTextPatch } from "src/ts/storage/tests/expectedTextEdit";
 import { createFakeLockManager } from "src/ts/storage/tests/fakeLockManager";
 import { characterTrashTransport } from "src/ts/storage/tests/fakeResourceServer";
 import { advanceUntil, settleFlush } from "src/ts/storage/tests/flushRetry";
@@ -1766,6 +1766,111 @@ describe("recovery drafts", () => {
         expect(await recovery.applyRecoveryDraft(entry)).toEqual({ skipped: ["remove: a"] });
         expect(h.fake.texts("c", "k")).toEqual(["Written since", "C"]);
         expect(await journal.listDrafts()).toEqual([]);
+    });
+
+    describe("an edit of a reply whose other reroll is shown now", () => {
+        const long = "Long reply. ".repeat(40);
+        const reroll = (id: string, data: string) => ({ id, data });
+        const reply = () => h.fake.chat("c", "k")!.data.message.find((message) => message.chatId === "c")!;
+        const elsewhere = (...ops: ChatOp[]) =>
+            h.fake.chatBatch([{ characterId: "c", chatId: "k", baseRevision: h.fake.chat("c", "k")!.revision, ops }]);
+        /** What another device's reroll leaves: the reply as it was becomes the first of two, the new one is shown. */
+        const rerolled = (first: string, second = "Rerolled there") =>
+            elsewhere({
+                op: "patchMessage",
+                id: "c",
+                set: { data: second, candidates: [reroll("first", first), reroll("second", second)], selected: 1 },
+            });
+        const receiveChat = () => h.chat.acceptRemoteChat(h.fake.chat("c", "k")!);
+        const switchTo = async (id: string) => {
+            h.chat.selectCandidate(refK, "c", id);
+            await h.sync.flushResources();
+            expect(reply().candidates![reply().selected!].id).toBe(id);
+        };
+        const hint = () => language.recoveryDrafts.skippedReroll;
+        const notice = () => io.normal.mock.lastCall![0];
+
+        it.each([
+            ["a text edit", "C", (text: string) => h.chat.setMessageText(refK, "c", text)],
+            ["an edit of a long text", long, (text: string) => h.chat.setMessageText(refK, "c", text)],
+            ["a rewrite by a plugin", "C", (text: string) => h.chat.patchMessage(refK, "c", { data: text })],
+        ])("keeps %s until its own reroll is shown again", async (_kind, before, edit) => {
+            elsewhere({ op: "setText", id: "c", text: before });
+            receiveChat();
+            const edited = `${before} and mine`;
+            await conflictDraft(
+                () => edit(edited),
+                () => rerolled(before),
+            );
+            const shown = structuredClone(reply());
+            const [draft] = await journal.listDrafts();
+            await render();
+
+            await applyInDialog();
+            expect(reply()).toEqual(shown);
+            expect(notice()).toContain(language.recoveryDrafts.skipped);
+            expect(notice()).toContain(hint());
+            expect(notice()).not.toContain(language.recoveryDrafts.applied);
+            expect(await journal.listDrafts()).toEqual([draft]);
+
+            await switchTo("first");
+            await applyInDialog();
+            expect(notice()).toBe(language.recoveryDrafts.applied);
+            expect(reply()).toMatchObject({ data: edited, selected: 0, candidates: [{}, shown.candidates![1]] });
+            expect(await journal.listDrafts()).toEqual([]);
+        });
+
+        it("saves the draft's other edits and keeps the two it made of that reroll, one on top of the other", async () => {
+            rerolled("C");
+            receiveChat();
+            const input = chatInput([]);
+            const rewrite = (before: string, data: string) => ({
+                op: { op: "patchMessage" as const, id: "c", set: { data } },
+                before: { value: { data: before } },
+            });
+            input.layers.pending!.ops = [
+                rewrite("C", "C, mine"),
+                { op: { op: "setText", id: "b", text: "B, mine" } },
+                rewrite("C, mine", "C, mine again"),
+            ];
+            const entry = await put(input);
+
+            expect(await recovery.applyRecoveryDraft(entry)).toEqual({
+                skipped: ["patchMessage: c", "patchMessage: c"],
+                kept: true,
+                otherReroll: true,
+            });
+            expect(h.fake.texts("c", "k")).toEqual(["A", "B, mine", "Rerolled there"]);
+            const kept = await remainder(entry, [
+                expectedTextPatch("c", "C", { data: "C, mine" }),
+                expectedTextPatch("c", "C, mine", { data: "C, mine again" }),
+            ]);
+
+            await switchTo("first");
+            expect(await recovery.applyRecoveryDraft(kept)).toEqual({ skipped: [] });
+            expect(reply()).toMatchObject({ data: "C, mine again", selected: 0 });
+        });
+
+        const twins = [reroll("first", "C"), reroll("second", "C")];
+        it.each([
+            ["keeps an edit that names the hidden one of two equal texts", { expectCandidateId: "first" }],
+            ["keeps a whole row that shows the hidden one", { candidates: twins, selected: 0 }],
+            ["applies an edit of an older version, which names no reroll", {}],
+        ])("%s", async (kind, fields) => {
+            rerolled("C", "C");
+            receiveChat();
+            const op: ChatOp =
+                "candidates" in fields
+                    ? { op: "setMessage", message: { ...m("c", "Mine", "char"), ...fields } }
+                    : { op: "setText", id: "c", text: "Mine", ...fields };
+            const entry = await put(chatInput([op]));
+            const keeps = kind.startsWith("keeps");
+            expect(await recovery.applyRecoveryDraft(entry)).toEqual(
+                keeps ? { skipped: [`${op.op}: c`], kept: true, otherReroll: true, applied: false } : { skipped: [] },
+            );
+            expect(reply()).toMatchObject({ data: keeps ? "C" : "Mine", selected: 1, candidates: twins });
+            expect(await journal.listDrafts()).toHaveLength(keeps ? 1 : 0);
+        });
     });
 
     it("restores a gone chat's snapshot under a new id", async () => {

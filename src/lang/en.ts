@@ -2188,6 +2188,7 @@ export const languageEnglish = {
             "Could not save recovered HypaV3 memory as its own draft, so this draft was kept. Export it to keep a copy.",
         skipped: "Skipped items (missing target, expired trash, replaced chat, or edited source):",
         skippedKept: "Skipped items were kept as a recovery draft. You can export or apply them again.",
+        skippedReroll: "To apply an edit of another reply candidate, switch to that candidate first.",
         failed: "Could not complete this action. The recovery draft was kept.",
         refreshFailed: "Could not refresh recovery drafts.",
         removeFailed: "Could not remove this recovery draft.",

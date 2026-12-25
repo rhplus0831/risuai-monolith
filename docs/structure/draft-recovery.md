@@ -252,6 +252,8 @@
   missing memo ids and keeps their flags as skipped work. If no write is possible, it keeps the original draft.
 - A recovered delete leaves a message whose text changed since the delete was made. Apply reports it as skipped, like a
   missing one.
+- Apply skips an edit of a reply's text while another reroll is shown than the one it was made on, and the draft keeps
+  it for when that one is shown (`editsOtherReroll`). An edit made before the reply had rerolls belongs to the first.
 - `recoveryApplyAttempts` keeps the save answer for this page across the dialog's bounded wait. A repeat Apply checks it
   without issuing fresh edits or asking for confirmation. Once a partial answer settles, a fresh Apply sends only the
   durable remainder, including after reload.

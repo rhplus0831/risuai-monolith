@@ -1099,10 +1099,30 @@ export function recoveryDraftDetails(entry: DraftEntry): {
 }
 
 /**
+ * Whether an edit of a reply's text was made on another of its rerolls than the one shown. One made before the reply
+ * had any belongs to the first. A field patch names only the text it replaced: the reroll that holds this text tells,
+ * or an earlier edit of the draft that is skipped too (`follows`). An older op that names nothing applies.
+ */
+function editsOtherReroll(op: ChatOp, row: DeepReadonly<Message>, follows: boolean): boolean {
+    const rerolls = row.candidates ?? [];
+    const shown = row.selected ?? 0;
+    if (op.op === "patchMessage") {
+        const replaced = (text: string) => textHash(text) === op.expectBaseHash;
+        if (op.expectBaseHash === undefined || replaced(row.data)) return false;
+        return follows || rerolls.some(({ data }, index) => index !== shown && replaced(data));
+    }
+    let made: string | null | undefined;
+    if (op.op === "setText") made = op.expectCandidateId;
+    else if (op.op === "setMessage") made = op.message.candidates?.[op.message.selected ?? 0]?.id ?? null;
+    return made !== undefined && (made ?? rerolls[0]?.id ?? null) !== (rerolls[shown]?.id ?? null);
+}
+
+/**
  * Explicit Apply makes fresh by-id writes: append only absent messages and remove only present ids.
  * Returns skipped strings for reporting and narrowed ops for content that did not land, so the
  * caller can keep that content after saving. A conflicting whole-chat replacement is retained, and so is a
- * summary list that replaced another one than the chat holds now (`staleHypaV3Data`);
+ * summary list that replaced another one than the chat holds now (`staleHypaV3Data`) or an edit of a reroll that is
+ * not shown (`editsOtherReroll`, reported as `otherReroll`);
  * control/create/delete skips and removals of absent or rewritten messages are report-only, as are
  * appends whose exact content is already present. Memo pins target current cards and keep missing ids for review.
  * Whole lists are merged into the current ones by entry (`mergeChatLists`).
@@ -1112,9 +1132,10 @@ export function recoveryDraftDetails(entry: DraftEntry): {
 function applyChatOps(
     ref: ChatRef,
     ops: ChatOp[],
-): { skipped: string[]; skippedOps: ChatOp[]; refusedHypaV3Data: unknown } {
+): { skipped: string[]; skippedOps: ChatOp[]; refusedHypaV3Data: unknown; otherReroll?: true } {
     const skipped: string[] = [];
     const skippedOps: ChatOp[] = [];
+    const otherRerolls = new Set<string>();
     let refusedHypaV3Data: unknown;
     const rows = findChat(ref)!.message;
     const present = new Map<string, DeepReadonly<Message>>();
@@ -1250,6 +1271,15 @@ function applyChatOps(
                 skippedOps.push(op);
                 continue;
             }
+            // Unsent work names what it replaced in its `before`, which a kept op goes without.
+            const before = draftBefores.get(op);
+            const edit: ChatOp = before ? Object.assign({ ...op }, expectationOf(op, before)) : op;
+            if (editsOtherReroll(edit, present.get(id)!, otherRerolls.has(id))) {
+                otherRerolls.add(id);
+                skipped.push(`${op.op}: ${id}`);
+                skippedOps.push(edit);
+                continue;
+            }
             try {
                 switch (op.op) {
                     case "setText":
@@ -1282,7 +1312,7 @@ function applyChatOps(
             }
         }
     }
-    return { skipped, skippedOps, refusedHypaV3Data };
+    return { skipped, skippedOps, refusedHypaV3Data, ...(otherRerolls.size > 0 ? { otherReroll: true } : {}) };
 }
 
 /**
@@ -1587,6 +1617,8 @@ type ApplyResult = {
     skipped: string[];
     memoryKept?: "filed" | "kept";
     kept?: true;
+    /** Something skipped was made on another reroll of its reply: Apply can place it once that one is shown. */
+    otherReroll?: true;
     superseded?: true;
     applied?: false;
 };
@@ -1663,6 +1695,7 @@ async function writeRecoveryDraft(
     const retry = progress?.retry;
     let skipped: string[] = [];
     let skippedOps: ChatOp[] = [];
+    let otherReroll: true | undefined;
     let appliedChatRef: ChatRef | undefined;
     let memoryKept = retry?.memoryKept;
     let release: (() => void) | undefined;
@@ -1730,7 +1763,7 @@ async function writeRecoveryDraft(
                 const chat = createChat(ref.chaId, { ...snapshot, id: entry.id });
                 keys.add(`chats/${ref.chaId}/${chat.id}`);
                 appliedRef = { chaId: ref.chaId, chatId: chat.id };
-                ({ skipped, skippedOps, refusedHypaV3Data } = applyChatOps(appliedRef, tail));
+                ({ skipped, skippedOps, refusedHypaV3Data, otherReroll } = applyChatOps(appliedRef, tail));
             } else {
                 const owner = chatOwnerToken(ref.chaId);
                 release = pinChat(ref);
@@ -1739,22 +1772,23 @@ async function writeRecoveryDraft(
                 // Fresh writes require restoration; an earlier destination's confirmation still only flushes.
                 if (chatEntry(ref)?.trashedAt != null) throw new Error(language.recoveryDrafts.chatTrashed);
                 keys.add(`chats/${ref.chaId}/${ref.chatId}`);
-                ({ skipped, skippedOps, refusedHypaV3Data } = captureRecoveryChatWrites(ref, writes, () =>
+                ({ skipped, skippedOps, refusedHypaV3Data, otherReroll } = captureRecoveryChatWrites(ref, writes, () =>
                     applyChatOps(ref, ops),
                 ));
                 if (retry) {
                     skipped = retry.skipped.concat(skipped);
                     skippedOps = retry.skippedOps.concat(skippedOps);
                 }
-                // Keep the source when there is no write for a whole-chat conflict, missing memos or an older
-                // summary list.
+                // Keep the source when there is no write for a whole-chat conflict, missing memos, an older
+                // summary list or an edit of another reroll.
                 if (
                     writes.length === 0 &&
-                    skippedOps.some(
-                        (op) => op.op === "replace" || (op.op === "meta" && (op.memoPins || namesHypaV3Data(op))),
-                    )
+                    (otherReroll ||
+                        skippedOps.some(
+                            (op) => op.op === "replace" || (op.op === "meta" && (op.memoPins || namesHypaV3Data(op))),
+                        ))
                 )
-                    return { skipped, kept: true, applied: false };
+                    return { skipped, kept: true, otherReroll, applied: false };
                 if (refusedHypaV3Data !== undefined && !snapshot && onlyHypaV3Data(ops)) {
                     return { skipped, memoryKept: "kept" };
                 }
@@ -1892,7 +1926,12 @@ async function writeRecoveryDraft(
                 throw new Error(reason);
             }
             if (skippedOps.length > 0) await recoveryDrafts.refresh();
-            return { skipped, ...(memoryKept ? { memoryKept } : {}), ...(skippedOps.length > 0 ? { kept: true } : {}) };
+            return {
+                skipped,
+                ...(memoryKept ? { memoryKept } : {}),
+                ...(skippedOps.length > 0 ? { kept: true } : {}),
+                otherReroll,
+            };
         };
         return await attempt.confirm();
     } finally {
