@@ -1,6 +1,6 @@
 <script lang="ts">
     import { language } from "src/lang";
-    import { keepClear } from "src/ts/gui/keepClear.svelte";
+    import { freeSpace, keepClear } from "src/ts/gui/keepClear.svelte";
     import { settings } from "src/ts/storage/settingsViews.svelte";
     import { hypaV3ProgressStore, type MemoryProgressEntry } from "src/ts/stores.svelte";
     import { resolveProgressIndicatorPosition } from "../../../shared/database.ts";
@@ -11,7 +11,7 @@
      * run shows "Stop here and continue", which asks the job (`stopMemoryRun` in
      * `src/ts/network/jobChannel.ts`) to stop the run the button was shown for; it is disabled once a
      * stop was requested. The collapsed pill shares `settings.ui.progressIndicatorPosition` with
-     * `GenerationProgressWindow.svelte`.
+     * `GenerationProgressWindow.svelte`; at the lower right it stands in `freeSpace`, under that window.
      */
 
     interface Props {
@@ -22,6 +22,7 @@
     let { entry = null }: Props = $props();
 
     let isExpanded = $state(false);
+    let pill = $state<HTMLElement | null>(null);
 
     const toggleExpand = () => {
         isExpanded = !isExpanded;
@@ -57,12 +58,9 @@
     );
     const position = $derived(resolveProgressIndicatorPosition(settings.ui.progressIndicatorPosition));
     const positionClass = $derived(
-        position === "top-right"
-            ? "top-4 right-4"
-            : position === "bottom-left"
-              ? "bottom-20 left-4"
-              : "bottom-20 right-4",
+        position === "top-right" ? "top-4 right-4" : position === "bottom-left" ? "bottom-20 left-4" : "right-4",
     );
+    const space = freeSpace(() => (position === "bottom-right" ? pill : null));
 
     const stop = () => {
         if (!entry || entry.phase !== "initial" || entry.stop !== "idle") {
@@ -130,11 +128,14 @@
         </div>
     </div>
 {:else}
+    <!-- Only the opacity fades: what keeps off the pill measures it right after a move. -->
     <button
+        bind:this={pill}
         data-progress-position={position}
-        class="fixed {positionClass} z-40 bg-darkbg p-2 rounded-full shadow-lg transition-all duration-300 flex items-center justify-center"
+        class="fixed {positionClass} z-40 bg-darkbg p-2 rounded-full shadow-lg transition-opacity duration-300 flex items-center justify-center"
         type="button"
         style="opacity: 0.8;"
+        style:bottom={position === "bottom-right" ? `calc(${space.bottom}px + 0.75rem)` : null}
         aria-expanded="false"
         aria-label={language.hypaV3Progress.expand}
         onclick={toggleExpand}

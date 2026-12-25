@@ -31,6 +31,7 @@ vi.mock("src/ts/storage/chatStore.svelte", async () =>
 );
 
 import { toggleCharacterFavorite } from "src/ts/characters";
+import { mountDraftBox } from "src/ts/tests/draftBox";
 import { prepareQuery } from "src/ts/util/koreanSearch";
 import { sortAndFilterCharacters } from "../Others/characterCatalog";
 import MobileCharacters from "./MobileCharacters.svelte";
@@ -134,6 +135,11 @@ describe("MobileCharacters icons", () => {
         (target.querySelector("button") as HTMLButtonElement).click();
         expect(changeChar).toHaveBeenCalledWith("cha-0");
     });
+});
+
+it("keeps the box of unsaved editor drafts off the button for a new character", async () => {
+    const box = await mountDraftBox({ "button.rounded-full.absolute": [736, 792] });
+    expect(box()).toBe(64);
 });
 
 it("omits the first visible row's top border under search and separates every later visible row", async () => {

@@ -466,7 +466,8 @@
             {/if}
         {/if}
         <SavePopupIconComp />
-        <!-- The selected chat's own memory run, else the legacy overlay. -->
+        <!-- The selected chat's own memory run, else the legacy overlay. At the lower right it is the lowest box:
+             each one there keeps off those before it in the page. -->
         {#if memoryProgressShown}
             <HypaV3Progress entry={memoryProgress} />
         {/if}

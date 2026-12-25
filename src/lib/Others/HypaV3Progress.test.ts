@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 
 import { flushSync, mount, unmount } from "svelte";
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 // The HypaV3 progress overlay as `App` mounts it (the real `App` markup over the real stores, chat
 // module, and selection; every other child of `App` is a stub): the selected chat's memory run from
@@ -65,12 +65,15 @@ for (const child of [
 }
 
 import { language } from "src/lang";
+import { keepClear } from "src/ts/gui/keepClear.svelte";
+import { setHandoffWork } from "src/ts/network/handoff";
+import { replaceGenerations, resetGenerationProgress } from "src/ts/process/generationProgress.svelte";
 import { selectChat, type ChatRef } from "src/ts/storage/chatStore.svelte";
 import { selectCharacter } from "src/ts/storage/selection.svelte";
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
-import { hypaV3ProgressStore, memoryProgressStore, type MemoryProgressEntry } from "src/ts/stores.svelte";
-import { mountDraftBox } from "src/ts/tests/draftBox";
+import { hypaV3ProgressStore, loadedStore, memoryProgressStore, type MemoryProgressEntry } from "src/ts/stores.svelte";
+import { gapUnder, mountDraftBox, type Rows } from "src/ts/tests/draftBox";
 
 type App = typeof import("src/App.svelte").default;
 
@@ -323,7 +326,7 @@ describe("the memory progress overlay in App", () => {
     it("positions the collapsed memory pill at bottom-right by default and follows progressIndicatorPosition", () => {
         setRuns(run("A", "r1", chatK, { done: 1, total: 3 }));
         expect(collapsed()?.dataset.progressPosition).toBe("bottom-right");
-        expect(collapsed()?.className).toContain("bottom-20");
+        expect(collapsed()?.style.bottom).toBe("calc(0px + 0.75rem)");
         expect(collapsed()?.className).toContain("right-4");
 
         settings.ui.progressIndicatorPosition = "bottom-left";
@@ -331,12 +334,77 @@ describe("the memory progress overlay in App", () => {
         expect(collapsed()?.dataset.progressPosition).toBe("bottom-left");
         expect(collapsed()?.className).toContain("bottom-20");
         expect(collapsed()?.className).toContain("left-4");
+        expect(collapsed()?.style.bottom).toBe("");
 
         settings.ui.progressIndicatorPosition = "top-right";
         flushSync();
         expect(collapsed()?.dataset.progressPosition).toBe("top-right");
         expect(collapsed()?.className).toContain("top-4");
         expect(collapsed()?.className).toContain("right-4");
+        expect(collapsed()?.style.bottom).toBe("");
+    });
+
+    it("stands above the message box, under the window of running replies and the box of unsaved drafts", async () => {
+        const resized = new Set<() => void>();
+        vi.stubGlobal(
+            "ResizeObserver",
+            class {
+                constructor(private callback: () => void) {}
+                observe = () => resized.add(this.callback);
+                disconnect = () => resized.delete(this.callback);
+            },
+        );
+        const message = document.body.insertBefore(document.createElement("div"), target);
+        message.id = "message";
+        const removeMessage = keepClear(message) as () => void;
+        onTestFinished(() => {
+            removeMessage();
+            setHandoffWork("B", null);
+            resetGenerationProgress();
+            loadedStore.set(false);
+            vi.unstubAllGlobals();
+        });
+        settings.ui.generationProgressWindow = true;
+        loadedStore.set(true);
+        replaceGenerations([
+            { jobId: "A", characterId: "c", chatId: "k", clientId: "tab", kind: "send", startedAt: 1, at: 1 },
+        ]);
+        const rows: Rows = { "#message": [740, 800], "button[data-progress-position]": 48, aside: 120 };
+        const box = await mountDraftBox(rows);
+        /** Where the three come to rest: each move is news for those above, never for those below. */
+        const places = async () => {
+            for (let round = 0; round < 6; round++) {
+                flushSync();
+                await Promise.resolve();
+            }
+            return [box(), ...[target.querySelector("aside"), collapsed()].map((window) => window && gapUnder(window))];
+        };
+        // The replies' window is there first, and still makes room for the memory pill.
+        expect(await places()).toEqual([192, 60, null]);
+        setRuns(run("A", "r1", chatK, { done: 1, total: 3 }));
+        expect(await places()).toEqual([252, 120, 60]);
+        // Sliding to its place, the pill would be measured on the way there.
+        expect(collapsed()!.className).not.toContain("transition-all");
+
+        rows["#message"] = [600, 800];
+        for (const callback of [...resized]) callback();
+        expect(await places()).toEqual([392, 260, 200]);
+        rows["#message"] = [780, 980];
+        message.dispatchEvent(new Event("scroll"));
+        expect(await places()).toEqual([212, 80, 20]);
+
+        // Unfolded, the memory's part stands in the middle of the screen.
+        expand();
+        expect(await places()).toEqual([152, 20, null]);
+        expanded()!.click();
+        expect(await places()).toEqual([212, 80, 20]);
+
+        // Without a chat, the status of a reply that another device handed over is at the lower right.
+        removeMessage();
+        expect(await places()).toEqual([192, 60, 0]);
+        rows["div[role=status].fixed"] = [746, 792];
+        setHandoffWork("B", { characterName: "C", phase: "working" });
+        expect(await places()).toEqual([246, 114, 54]);
     });
 
     it("keeps the box of unsaved editor drafts off the collapsed memory pill, except on the left", async () => {

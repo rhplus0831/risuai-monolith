@@ -1,6 +1,6 @@
 import { flushSync, mount, unmount } from "svelte";
 import { get } from "svelte/store";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import type { GenerationProgressEntry } from "../../../shared/events.ts";
 
 const mocks = vi.hoisted(() => ({
@@ -22,6 +22,7 @@ vi.mock("src/ts/storage/serverAuth", async () =>
 vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
 
 import { language } from "src/lang";
+import { keepClear } from "src/ts/gui/keepClear.svelte";
 import { replaceConnectedClients } from "src/ts/network/handoff";
 import { replaceGenerations, resetGenerationProgress } from "src/ts/process/generationProgress.svelte";
 import { selectChat } from "src/ts/storage/chatStore.svelte";
@@ -29,7 +30,7 @@ import { selectCharacter } from "src/ts/storage/selection.svelte";
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 import { DynamicGUI, gridOpenStore, settingsOpen, sideBarStore } from "src/ts/stores.svelte";
-import { mountDraftBox } from "src/ts/tests/draftBox";
+import { gapUnder, mountDraftBox, type Rows } from "src/ts/tests/draftBox";
 import { registerRenderedTranslation, resetRenderedTranslations } from "src/ts/translator/translationBusy.svelte";
 import { noteTranslationFrame, resetTranslationRuns } from "src/ts/translator/translationRuns.svelte";
 import GenerationProgressWindow from "./GenerationProgressWindow.svelte";
@@ -192,7 +193,7 @@ it("defaults to bottom-right, follows progressIndicatorPosition, and stacks away
     replaceGenerations([selected]);
     flushSync();
     expect(aside()?.dataset.progressPosition).toBe("bottom-right");
-    expect(aside()?.className).toContain("bottom-20");
+    expect(aside()?.style.bottom).toBe("calc(0px + 0.75rem)");
     expect(aside()?.className).toContain("right-4");
 
     settings.ui.progressIndicatorPosition = "bottom-left";
@@ -200,24 +201,73 @@ it("defaults to bottom-right, follows progressIndicatorPosition, and stacks away
     expect(aside()?.dataset.progressPosition).toBe("bottom-left");
     expect(aside()?.className).toContain("bottom-20");
     expect(aside()?.className).toContain("left-4");
+    expect(aside()?.style.bottom).toBe("");
 
     settings.ui.progressIndicatorPosition = "top-right";
     flushSync();
     expect(aside()?.dataset.progressPosition).toBe("top-right");
     expect(aside()?.className).toContain("top-4");
     expect(aside()?.className).toContain("right-4");
+    expect(aside()?.style.bottom).toBe("");
 
     await unmount(component);
-    settings.ui.progressIndicatorPosition = "bottom-right";
+    settings.ui.progressIndicatorPosition = "bottom-left";
     component = mount(GenerationProgressWindow, { target, props: { memoryProgressShown: true } });
     flushSync();
     expect(aside()?.className).toContain("bottom-[8.5rem]");
-    expect(aside()?.className).toContain("right-4");
+    expect(aside()?.className).toContain("left-4");
 
     settings.ui.progressIndicatorPosition = "top-right";
     flushSync();
     expect(aside()?.className).toContain("top-[4.5rem]");
     expect(aside()?.className).toContain("right-4");
+});
+
+it("stands above the message box at the lower right, with a list that stays on the screen", async () => {
+    const message = document.body.insertBefore(document.createElement("div"), target);
+    message.id = "message";
+    const removeMessage = keepClear(message) as () => void;
+    onTestFinished(() => {
+        removeMessage();
+        message.remove();
+    });
+    replaceGenerations([selected]);
+    const rows: Rows = { "#message": [740, 800], aside: 120 };
+    await mountDraftBox(rows);
+    const list = () => aside()!.querySelector<HTMLElement>(".overflow-y-auto")!.style.maxHeight;
+    expect([gapUnder(aside()!), list()]).toEqual([60, "min(24rem, 740px - 4.25rem)"]);
+    rows["#message"] = [600, 800];
+    message.dispatchEvent(new Event("scroll"));
+    flushSync();
+    expect([gapUnder(aside()!), list()]).toEqual([200, "min(24rem, 600px - 4.25rem)"]);
+    settings.ui.progressIndicatorPosition = "top-right";
+    flushSync();
+    expect(list()).toBe("");
+});
+
+it("measures the message box only while it is shown at the lower right", () => {
+    const message = document.body.insertBefore(document.createElement("div"), target);
+    const removeMessage = keepClear(message) as () => void;
+    onTestFinished(() => {
+        removeMessage();
+        message.remove();
+    });
+    const measured = vi.spyOn(message, "getBoundingClientRect");
+    const scroll = () => {
+        flushSync();
+        measured.mockClear();
+        message.dispatchEvent(new Event("scroll"));
+        return measured.mock.calls.length;
+    };
+    expect(scroll()).toBe(0);
+    replaceGenerations([selected]);
+    expect(scroll()).toBe(1);
+    settings.ui.progressIndicatorPosition = "bottom-left";
+    expect(scroll()).toBe(0);
+    settings.ui.progressIndicatorPosition = "bottom-right";
+    expect(scroll()).toBe(1);
+    resetGenerationProgress();
+    expect(scroll()).toBe(0);
 });
 
 it("keeps the box of unsaved editor drafts off the window, except on the left", async () => {

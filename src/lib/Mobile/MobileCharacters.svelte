@@ -3,6 +3,7 @@
     import BarIcon from "../SideBars/BarIcon.svelte";
     import LazyCharImage from "../UI/GUI/LazyCharImage.svelte";
     import { addCharacter, changeChar } from "src/ts/characters";
+    import { keepClear } from "src/ts/gui/keepClear.svelte";
     import { MessageSquareIcon, PlusIcon } from "@lucide/svelte";
     import { makeCharacterAgoText } from "../UI/mainMenuProjection";
     import type { CharacterCatalogRow } from "../Others/characterCatalog";
@@ -73,6 +74,7 @@
     onclick={() => {
         addCharacter();
     }}
+    {@attach keepClear}
 >
     <PlusIcon size={24} />
 </button>

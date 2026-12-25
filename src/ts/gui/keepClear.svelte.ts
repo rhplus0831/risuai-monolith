@@ -16,11 +16,18 @@ const CLOSED = 60;
  * Room for a box at the lower right of the screen: the lowest gap between the marked elements that it fits into while it
  * is closed. `bottom` pixels lie under the gap (0 with nothing there), `height` pixels from there to the upper edge of
  * what is visible. Measured for as long as the calling component is mounted.
+ *
+ * A box that is marked itself passes `own`, which returns its element, or null while it does not stand there. It keeps
+ * off only those before it in the page, so that no two boxes push each other in turn.
  */
-export function freeSpace(): { readonly bottom: number; readonly height: number } {
+export function freeSpace(own?: () => Element | null): { readonly bottom: number; readonly height: number } {
     const space = $state({ bottom: 0, height: 0 });
     $effect(() => {
-        const elements = [...marked];
+        const box = own?.();
+        if (box === null) return;
+        const elements = [...marked].filter(
+            (element) => !box || element.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING,
+        );
         const measure = () => {
             const page = document.documentElement.clientHeight;
             let floor = page;
@@ -33,8 +40,13 @@ export function freeSpace(): { readonly bottom: number; readonly height: number 
             space.height = floor - (visible?.scale === 1 ? visible.offsetTop : 0);
         };
         measure();
-        const observer = new ResizeObserver(measure);
-        for (const element of elements) observer.observe(element);
+        const resized = new ResizeObserver(measure);
+        // Another box in free space moves by its `style`, which is reported once the page has it.
+        const moved = new MutationObserver(measure);
+        for (const element of elements) {
+            resized.observe(element);
+            moved.observe(element, { attributeFilter: ["style"] });
+        }
         const listeners = new AbortController();
         const { signal } = listeners;
         // The message box scrolls with the transcript unless it is fixed. Scrolling does not bubble.
@@ -43,7 +55,8 @@ export function freeSpace(): { readonly bottom: number; readonly height: number 
         window.visualViewport?.addEventListener("scroll", measure, { signal });
         window.visualViewport?.addEventListener("resize", measure, { signal });
         return () => {
-            observer.disconnect();
+            resized.disconnect();
+            moved.disconnect();
             listeners.abort();
         };
     });

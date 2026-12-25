@@ -3,7 +3,7 @@
     import { ChevronDownIcon, ChevronUpIcon } from "@lucide/svelte";
     import { language } from "src/lang";
     import { openPinnedChat } from "src/ts/globalApi.svelte";
-    import { keepClear } from "src/ts/gui/keepClear.svelte";
+    import { freeSpace, keepClear } from "src/ts/gui/keepClear.svelte";
     import { connectedClients } from "src/ts/network/handoff";
     import { generationClientId } from "src/ts/network/generationJobs";
     import {
@@ -40,9 +40,9 @@
      * part count, elapsed time, retries, and a Cancel button for stored translations. Clicking a row
      * opens its chat through `openPinnedChat`.
      *
-     * Placement follows `settings.ui.progressIndicatorPosition` (defaulting to bottom-right, cleared
-     * above the composer's bottom action row). `memoryProgressShown` stacks this window next to the
-     * memory progress pill so the two never overlap.
+     * Placement follows `settings.ui.progressIndicatorPosition`. At the lower right, the default, the
+     * window stands in `freeSpace`, above the message box and the memory progress pill. In the other
+     * places `memoryProgressShown` stacks it next to that pill so the two never overlap.
      * Collapsed state lives only in component memory and starts collapsed below 768 px at mount.
      */
     type ProgressItem =
@@ -73,6 +73,7 @@
 
     let { memoryProgressShown = false }: { memoryProgressShown?: boolean } = $props();
     let collapsed = $state(false);
+    let aside = $state<HTMLElement | null>(null);
     let now = $state(Date.now());
     const clientId = generationClientId();
 
@@ -126,19 +127,25 @@
     const serverNow = $derived(generationServerNow(now));
     const position = $derived(resolveProgressIndicatorPosition(settings.ui.progressIndicatorPosition));
     const isBottom = $derived(position !== "top-right");
+    const isBottomRight = $derived(position === "bottom-right");
+    const space = freeSpace(() => (isBottomRight ? aside : null));
     const positionClass = $derived(
         position === "top-right"
             ? memoryProgressShown
                 ? "right-4 top-[4.5rem]"
                 : "right-4 top-4"
-            : `${position === "bottom-left" ? "left-4" : "right-4"} ${memoryProgressShown ? "bottom-[8.5rem]" : "bottom-20"}`,
+            : position === "bottom-left"
+              ? `left-4 ${memoryProgressShown ? "bottom-[8.5rem]" : "bottom-20"}`
+              : "right-4",
     );
     const listMaxHeightClass = $derived(
-        isBottom
-            ? memoryProgressShown
-                ? "max-h-[min(24rem,calc(100dvh-12rem))]"
-                : "max-h-[min(24rem,calc(100dvh-8.5rem))]"
-            : "max-h-[min(24rem,calc(100dvh-8rem))]",
+        position === "top-right"
+            ? "max-h-[min(24rem,calc(100dvh-8rem))]"
+            : position === "bottom-left"
+              ? memoryProgressShown
+                  ? "max-h-[min(24rem,calc(100dvh-12rem))]"
+                  : "max-h-[min(24rem,calc(100dvh-8.5rem))]"
+              : "",
     );
 
     $effect(() => {
@@ -176,11 +183,13 @@
 
 {#if shown}
     <aside
+        bind:this={aside}
         aria-label={language.generationProgress.windowLabel}
         data-progress-position={position}
         class="fixed z-40 max-w-[calc(100vw-2rem)] border border-darkborderc bg-darkbg text-textcolor shadow-lg {positionClass} {collapsed
             ? 'rounded-full'
             : 'rounded-lg'}"
+        style:bottom={isBottomRight ? `calc(${space.bottom}px + 0.75rem)` : null}
         {@attach position !== "bottom-left" && keepClear}
     >
         {#if collapsed}
@@ -219,7 +228,10 @@
                         {/if}
                     </button>
                 </div>
-                <div class="{listMaxHeightClass} overflow-y-auto">
+                <div
+                    class="{listMaxHeightClass} overflow-y-auto"
+                    style:max-height={isBottomRight ? `min(24rem, ${space.height}px - 4.25rem)` : null}
+                >
                     {#each listed as item (item.key)}
                         {#if item.kind === "generation"}
                             {@const entry = item.entry}

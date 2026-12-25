@@ -133,9 +133,11 @@ Look for component contracts in their `<script>` headers and module contracts in
 - `src/lib/Others/UnsavedEditorDrafts.svelte`, which `App` mounts, lists preserved and conflicted drafts for copying or
   discarding. Popup editor sessions, [message editors](chat-store.md#message-editor-drafts), `MemoPanel`, the Structured
   Memory tabs, HypaV3 reroll previews, `TriggerV2List`, and `PluginSettings` use the registry.
-- Its box stands at the lower right in the lowest gap that it fits into between elements marked with
-  `{@attach keepClear}` (`src/ts/gui/keepClear.svelte.ts`). Mark what a person types into or presses there: the message
-  box, whatever stands or opens over it, the OOC question box and the progress windows are.
+- Its box stands at the lower right in the lowest gap that it fits into (`freeSpace`) between elements marked with
+  `{@attach keepClear}` (`src/ts/gui/keepClear.svelte.ts`). Mark what a person types into, presses or reads there: the
+  message box, whatever stands or opens over it, the OOC question box, the status of handed-over jobs and the character
+  list's Add button are. So are the [progress windows](#other-ui), which use `freeSpace` as well: each box keeps off
+  those that `App` mounts before it, from the memory pill up to the drafts.
 
 ### GUI primitives
 
@@ -195,8 +197,8 @@ Look for component contracts in their `<script>` headers and module contracts in
 - `src/lib/Others/GenerationProgressWindow.svelte`: the [live feed](live-updates.md#feed-connection)'s non-preview jobs
   and active message translations (`activeStoredTranslations` and `runningRenderedTranslations`, with Cancel on stored
   translation rows). Its header covers settings, ordering and navigation. Both it and `HypaV3Progress.svelte` follow
-  `settings.ui.progressIndicatorPosition` (`bottom-right` by default, or `top-right` / `bottom-left`), and `App` passes
-  `memoryProgressShown` so the two stack without overlapping.
+  `settings.ui.progressIndicatorPosition`: `bottom-right` by default, in [free space](#editor-drafts), or a fixed place
+  at `top-right` / `bottom-left`, where `App` passes `memoryProgressShown` so the two stack without overlapping.
 - `src/ts/gui/lazyComponent.svelte.ts` (`lazyComponent`): a component whose import starts on first read and stays
   cached. A failed import is logged and retried on the next read. `App`, `ChatScreen`, `Sidebar`, `AlertComp`,
   `Settings.svelte`, and the playground menu mount rarely used screens through it.
