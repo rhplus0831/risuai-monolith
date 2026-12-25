@@ -532,7 +532,7 @@ function fitBefores<R extends MutationEntry | ResourceDraft>(row: R, others: num
 
 // --- The API ---
 
-export type JournalLocks = Pick<LockManager, "request">;
+export type JournalLocks = Pick<LockManager, "request" | "query">;
 
 export type DraftJournalDeps = {
     /** The IndexedDB factory; null or missing: the journal is off. */
@@ -2124,10 +2124,14 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
     }
 
     /** The page that filed this editor text is still there with it: this page, or a tab that holds its lock. */
-    async function editorIsOpen(row: DraftEntry): Promise<boolean> {
+    function editorIsOpen(row: DraftEntry, held: LockInfo[]): boolean {
         if (row.scope !== "composer" || row.value.editor === undefined || !row.tabId) return false;
         if (row.tabId === tabId) return true;
-        return await locks!.request(ownerLockName(row.tabId), { ifAvailable: true }, (lock) => !lock);
+        const holderOf = (name: string) => held.find((lock) => lock.name === name);
+        const owner = holderOf(ownerLockName(row.tabId));
+        // A tab that starts holds the lock of each gone tab for a moment (`adoptOrphans`).
+        const starting = holderOf(JOURNAL_RECOVER_LOCK);
+        return owner !== undefined && !(starting && starting.clientId === owner.clientId);
     }
 
     async function listDrafts(): Promise<DraftEntry[]> {
@@ -2151,10 +2155,9 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
                     );
                     return drafts;
                 });
-                const offered: DraftEntry[] = [];
-                // One at a time: two requests for the same free lock would find it held by each other.
-                for (const row of stored) if (!(await editorIsOpen(row))) offered.push(row);
-                return offered;
+                // Taking the locks to see which are free would hide a gone page's text from another listing meanwhile.
+                const { held = [] } = await locks!.query();
+                return stored.filter((row) => !editorIsOpen(row, held));
             } catch (error) {
                 reportFailure(error, "readFailed");
                 return [];

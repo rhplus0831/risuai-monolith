@@ -106,6 +106,30 @@ describe("text of an open editor when its page is thrown away", () => {
         expect(await other.listed()).toEqual([]);
     });
 
+    it("lists the text in each of two listings that run at the same time", async () => {
+        // Between the processes of a browser every message to a lock and back takes a task of its own.
+        const locks = createFakeLockManager();
+        const task = () => new Promise<void>((resolve) => setTimeout(resolve));
+        const request = async (name: string, options: LockOptions, granted: LockGrantedCallback<unknown>) => {
+            await task();
+            return locks.request(name, options, async (lock) => {
+                await task();
+                return granted(lock);
+            });
+        };
+        const remote = { request, query: locks.query } as unknown as LockManager;
+        vi.spyOn(navigator, "locks", "get").mockReturnValue(remote);
+        const page = await openPage();
+        page.type("typed text");
+        setVisibility("hidden");
+        await page.warns();
+        await page.close();
+        sessionStorage.clear();
+        const other = await openPage();
+        const listings = await Promise.all([other.listed(), other.listed()]);
+        expect(listings).toEqual([[["Note", "typed text"]], [["Note", "typed text"]]]);
+    });
+
     it("files what an IME commits after the page was hidden", async () => {
         const page = await openPage();
         const id = page.type("안녕하세");

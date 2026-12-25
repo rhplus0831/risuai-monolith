@@ -1627,6 +1627,34 @@ describe("adopting orphans", () => {
         expect(h.locks.held().sort()).toEqual([ownerLockName("id-1"), ownerLockName("id-2")]);
     });
 
+    it("offers a closed tab's editor text also while a starting tab holds its lock, and never an open tab's", async () => {
+        const h = harness();
+        const closed = await started(h);
+        await closed.journal.putEditorText("page-1:1", "Note", "typed in the closed tab");
+        await writeEntries(closed.journal, [characterWrite(closed.journal.nextVersion(), { latest: latest("a") })]);
+        await closed.journal.close();
+        const open = await started(h, { locks: h.locks.forPage("open") });
+        await open.journal.putEditorText("page-2:1", "Note", "typed in the open tab");
+        const tab = await started(h, { locks: h.locks.forPage("listing") });
+
+        const locks = h.locks.forPage("starting");
+        let finish!: () => void;
+        const listed = new Promise<void>((resolve) => (finish = resolve));
+        const request = (name: string, options: LockOptions, granted: LockGrantedCallback<unknown>) =>
+            locks.request(name, options, async (lock) => {
+                const result = await granted(lock);
+                if (name === ownerLockName("id-1")) await listed;
+                return result;
+            });
+        const starting = await started(h, { locks: { ...locks, request: request as LockManager["request"] } });
+        const adopting = starting.journal.adoptOrphans();
+        await h.locks.whenHeld(ownerLockName("id-1"));
+        const texts = (await tab.journal.listDrafts()).map((draft) => draft.scope === "composer" && draft.value.input);
+        expect(texts).toEqual(["typed in the closed tab"]);
+        finish();
+        expect(await adopting).toBe(1);
+    });
+
     it("the original owner reloading while another tab recovers: the rows end up in exactly one tab, and the reloading page refused its id mints a new one", async () => {
         const h = harness();
         const dead = await deadOwner(h);

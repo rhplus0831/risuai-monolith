@@ -12,7 +12,12 @@
  */
 
 type Callback = (lock: Lock | null) => unknown;
-type Waiter = { callback: Callback; resolve: (value: unknown) => void; reject: (error: unknown) => void };
+type Waiter = {
+    clientId: string;
+    callback: Callback;
+    resolve: (value: unknown) => void;
+    reject: (error: unknown) => void;
+};
 
 export type FakeLockManager = LockManager & {
     /** The names held right now. */
@@ -23,16 +28,18 @@ export type FakeLockManager = LockManager & {
     readonly requests: { name: string; options: LockOptions }[];
     /** Resolves when `name` is next granted, before its callback runs (a hook for interleavings). */
     whenHeld(name: string): Promise<void>;
+    /** The manager as the page `clientId` sees it: `query` names the page that holds a lock. */
+    forPage(clientId: string): LockManager;
 };
 
 export function createFakeLockManager(): FakeLockManager {
-    const holders = new Map<string, true>();
+    const holders = new Map<string, string>();
     const queues = new Map<string, Waiter[]>();
     const requests: { name: string; options: LockOptions }[] = [];
     const heldWatchers = new Map<string, (() => void)[]>();
 
     function grant(name: string, waiter: Waiter): void {
-        holders.set(name, true);
+        holders.set(name, waiter.clientId);
         for (const notify of heldWatchers.get(name) ?? []) {
             notify();
         }
@@ -64,7 +71,12 @@ export function createFakeLockManager(): FakeLockManager {
         }
     }
 
-    function request(name: string, options: LockOptions | Callback, callback?: Callback): Promise<unknown> {
+    function requestFor(
+        clientId: string,
+        name: string,
+        options: LockOptions | Callback,
+        callback?: Callback,
+    ): Promise<unknown> {
         const opts: LockOptions = typeof options === "function" ? {} : options;
         const run: Callback = typeof options === "function" ? options : callback!;
         requests.push({ name, options: opts });
@@ -77,7 +89,7 @@ export function createFakeLockManager(): FakeLockManager {
             return Promise.reject(new DOMException("The request was aborted", "AbortError"));
         }
         return new Promise((resolve, reject) => {
-            const waiter: Waiter = { callback: run, resolve, reject };
+            const waiter: Waiter = { clientId, callback: run, resolve, reject };
             if (!holders.has(name) && !queues.get(name)?.length) {
                 grant(name, waiter);
                 return;
@@ -115,14 +127,20 @@ export function createFakeLockManager(): FakeLockManager {
         });
     }
 
+    const query = async () => ({
+        held: [...holders].map(([name, clientId]) => ({ name, mode: "exclusive" as const, clientId })),
+        pending: [...queues.entries()].flatMap(([name, queue]) =>
+            queue.map(({ clientId }) => ({ name, mode: "exclusive" as const, clientId })),
+        ),
+    });
+    const forPage = (clientId: string): LockManager => ({
+        request: requestFor.bind(null, clientId) as LockManager["request"],
+        query,
+    });
+
     return {
-        request: request as LockManager["request"],
-        query: async () => ({
-            held: [...holders.keys()].map((name) => ({ name, mode: "exclusive" as const, clientId: "" })),
-            pending: [...queues.entries()].flatMap(([name, queue]) =>
-                queue.map(() => ({ name, mode: "exclusive" as const, clientId: "" })),
-            ),
-        }),
+        ...forPage(""),
+        forPage,
         held: () => [...holders.keys()],
         waiting: () => [...queues.entries()].filter(([, queue]) => queue.length > 0).map(([name]) => name),
         requests,
