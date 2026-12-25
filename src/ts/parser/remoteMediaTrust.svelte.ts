@@ -1,7 +1,7 @@
 import { untrack } from "svelte";
 import { language } from "src/lang";
 import { classifyCssImport } from "../../../shared/cssImportPolicy.ts";
-import { normalizeMediaAnswers } from "../../../shared/remoteMedia.ts";
+import { MAX_MEDIA_SERVERS, normalizeMediaAnswers } from "../../../shared/remoteMedia.ts";
 import { findCharacter, updateCharacter } from "../storage/characterStore.svelte";
 import { currentCssImportHosts } from "./cssImportTrust.svelte";
 import { closedMediaAt, type MayLoad, openRemoteMedia } from "./remoteMedia";
@@ -82,12 +82,13 @@ export function answerMedia(chaId: string, allowed: readonly string[], refused: 
     const before = findCharacter(chaId)?.remoteMedia;
     const others = (servers: readonly string[] = []) =>
         servers.filter((server) => !allowed.includes(server) && !refused.includes(server));
-    const remoteMedia = {
-        ...before,
+    const lists = {
         allowed: [...others(before?.allowed), ...allowed],
         refused: [...others(before?.refused), ...refused],
-        ...(quiet ? { quiet } : {}),
     };
+    // A full list forgets its oldest server, which would be asked about after every answer.
+    const full = Math.max(lists.allowed.length, lists.refused.length) > MAX_MEDIA_SERVERS;
+    const remoteMedia = { ...before, ...lists, ...(quiet || full ? { quiet: true } : {}) };
     updateCharacter(chaId, { remoteMedia: normalizeMediaAnswers(remoteMedia) });
     tapped = undefined;
 }

@@ -121,6 +121,28 @@ it("asks about a new server, but no more once nothing may load", async () => {
     expect(target.querySelector('[role="region"]')).toBeNull();
 });
 
+// With more, the oldest answers are forgotten, and the question would come back after every answer.
+it.each([
+    { count: 100, then: ["new.example"] },
+    { count: 101, then: [] },
+])("asks once about $count servers, and then about a new one only if the list has room", async ({ count, then }) => {
+    const all = Array.from({ length: count }, (_, i) => `s${i}.example`);
+    const row = show("card", ...all);
+    click(language.remoteMedia.choose);
+    await answer(language.remoteMedia.load);
+    expect(answers()!.allowed).toHaveLength(100);
+    // The answer opens the row anew.
+    row.end();
+    const { root } = show("card", ...all);
+    expect(await asked()).toEqual([]);
+    show("card", "new.example");
+    expect(await asked()).toEqual(then);
+    // A tap on a picture that is still closed asks in any case.
+    root.querySelector<HTMLImageElement>("img[title]")?.click();
+    flushSync();
+    expect(await asked()).toEqual(count > 100 ? ["s0.example"] : then);
+});
+
 it("asks about one server again when its closed picture is tapped", async () => {
     updateCharacter("card", { remoteMedia: { allowed: [], refused: ["a.example"], quiet: true } });
     const { root } = show("card", "a.example", "b.example");
