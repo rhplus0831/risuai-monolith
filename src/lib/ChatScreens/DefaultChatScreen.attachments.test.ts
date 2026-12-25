@@ -28,6 +28,7 @@ vi.mock("src/ts/alert", async () =>
     (await import("src/ts/tests/alertMock")).createAlertMock({
         alertConfirm: io.confirm,
         alertError: io.alertError,
+        alertToast: io.alertToast,
     }),
 );
 vi.mock("src/ts/storage/serverAuth", async () =>
@@ -163,6 +164,9 @@ it.each(["an edit", "another chat", "another persona", "another picture", "a rem
         }
         await settle();
         expect(sentTexts()).toEqual([]);
+        // The person knows about a change of their own to the message.
+        const told = change === "another chat" || change === "another persona";
+        expect(io.alertToast.mock.calls).toEqual(told ? [[language.waitingSendEnded(false)]] : []);
 
         pressSend(ui);
         await until(() => sentTexts().length > 0);
@@ -172,6 +176,80 @@ it.each(["an edit", "another chat", "another persona", "another picture", "a rem
         ]);
     },
 );
+
+it.each(["edits", "discards"] as const)("ends a waiting Send Draft when the person %s the Draft", async (change) => {
+    const ui = await mountHookComposer();
+    const uploads = await holdUploads();
+    pastePicture(ui);
+    ui.enter(ui.draft()!, "Look at this.");
+    ui.click(ui.sendDraft());
+    await settle();
+    if (change === "edits") ui.enter(ui.draft()!, "Look at this, please.");
+    else {
+        io.confirm.mockResolvedValueOnce(true);
+        ui.click(ui.target.querySelector(`button[aria-label="${language.inputHooks.discardDraft}"]`));
+        await settle();
+    }
+    expect(ui.draft()!.value).toBe(change === "edits" ? "Look at this, please." : "");
+    uploads[0].resolve("photo");
+    await until(() => attachments(ui) === 1);
+    await settle();
+    expect(sentTexts()).toEqual([]);
+    expect(io.alertToast).not.toHaveBeenCalled();
+});
+
+const open = { chaId: "c", chatId: "a" };
+/** What ends a waiting send without a change to the message by the person. */
+const ends = {
+    "the chat screen closes": (ui: Composer) => ui.remount(),
+    "Auto Translate Input is switched off": (ui: Composer) => {
+        ui.settings.memoryTranslateMedia.useAutoTranslateInput = false;
+    },
+    "the chat is deleted": async () => {
+        const { acceptRemoteChat } = await import("src/ts/storage/chatStore.svelte");
+        acceptRemoteChat({ characterId: open.chaId, id: open.chatId, revision: null, data: null });
+    },
+    "the chat's stored text comes back": (ui: Composer) => until(() => ui.input().value === "B from a previous page"),
+    "a Draft hook is chosen before a text file is in": async () => {
+        const { setChatMeta } = await import("src/ts/storage/chatStore.svelte");
+        setChatMeta(open, { draftHookId: "draft-hook" });
+    },
+    "the reply to continue is deleted": async () => {
+        const { removeMessagesUnasked } = await import("src/ts/storage/chatStore.svelte");
+        removeMessagesUnasked(open, ["a-answer"]);
+    },
+};
+
+it.each(Object.keys(ends) as (keyof typeof ends)[])("says that a waiting message was not sent when %s", async (end) => {
+    const ui = await mountHookComposer({ configureChat: () => {} });
+    const uploads = await holdUploads();
+    if (end === "Auto Translate Input is switched off")
+        Object.assign(ui.settings.memoryTranslateMedia, {
+            useAutoTranslateInput: true,
+            translatorType: "google",
+            translator: "ko",
+        });
+    if (end === "the chat's stored text comes back") selectChat("c", "b");
+    flushSync();
+    const read = end === "a Draft hook is chosen before a text file is in" ? await pickHeldTextFile(ui) : undefined;
+    if (!read) pastePicture(ui);
+    if (end !== "the chat's stored text comes back") ui.enter(ui.input(), "Look at this.");
+    if (end === "the reply to continue is deleted") {
+        ui.menu();
+        ui.click(ui.menuItem(language.continueResponse));
+    } else pressSend(ui);
+    await settle();
+    expect(io.alertToast).not.toHaveBeenCalled();
+
+    await ends[end](ui);
+    flushSync();
+    await settle();
+    if (read) read();
+    else uploads[0].resolve("photo");
+    await settle();
+    expect(sentTexts()).toEqual([]);
+    expect(io.alertToast).toHaveBeenCalledExactlyOnceWith(language.waitingSendEnded(end === "the chat is deleted"));
+});
 
 it("says how many files are on their way and whether a send waits, only in their chat and not for a quick upload", async () => {
     const ui = await mountHookComposer({ configureChat: () => {} });

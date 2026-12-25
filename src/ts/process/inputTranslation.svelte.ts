@@ -1,3 +1,4 @@
+import { untrack } from "svelte";
 import type { SendKeyMode } from "../../../shared/database.ts";
 import { isImeComposing } from "../ime";
 
@@ -36,6 +37,8 @@ type InputTranslationDependencies = {
     getStoredLanguage?: () => string;
     /** The whole composer and where it sends, to compare. A change that was not awaited ends a waiting send. */
     getSubmission?: () => string;
+    /** A send that waited in the chat `key` will not go out, for a reason that nothing else tells the person. */
+    onSendEnded?: (key: string | null) => void;
 };
 
 type TranslationRun = {
@@ -47,10 +50,10 @@ type TranslationRun = {
 };
 
 /**
- * `translated`: it waits for the reverse translation too, not only for files. `submission` is the composer
- * (`getSubmission`) at the press, with what has arrived for the send since.
+ * `key` is the chat of the press. `translated`: it waits for the reverse translation too, not only for files.
+ * `submission` is the composer (`getSubmission`) at the press, with what has arrived for the send since.
  */
-type WaitingSend = { send: () => unknown; translated: boolean; submission?: string };
+type WaitingSend = { send: () => unknown; key: string | null; translated: boolean; submission?: string };
 
 /** What the loader of picked or pasted files (`postChatFile`) gets from the composer that waits for them. */
 export type AttachmentWait = {
@@ -84,10 +87,23 @@ export function createInputTranslation(deps: InputTranslationDependencies) {
         shown.reverse = active?.reverse !== undefined;
     }
 
+    /** Ends the waiting send, if any, and tells the person. */
+    function loseSend() {
+        // Untracked: an effect that cancels must not run again for every waiting send.
+        const send = untrack(() => waiting);
+        waiting = undefined;
+        if (send) deps.onSendEnded?.(send.key);
+    }
+
+    /** The person changed the composer by hand. A send that no longer matches it ends, and needs no notice. */
+    function withdrawSend() {
+        if (!heldSend()) waiting = undefined;
+    }
+
     function cancel() {
         const previous = active;
         active = undefined;
-        waiting = undefined;
+        loseSend();
         publish();
         previous?.flush?.();
         previous?.controller.abort();
@@ -111,6 +127,8 @@ export function createInputTranslation(deps: InputTranslationDependencies) {
         }
         if (draft.translate === snapshot.translate) {
             draft.translate = "";
+            // A second press for the text that has just gone out needs no notice.
+            withdrawSend();
             invalidate();
             // An attachment added during the send's wait still belongs to the next draft.
             if (pair?.fileTags && pair.destination === draft.input && pair.source === snapshot.translate)
@@ -143,17 +161,20 @@ export function createInputTranslation(deps: InputTranslationDependencies) {
 
     /** Makes a change the waiting send counts on, so that only other changes end it. */
     function supply(change: () => void) {
+        const before = waiting;
         const send = heldSend();
         change();
-        if (send) waiting = { ...send, submission: deps.getSubmission?.() };
+        // A send that another change has ended stays for `release`, which tells the person.
+        waiting = send ? { ...send, submission: deps.getSubmission?.() } : before;
     }
 
     /** Sends what waits once its translation and the files are in. */
     function release() {
         if (!waiting || (waiting.translated && active?.reverse) || filesArriving(deps.getChatKey())) return;
         const send = heldSend();
+        if (!send) return loseSend();
         waiting = undefined;
-        send?.send();
+        send.send();
     }
 
     /**
@@ -212,7 +233,7 @@ export function createInputTranslation(deps: InputTranslationDependencies) {
         const awaited = translated && active?.reverse ? active : undefined;
         waiting = undefined;
         if (!awaited && !filesArriving(key)) return send();
-        waiting = { send, translated, submission: deps.getSubmission?.() };
+        waiting = { send, key, translated, submission: deps.getSubmission?.() };
         awaited?.flush?.();
     }
 
@@ -239,6 +260,7 @@ export function createInputTranslation(deps: InputTranslationDependencies) {
     async function run(reverse: boolean) {
         const chatKey = deps.getChatKey();
         const previous = reverseDrafts.get(chatKey);
+        waiting = undefined;
         invalidate();
         if (!deps.enabled()) {
             return;
@@ -270,6 +292,7 @@ export function createInputTranslation(deps: InputTranslationDependencies) {
         if (pair) reverseDrafts.set(chatKey, pair);
 
         let sends = false;
+        const failure = { failed: false };
         try {
             await new Promise<void>((resolve) => {
                 const timer = setTimeout(resolve, experimental ? 1500 : 300);
@@ -280,7 +303,6 @@ export function createInputTranslation(deps: InputTranslationDependencies) {
             });
             work.flush = undefined;
             if (!ownsDraft() || deps.isExperimental() !== experimental) return;
-            const failure = { failed: false };
             const language = reverse ? deps.getStoredLanguage?.() : undefined;
             work.translating = true;
             publish();
@@ -295,13 +317,19 @@ export function createInputTranslation(deps: InputTranslationDependencies) {
                 sends = !composing[sourceField];
             }
         } catch (error) {
-            if (ownsDraft()) deps.onError?.(error);
+            if (ownsDraft()) {
+                deps.onError?.(error);
+                failure.failed = true;
+            }
         } finally {
             work.translating = false;
             if (active === work) {
                 active = undefined;
-                // A send does not go out without the translation it waited for.
-                if (pair && !sends && waiting?.translated) waiting = undefined;
+                // A send does not go out without the translation it waited for. A failure has shown its own dialog.
+                if (pair && !sends && waiting?.translated) {
+                    if (failure.failed) waiting = undefined;
+                    else loseSend();
+                }
             }
             publish();
             release();
@@ -321,6 +349,7 @@ export function createInputTranslation(deps: InputTranslationDependencies) {
         filesArriving,
         attach,
         dropFiles,
+        withdrawSend,
         run,
         cancel,
         invalidate,

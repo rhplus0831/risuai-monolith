@@ -334,6 +334,7 @@ export function createComposer({
     const textChanged = (key: string | null) => {
         if (key !== null) textRevisions.set(key, textRevision(key) + 1);
     };
+    /** Whether the chat is gone, and its composer with it. */
     const removed = (key: string) =>
         removedKeys.has(key) || (removedCharacters.has(key.split("\u0000")[0]) && !reopened.has(key));
     const requestIdentity = (requestId?: string) => {
@@ -936,6 +937,18 @@ export function createComposer({
 
     return Object.assign(
         view(() => shown),
-        { switchTo, at, flush, beginSend, settleSend, placeSend, restore, destroy, textRevision, reverseDrafts },
+        {
+            switchTo,
+            at,
+            flush,
+            beginSend,
+            settleSend,
+            placeSend,
+            restore,
+            destroy,
+            textRevision,
+            reverseDrafts,
+            removed,
+        },
     );
 }

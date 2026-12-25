@@ -157,9 +157,10 @@ message jumps, navigation, greeting controls and screenshot export.
   button use `sendDraft`.
 - All of these also wait for files on their way into the composer (`attachFiles`, counted per chat from the pick or
   paste). `createInputTranslation` holds one send, and the last press counts. It goes out once the awaited translation
-  and files are in, and Continue then rechecks `canContinue`. Any other change that `getSubmission` compares (display,
-  owner, binding, character version, hook, the three texts, files), a file added after the press or one that fails ends
-  it without sending.
+  and files are in, and Continue then rechecks `canContinue`.
+- Any other change that `getSubmission` compares (display, owner, binding, character version, hook, the three texts,
+  files), a file added after the press or one that fails ends a waiting send. A toast (`onSendEnded`) says so, except
+  after the person's own change to the message (`withdrawSend`), the X below or a failure with its own dialog.
 - After 300 ms a status line counts the files and says whether a send waits (`sendHeld`). Its X (`dropFiles`) stops the
   uploads and ends the send, so a hanging upload never blocks the composer.
 

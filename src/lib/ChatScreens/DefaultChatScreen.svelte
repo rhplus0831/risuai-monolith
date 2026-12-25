@@ -131,6 +131,7 @@
         type alertData,
         alertError,
         alertNormal,
+        alertToast,
         alertWait,
     } from "../../ts/alert";
     import sendSound from "../../etc/send.mp3";
@@ -457,6 +458,7 @@
                 composer.files,
             ]);
         },
+        onSendEnded: (key) => alertToast(language.waitingSendEnded(key !== null && composer.removed(key))),
     });
     onDestroy(() => inputTranslation.cancel());
     /**
@@ -1093,6 +1095,7 @@
         if (!ref || isScreenBusy(ref) || bindingIncomplete) return sendMain(continueResponse);
         inputTranslation.sendTranslated(() => {
             if (!continueResponse || canContinue) return sendMain(continueResponse);
+            alertToast(language.waitingSendEnded(false));
         }, translatesInput);
     }
 
@@ -1227,6 +1230,7 @@
         if (key === null || bindingIncomplete || draftRunning) return;
         if (draftEdited(key) && !(await confirmDraftLoss(key, language.inputHooks.discardDraftConfirm))) return;
         composer.draft = "";
+        inputTranslation.withdrawSend();
         focusMainAfterDraft();
     }
 
@@ -2987,7 +2991,10 @@
                                             },
                                             reroll,
                                         })}
-                                    oninput={updateInputDraftSize}
+                                    oninput={() => {
+                                        updateInputDraftSize();
+                                        inputTranslation.withdrawSend();
+                                    }}
                                     placeholder={draftRunning
                                         ? language.inputHooks.runningDraft
                                         : language.inputHooks.draftPlaceholder}
@@ -3476,6 +3483,7 @@
                                 class="absolute -right-1 -top-1 p-1 bg-darkbg text-textcolor rounded-md transition-colors hover:text-draculared focus:text-draculared"
                                 onclick={() => {
                                     composer.removeFileAt(i);
+                                    inputTranslation.withdrawSend();
                                 }}
                             >
                                 <XIcon size={18} />

@@ -26,8 +26,10 @@ function draft(experimental: boolean) {
         return result.promise;
     });
     const setText = vi.fn((field: InputTranslationField, text: string) => (state.text[field] = text));
+    const onSendEnded = vi.fn();
     const runner = createInputTranslation({
         translate,
+        onSendEnded,
         isExperimental: () => experimental,
         enabled: () => state.enabled,
         getText: (field) => state.text[field],
@@ -36,7 +38,7 @@ function draft(experimental: boolean) {
         getSubmission: () => JSON.stringify([state.text, state.files]),
     });
     const finishDebounce = () => vi.advanceTimersByTimeAsync(experimental ? 1500 : 300);
-    return { state, runner, translate, setText, translations, finishDebounce };
+    return { state, runner, translate, setText, onSendEnded, translations, finishDebounce };
 }
 
 const translatingModes = [
@@ -243,6 +245,38 @@ describe("input translation", () => {
         expect(send).not.toHaveBeenCalled();
     });
 
+    it.each<{ end: string; told: boolean; finish: (h: Draft) => void }>([
+        { end: "that is empty", told: true, finish: (h) => h.translations[0].resolve("") },
+        {
+            end: "that arrives while the main box is composing",
+            told: true,
+            finish: (h) => {
+                h.runner.compositionStart("main");
+                h.translations[0].resolve("Translated");
+            },
+        },
+        {
+            end: "whose failure the translator showed",
+            told: false,
+            finish: (h) => {
+                h.translate.mock.calls[0][3].failed = true;
+                h.translations[0].resolve("번역 초안");
+            },
+        },
+        { end: "that throws", told: false, finish: (h) => h.translations[0].reject(new Error("provider down")) },
+    ])("ends the waiting send after a translation $end, with a notice: $told", async ({ told, finish }) => {
+        const h = draft(false);
+        const pending = h.runner.run(true);
+        await h.finishDebounce();
+        const send = vi.fn();
+        h.runner.sendTranslated(send);
+        finish(h);
+        await pending;
+        expect(send).not.toHaveBeenCalled();
+        expect(h.onSendEnded).toHaveBeenCalledTimes(told ? 1 : 0);
+        expect(h.runner.sendHeld).toBe(false);
+    });
+
     /** A file on its way into the open chat's composer. `land` ends its upload. */
     function upload(h: Draft) {
         const file = deferred<string>();
@@ -284,6 +318,32 @@ describe("input translation", () => {
         h.translations[0].resolve("Translated");
         await pending;
         expect(message).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        { press: "the text that has just gone out", more: "", notices: 0 },
+        { press: "more text", more: " and more", notices: 1 },
+    ])("an earlier send going out ends a waiting press for $press, with $notices notices", ({ more, notices }) => {
+        const h = draft(false);
+        const text = h.state.text;
+        text.translation = "";
+        const sent = { input: text.main, translate: "" };
+        text.main += more;
+        upload(h);
+        h.runner.sendTranslated(vi.fn(), false);
+        const fields = {
+            get input() {
+                return text.main;
+            },
+            set input(value: string) {
+                text.main = value;
+            },
+            translate: "",
+        };
+        h.runner.consume(fields, sent);
+        expect(text.main).toBe(more && sent.input + more);
+        expect(h.runner.sendHeld).toBe(false);
+        expect(h.onSendEnded).toHaveBeenCalledTimes(notices);
     });
 
     it("ends the send when loading a file throws, and holds back no later one", async () => {

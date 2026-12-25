@@ -2257,6 +2257,8 @@ export const languageKorean = {
     attachmentPreviewUnavailable: "미리보기를 표시할 수 없습니다.",
     removeAttachment: "첨부 파일 제거",
     attachingFiles: (count: number, sends: boolean) => `파일 ${count}개 ${sends ? "첨부 후 전송" : "첨부 중"}`,
+    waitingSendEnded: (chatGone: boolean) =>
+        `메시지를 전송하지 않았습니다. ${chatGone ? "채팅이 더 이상 존재하지 않습니다." : "내용은 채팅 입력창에 그대로 있습니다."}`,
     screenshotSaved: "스크린샷 저장됨",
     screenshotCancelling: "스크린샷 취소 중...",
     screenshotSelectHint:

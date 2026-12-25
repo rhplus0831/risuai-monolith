@@ -28,6 +28,7 @@ export function createComposerMocks(mock: typeof vi) {
         selectFiles: mock.fn<typeof import("src/ts/util").selectMultipleFileHandles>(),
         confirm: mock.fn<typeof import("src/ts/alert").alertConfirm>(),
         alertError: mock.fn<typeof import("src/ts/alert").alertError>(),
+        alertToast: mock.fn<typeof import("src/ts/alert").alertToast>(),
     };
     const authFetch: typeof import("src/ts/storage/serverAuth").authFetch = async (path, init, options) => {
         options?.beforeDispatch?.();
@@ -140,6 +141,7 @@ export async function mountComposer({
     io.generationFetch.mockReset();
     io.confirm.mockReset().mockResolvedValue(false);
     io.alertError.mockReset();
+    io.alertToast.mockReset();
     transcript.followsLatest.mockReset().mockReturnValue(false);
     transcript.scrollToLatestMessage.mockReset();
     transcript.readProps = null;

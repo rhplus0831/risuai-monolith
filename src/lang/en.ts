@@ -1740,6 +1740,8 @@ export const languageEnglish = {
     removeAttachment: "Remove attachment",
     attachingFiles: (count: number, sends: boolean) =>
         `Attaching ${count} ${count === 1 ? "file" : "files"}${sends ? " before sending" : ""}`,
+    waitingSendEnded: (chatGone: boolean) =>
+        `The message was not sent. ${chatGone ? "Its chat no longer exists." : "It is still in the chat's message box."}`,
     screenshotSaved: "Screenshot Saved",
     screenshotCancelling: "Cancelling screenshot...",
     screenshotSelectHint: "Click the messages to capture. Shift+click or Range selects every message in between.",
