@@ -1,5 +1,7 @@
 // @vitest-environment happy-dom
 
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { flushSync, mount, unmount, type Component } from "svelte";
 import { writable } from "svelte/store";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -154,5 +156,14 @@ describe("a form in content from a card or a plugin", () => {
         form.setAttribute("method", "get");
         form.querySelector("button")!.setAttribute("formmethod", "dialog");
         expect(submits(form)).toBe(true);
+    });
+});
+
+describe("a link in content from a card", () => {
+    it("is not looked up before it is opened: a server name can carry text too", () => {
+        const page = readFileSync(path.resolve(import.meta.dirname, "../index.html"), "utf8");
+        const { head } = new DOMParser().parseFromString(page, "text/html");
+        const lookups = head.querySelector('meta[http-equiv="x-dns-prefetch-control"]');
+        expect(lookups?.getAttribute("content")).toBe("off");
     });
 });
