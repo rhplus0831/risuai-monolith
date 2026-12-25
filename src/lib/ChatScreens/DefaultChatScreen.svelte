@@ -1047,7 +1047,8 @@
      * first. Undefined with nothing to ask about; a yes counts only while the chat it was asked in is shown.
      */
     function confirmSuggestionSend(): Promise<boolean> | undefined {
-        const text = composer.input.trim() !== "";
+        // Text in the translation box reaches the main box only with its translation, and a send clears both.
+        const text = composer.input.trim() !== "" || (translatesInput && composer.translate.trim() !== "");
         const files = composer.files.length > 0;
         if (!text && !files) return;
         const key = chatKey;
@@ -3492,8 +3493,14 @@
                             settings.ui.autoSuggestClean
                                 ? msg.replace(/ +\(.+?\) *$| - [^"'*]*?$/, "")
                                 : msg;
-                        const typed = add ? composer.input : "";
-                        composer.input = typed === "" || typed.endsWith("\n") ? typed + text : `${typed}\n${text}`;
+                        if (!add || chatKey === null) {
+                            composer.input = text;
+                            return;
+                        }
+                        // What is added stays below the translation of the other box, which may still be on its way.
+                        const typed = composer.input || (translatesInput ? composer.translate : "");
+                        const marker = typed === "" || typed.endsWith("\n") ? text : `\n${text}`;
+                        inputTranslation.appendFile(chatKey, composer.at(chatKey), marker);
                     }}
                     confirmSend={confirmSuggestionSend}
                     {send}

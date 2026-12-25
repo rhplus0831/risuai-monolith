@@ -1071,6 +1071,79 @@ it("drops a suggestion confirmed after the chat was switched", async () => {
     expect(ui.sent()).toEqual([]);
 });
 
+/** The same strip over a composer with a translation box. `answer` settles the last translation request. */
+async function translatingSuggestionComposer() {
+    const ui = await suggestionComposer();
+    const { settings } = await import("src/ts/storage/settingsViews.svelte");
+    const { globalFetchFromResponse } = await import("src/ts/tests/globalApiMock");
+    const replies: ReturnType<typeof deferred<Response>>[] = [];
+    vi.spyOn(await import("src/ts/globalApi.svelte"), "globalFetch").mockImplementation((url, arg) => {
+        const reply = deferred<Response>();
+        replies.push(reply);
+        return globalFetchFromResponse(() => reply.promise, url, arg);
+    });
+    Object.assign(settings.memoryTranslateMedia, {
+        useAutoTranslateInput: true,
+        translatorType: "google",
+        translator: "ko",
+    });
+    flushSync();
+    const box = ui.target.querySelector<HTMLTextAreaElement>("#messageInputTranslate")!;
+    return {
+        ...ui,
+        boxes: () => [ui.input().value, box.value],
+        write: async (text: string) => {
+            box.value = text;
+            box.dispatchEvent(new Event("input", { bubbles: true }));
+            await vi.advanceTimersByTimeAsync(300);
+            flushSync();
+        },
+        answer: async (reply: Response) => {
+            replies.at(-1)!.resolve(reply);
+            await vi.advanceTimersByTimeAsync(0);
+            flushSync();
+        },
+    };
+}
+
+it.each(["is still awaited", "failed"])(
+    "asks before a sent suggestion drops text whose translation %s",
+    async (translation) => {
+        const ui = await translatingSuggestionComposer();
+        await ui.write("강을 바라본다.");
+        if (translation === "failed") await ui.answer(new Response("Too many requests", { status: 429 }));
+        ui.click(ui.suggestion("Cross the bridge"));
+        await drive(Promise.resolve());
+        expect(ui.boxes()).toEqual(["", "강을 바라본다."]);
+        expect(ui.sent()).toEqual([]);
+        expect(io.confirm).toHaveBeenCalledExactlyOnceWith(language.sendSuggestionConfirm(true, false));
+
+        io.confirm.mockResolvedValueOnce(true);
+        ui.click(ui.suggestion("Cross the bridge"));
+        await until(() => ui.sent().length === 1);
+        expect(ui.sent()).toEqual(["Cross the bridge"]);
+        expect(ui.boxes()).toEqual(["", ""]);
+    },
+);
+
+it("adds a copied suggestion below a translation that is still awaited", async () => {
+    const ui = await translatingSuggestionComposer();
+    await ui.write("강을 바라본다.");
+    ui.click(ui.copy("Turn back"));
+    await ui.answer(Response.json([[["I look at the river."]]]));
+    expect(ui.boxes()).toEqual(["I look at the river.\nTurn back", "강을 바라본다."]);
+});
+
+it("keeps a copied suggestion below the next translation of the edited text", async () => {
+    const ui = await translatingSuggestionComposer();
+    await ui.write("강을 바라본다.");
+    await ui.answer(Response.json([[["I look at the river."]]]));
+    ui.click(ui.copy("Turn back"));
+    await ui.write("강을 바라본다. 춥다.");
+    await ui.answer(Response.json([[["I look at the river. It is cold."]]]));
+    expect(ui.boxes()).toEqual(["I look at the river. It is cold.\nTurn back", "강을 바라본다. 춥다."]);
+});
+
 for (const type of ["done", "error"] as const) {
     it(`removes the mounted Stop after ${type} while the WebSocket close handshake stays open`, async () => {
         const { target, type: enter, click } = await mountComposer();

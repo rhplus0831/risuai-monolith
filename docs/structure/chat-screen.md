@@ -151,8 +151,8 @@ message jumps, navigation, greeting controls and screenshot export.
 - Send from the main or translation box uses `sendTranslated`. Like `sendContinue`, it goes through `submitTranslated`
   and waits for pending reverse translation. Before `sendMain`, the callback rechecks the display, owner, binding,
   character version, hook, Draft text, files and Continue eligibility. A suggestion's immediate send asks first when the
-  main box holds text or files (`confirmSuggestionSend`), then uses `send` directly. The Draft shortcut and button call
-  `sendDraftMessage`.
+  main or translation box holds text or files are attached (`confirmSuggestionSend`), then uses `send` directly. The
+  Draft shortcut and button call `sendDraftMessage`.
 
 ### Message jumps
 
