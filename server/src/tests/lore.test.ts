@@ -1307,6 +1307,50 @@ describe("a long recursion", () => {
         expect(result).toEqual(await run(entries, messages, makeHost(), { loreBookDepth: 40 }));
     });
 
+    it.each([
+        ["on a long key list", [lore("list", Array.from({ length: 1000 }, (_, i) => `key${i}.`).join(","), "x")]],
+        ["on the many key lines of one entry", [lore("lines", "key", "@@additional_keys key\n".repeat(1000) + "x")]],
+        [
+            "on entries that change the text of another",
+            [
+                lore("target", "key", "key"),
+                ...Array.from({ length: 1000 }, () =>
+                    lore("change", "key", "@@inject_lore target\n@@inject_replace key\nkey"),
+                ),
+            ],
+        ],
+        [
+            "on links to a deleted entry",
+            Array.from({ length: 200 }, () => lore("link", "key", "x", { mode: "child", id: "deleted" })),
+        ],
+    ])("never works much longer than 50 ms at a stretch %s, with the same result", async (_name, entries) => {
+        // The clock counts the work: a key looked for, a text replaced and an entry looked at take 1 ms each.
+        let now = 0;
+        let turnAt = 0;
+        let longest = 0;
+        const yieldTurn = async () => {
+            longest = Math.max(longest, now - turnAt);
+            turnAt = now;
+        };
+        vi.spyOn(performance, "now").mockImplementation(() => now);
+        const { includes } = String.prototype;
+        vi.spyOn(String.prototype, "includes").mockImplementation(function (this: string, needle, position) {
+            if (String(needle).startsWith("key")) now++;
+            return includes.call(this, needle, position);
+        });
+        const { findIndex } = Array.prototype;
+        vi.spyOn(Array.prototype, "findIndex").mockImplementation(function (this: unknown[], test) {
+            return findIndex.call(this, (...entry) => {
+                now++;
+                return test(...entry);
+            });
+        });
+        const result = await run(entries, [user("the key")], makeHost({ yieldTurn }));
+        await yieldTurn();
+        expect(longest).toBeLessThanOrEqual(100);
+        expect(result).toEqual(await run(entries, [user("the key")]));
+    });
+
     it("ends without writing a flag when the other work ended the job", async () => {
         let now = 0;
         vi.spyOn(performance, "now").mockImplementation(() => (now += 10));
@@ -1314,6 +1358,27 @@ describe("a long recursion", () => {
         const host = makeHost({ yieldTurn: () => Promise.reject(stopped) });
         const entries = [lore("kept", "key39.", "@@keep_activate_after_match\nk", { id: "k" }), ...chain(40)];
         await expect(run(entries, [user("key39.")], host)).rejects.toBe(stopped);
+        expect([...host.vars]).toEqual([]);
+    });
+
+    it("ends without writing a flag when the job is stopped while entries change the text of another", async () => {
+        let now = 0;
+        vi.spyOn(performance, "now").mockImplementation(() => now);
+        const stopped = new Error("stopped");
+        const host = makeHost({
+            // The counts end after the last search, so the first turn is due when the texts are changed.
+            tokenize: async (text) => {
+                await undefined;
+                now = 60;
+                return text.length;
+            },
+            yieldTurn: () => Promise.reject(stopped),
+        });
+        const entries = [
+            lore("kept", "x", "@@keep_activate_after_match\nk", { id: "k" }),
+            lore("change", "x", "@@inject_lore kept\nmore"),
+        ];
+        await expect(run(entries, [user("x")], host)).rejects.toBe(stopped);
         expect([...host.vars]).toEqual([]);
     });
 

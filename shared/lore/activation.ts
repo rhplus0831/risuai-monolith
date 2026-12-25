@@ -385,6 +385,7 @@ function searchRows(
         const lower = key.toLocaleLowerCase();
         return arg.fullWordMatching ? lower : lower.replace(/ /g, "");
     });
+    let k = 0;
     function read(): boolean | Promise<boolean> {
         while (search.next < end) {
             const row = rows[search.next];
@@ -392,7 +393,7 @@ function searchRows(
             const haystack = arg.fullWordMatching
                 ? (row.words ??= new Set(data.split(" ")))
                 : (row.compact ??= data.replace(/ /g, ""));
-            for (let k = 0; k < keys.length; k++) {
+            for (; k < keys.length; k++) {
                 const matched = typeof haystack === "string" ? haystack.includes(needles[k]) : haystack.has(needles[k]);
                 if (matched) {
                     row.plainPrompt ??= row.prompt === row.data ? data : plainMatchText(row.prompt);
@@ -407,7 +408,14 @@ function searchRows(
                 } else {
                     search.allMatched = false;
                 }
+                // A long key list takes seconds on one long text. After the key, so that every turn gets further.
+                const turn = k % 32 === 31 ? turnIfDue?.() : undefined;
+                if (turn) {
+                    k++;
+                    return turn.then(read);
+                }
             }
+            k = 0;
             search.next++;
             const turn = turnIfDue?.();
             if (turn) {
@@ -464,6 +472,12 @@ export async function activateLore(input: LoreActivationInput, host: LoreHost): 
     const recursivePrompt: LoreRecursivePrompt[] = [];
     const matchLog: LoreMatch[] = [];
 
+    // The entry a child link names is the first with its id. Every round asks for each link not yet active.
+    const linkTargets = new Map<string | undefined, number>();
+    fullLore.forEach(({ mode, id }, i) => {
+        if (mode !== "child" && !linkTargets.has(id)) linkTargets.set(id, i);
+    });
+
     let matching = true;
     let actives: LoreActive[] = [];
     const scanned: LoreScanned[] = [];
@@ -501,11 +515,8 @@ export async function activateLore(input: LoreActivationInput, host: LoreHost): 
             }
             // Nor does a link whose entry is gone, as after deleting it with another chat open. Examined, it
             // would read as merely off, though its text was the deleted entry's.
-            const linked =
-                fullLore[i].mode === "child"
-                    ? fullLore.findIndex((other, j) => j < i && other.mode !== "child" && other.id === fullLore[i].id)
-                    : i;
-            if (linked === -1) {
+            const linked = fullLore[i].mode === "child" ? (linkTargets.get(fullLore[i].id) ?? Infinity) : i;
+            if (linked > i) {
                 continue;
             }
             const entry = fullLore[i];
@@ -844,6 +855,10 @@ export async function activateLore(input: LoreActivationInput, host: LoreHost): 
                 }
 
                 for (const query of searchQueries) {
+                    const turn = turnIfDue();
+                    if (turn) {
+                        await turn;
+                    }
                     const searched = searchRows(
                         scanRows,
                         scanMessages,
@@ -979,13 +994,6 @@ export async function activateLore(input: LoreActivationInput, host: LoreHost): 
         return { actives: [], matchLog, budget, scanned, stopped: true };
     }
 
-    // Writes wait for the counts and the budget pass (which makes no host call) so an aborted,
-    // failed, or stopped activation leaves no flag. Decorator reads use pendingFlags during the
-    // loop so entries sharing a key still see earlier writes.
-    for (const [key, value] of pendingFlags) {
-        host.setChatVar(key, value);
-    }
-
     let activesResorted = activesFiltered.sort((a, b) => {
         return b.order - a.order;
     });
@@ -1001,6 +1009,10 @@ export async function activateLore(input: LoreActivationInput, host: LoreHost): 
     //I know this will make token count wrong, but performance is more important here
 
     for (const lore of loreinjectionLores) {
+        const turn = turnIfDue();
+        if (turn) {
+            await turn;
+        }
         const foundLoreIndex = activesResorted.findIndex((l) => {
             return l.source === lore.inject!.location;
         });
@@ -1033,6 +1045,13 @@ export async function activateLore(input: LoreActivationInput, host: LoreHost): 
                 });
             }
         }
+    }
+
+    // Writes wait for the counts, the budget pass and the injections (which take turns) so an aborted,
+    // failed, or stopped activation leaves no flag. Decorator reads use pendingFlags during the
+    // loop so entries sharing a key still see earlier writes.
+    for (const [key, value] of pendingFlags) {
+        host.setChatVar(key, value);
     }
 
     const skipped = fullLore.flatMap((entry, i) => (scannedIndexes.has(i) ? [] : [{ ...entry, list: listOf(i) }]));
