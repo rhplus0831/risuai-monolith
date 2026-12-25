@@ -651,6 +651,9 @@ body {
             --tw-prose-headings: currentColor;
             --tw-prose-links: currentColor;
             --tw-prose-quotes: currentColor;
+            --tw-prose-captions: currentColor;
+            --tw-prose-counters: currentColor;
+            --tw-prose-kbd: currentColor;
         }
     }
 
@@ -668,6 +671,9 @@ body {
         --tw-prose-headings: currentColor;
         --tw-prose-links: currentColor;
         --tw-prose-quotes: currentColor;
+        --tw-prose-captions: currentColor;
+        --tw-prose-counters: currentColor;
+        --tw-prose-kbd: currentColor;
     }
 }
 

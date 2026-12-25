@@ -742,6 +742,22 @@ it.each(["", "metatron", "waifu", "mobilechat", "cardboard"])(
     },
 );
 
+it.each([
+    ["with a text color under a light color scheme", "", "light", `style="${darkPanel}"`, ""],
+    ["from its style sheet on a light bubble", "mobilechat", "default", 'class="status"', `.status { ${darkPanel} }`],
+])("reads the keys, captions and list numbers of a card's dark panel %s", async (_name, ...panel) => {
+    const [theme, scheme, attributes, css] = panel;
+    const list = "1. item <kbd>key</kbd>\n\n<figure><figcaption>caption</figcaption></figure>";
+    await render(theme, "transcript", `<style>${css}</style><div ${attributes}>\n\n${list}\n\n</div>`);
+    changeColorScheme(scheme);
+    flushSync();
+    const shown = ["item", "key", "caption"];
+    expect(look(...shown)).toEqual(shown.map((text) => `${text}: #e0e0e0 on #1e1e2e`));
+    // A list number has no text of its own to look at, only the color it is drawn in.
+    const styles = readStyles(target.querySelector(".risu-chat")!);
+    expect(styles.value(target.querySelector("li")!, "--tw-prose-counters")).toBe("currentColor");
+});
+
 const darkBox = drawn('style="background: #1e1e2e"');
 
 it.each([
