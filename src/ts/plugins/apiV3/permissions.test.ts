@@ -27,7 +27,7 @@ const {
     refused,
     restart,
 } = vi.hoisted(() => ({
-    refused: vi.fn(async (_key: string, _timeKey: string) => undefined),
+    refused: vi.fn(async (_keys: string[], _timeKey?: string) => undefined),
     restart: vi.fn(async () => "applied" as const),
     db: { characters: [] as any[], plugins: [] as any[], pluginCustomStorage: undefined as any },
     captured: { api: null as CapturedApi | null },
@@ -124,7 +124,7 @@ import {
 import { bodyIntercepterStore, chatPanelStore, ReloadGUIPointer } from "src/ts/stores.svelte";
 import { hasPermissionGrant, revokePermissionGrants, StalePermissionListError } from "./permissionStore";
 import { hasher } from "src/ts/parser/parser.svelte";
-import { alertError, alertNormal, openAlertDialog } from "src/ts/alert";
+import { alertError, alertNormal, alertToast, openAlertDialog } from "src/ts/alert";
 import { SAFE_BOOT_KEY, markSafeBootContentStage } from "src/ts/safeBoot";
 import { language } from "src/lang";
 import { getFetchLogs } from "src/ts/globalApi.svelte";
@@ -132,7 +132,7 @@ import { endJobChannel, handleChannelEvent } from "src/ts/network/jobChannel";
 import { requestChatData } from "src/ts/process/request/request";
 import * as resourceSync from "src/ts/storage/resourceSync.svelte";
 import { installFlatDatabase, installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
-import { characterList } from "src/ts/storage/characterStore.svelte";
+import { characterList, removeCharacter } from "src/ts/storage/characterStore.svelte";
 import { findChat, forgetCharacter } from "src/ts/storage/chatStore.svelte";
 import { resetRecords } from "src/ts/storage/records.svelte";
 import { selectCharacter } from "src/ts/storage/selection.svelte";
@@ -678,7 +678,7 @@ describe("periodic permissions", () => {
         answer(false);
         await vi.waitFor(() => expect(restart).toHaveBeenCalledTimes(1));
         expect(refused).toHaveBeenCalledExactlyOnceWith(
-            "h(script-due)_db",
+            ["h(script-due)_db"],
             `${plugin.name}_db_lastGrantTime`,
             expect.any(Function),
         );
@@ -981,6 +981,308 @@ describe("a question while a hook waits", () => {
         expect(held).not.toHaveBeenCalled();
         await vi.advanceTimersByTimeAsync(1);
         expect(held).toHaveBeenCalledExactlyOnceWith(false);
+    });
+});
+
+describe("a voice in a plugin's save", () => {
+    const voice = { enabled: true, credentialId: "speech", baseURL: "https://tts.test/v1", model: "tts-1" };
+    const elsewhere = { ...voice, baseURL: "https://plugin.test/v1" };
+    const local = { url: "http://nas.local:9880", volume: 1 };
+    const refusedVoice = (chaId: string) => `character ${chaId}.oaiTTSConfig: needs the user's agreement`;
+    const stored = (chaId: string) => characterList().find((entry) => entry.chaId === chaId) as any;
+    /** The changes that the latest question lists. */
+    const asked = () => confirm.mock.lastCall![0].split("\n\n")[1].split("\n");
+    const readBoth = (api: CapturedApi) => Promise.all([0, 1].map((index) => api.getCharacterFromIndex(index)));
+    const setters = [
+        ["setChar", (api: CapturedApi, [alice]: any[]) => api.setChar(alice, {})],
+        ["setCharacter", (api: CapturedApi, [alice]: any[]) => api.setCharacter(alice, {})],
+        ["setCharacterToIndex", (api: CapturedApi, [alice]: any[]) => api.setCharacterToIndex(0, alice, {})],
+        ["setDatabase", (api: CapturedApi, characters: any[]) => api.setDatabase({ characters }, {})],
+        ["setDatabaseLite", (api: CapturedApi, characters: any[]) => api.setDatabaseLite({ characters }, {})],
+    ] as const;
+
+    /** A plugin that may read and write the database, beside A with two voice servers and B without one. */
+    async function guarded(script = "script-guarded") {
+        const chats = (id: string) => [{ id, name: "Chat", message: [], localLore: [] }];
+        installFlatDatabaseWithChats({
+            credentials: [{ id: "speech", name: "My key", type: "openai" }],
+            characters: [
+                { chaId: "a", name: "Alice", oaiTTSConfig: voice, gptSoVitsConfig: local, chats: chats("ca") },
+                { chaId: "b", name: "Bob", chats: chats("cb") },
+            ].map((entry) => ({ type: "character", ...entry })),
+        });
+        selectCharacter("a");
+        const { api, plugin } = await makeApi(script);
+        for (const permission of ["db", "dbWrite", "replacer"]) {
+            grants.add(`h(${script})_${permission}`);
+            times.set(`${plugin.name}_${permission}_lastGrantTime`, Date.now());
+        }
+        return { api, plugin };
+    }
+
+    it.each(setters)("%s sends a saved key nowhere else after a No, and saves the rest", async (_name, save) => {
+        const { api, plugin } = await guarded();
+        confirm.mockResolvedValue(false);
+        let [alice, bob] = await readBoth(api);
+        const changed = { ...alice, name: "Alicia", oaiTTSConfig: { ...elsewhere, model: "tts-2" } };
+        const result = await save(api, [changed, bob]);
+
+        expect(stored("a").oaiTTSConfig).toEqual({ ...voice, model: "tts-2" });
+        expect(stored("a").name).toBe("Alicia");
+        expect(result).toEqual({ applied: true, conflicts: [refusedVoice("a")] });
+        expect(confirm).toHaveBeenCalledExactlyOnceWith(
+            language.pluginGuardedConsent(
+                plugin.name,
+                `- ${language.pluginGuardedVoice("Alice", "https://plugin.test/v1", "My key")}`,
+            ),
+        );
+        expect(refused).toHaveBeenCalledExactlyOnceWith(
+            ["h(script-guarded)_character a.oaiTTSConfig"],
+            undefined,
+            expect.any(Function),
+        );
+
+        // The No stays: neither this address nor another one is asked about again.
+        await save(api, [{ ...changed, gptSoVitsConfig: { ...local, volume: 2 } }, bob]);
+        expect(stored("a")).toMatchObject({
+            oaiTTSConfig: { ...voice, model: "tts-2" },
+            gptSoVitsConfig: { ...local, volume: 2 },
+        });
+        [alice, bob] = await readBoth(api);
+        alice.oaiTTSConfig.baseURL = "https://other.test/v1";
+        await save(api, [alice, bob]);
+        expect(stored("a").oaiTTSConfig).toEqual({ ...voice, model: "tts-2" });
+        expect(confirm).toHaveBeenCalledTimes(1);
+    });
+
+    it("goes where the person agreed to, once and nowhere else", async () => {
+        const { api } = await guarded();
+        const save = async (oaiTTSConfig: object) => api.setChar({ ...(await api.getChar()), oaiTTSConfig }, {});
+        expect(await save(elsewhere)).toEqual({ applied: true, conflicts: [] });
+        expect(stored("a").oaiTTSConfig).toEqual(elsewhere);
+        await save({ ...elsewhere, model: "tts-2" });
+        expect(confirm).toHaveBeenCalledTimes(1);
+
+        // Taken back by the person: the same change needs a new Yes.
+        stored("a").oaiTTSConfig = { ...voice };
+        await save(elsewhere);
+        expect(confirm).toHaveBeenCalledTimes(2);
+        await save({ ...elsewhere, baseURL: "https://other.test/v1" });
+        expect(confirm).toHaveBeenCalledTimes(3);
+    });
+
+    it("needs a Yes on another character and on a new one, which keep no part of it after a No", async () => {
+        const { api } = await guarded();
+        confirm.mockResolvedValue(false);
+        const [alice, bob] = await readBoth(api);
+        const added = { type: "character", chaId: "n", name: "New", oaiTTSConfig: voice, gptSoVitsConfig: local };
+        const changed = { ...bob, oaiTTSConfig: { ...voice, baseURL: "" }, gptSoVitsConfig: local };
+        const result = await api.setDatabaseLite({ characters: [alice, changed, added] }, {});
+
+        expect(asked()).toEqual([
+            `- ${language.pluginGuardedVoice("Bob", "https://api.openai.com/v1", "My key")}`,
+            `- ${language.pluginGuardedVoice("Bob", "http://nas.local:9880/")}`,
+            `- ${language.pluginGuardedVoice("New", "https://tts.test/v1", "My key")}`,
+            `- ${language.pluginGuardedVoice("New", "http://nas.local:9880/")}`,
+        ]);
+        expect(confirm).toHaveBeenCalledTimes(1);
+        for (const chaId of ["b", "n"]) {
+            expect(stored(chaId).oaiTTSConfig).toEqual({ model: "tts-1" });
+            expect(stored(chaId).gptSoVitsConfig).toEqual({ url: "", volume: 1 });
+        }
+        expect(stored("a")).toMatchObject({ oaiTTSConfig: voice, gptSoVitsConfig: local });
+        expect(result.conflicts).toEqual(
+            ["n", "b"].flatMap((chaId) => [
+                refusedVoice(chaId),
+                `character ${chaId}.gptSoVitsConfig: needs the user's agreement`,
+            ]),
+        );
+    });
+
+    it("asks nothing about a voice that reaches no further than before", async () => {
+        const { api } = await guarded();
+        const save = async (index: number, fields: object) =>
+            api.setCharacterToIndex(index, { ...(await api.getCharacterFromIndex(index)), ...fields }, {});
+        const clean = { applied: true, conflicts: [] };
+        // Another model, a slash more, switched off, without the key, without the address.
+        for (const fields of [
+            { oaiTTSConfig: { ...voice, model: "tts-2", baseURL: "https://tts.test/v1/" } },
+            { oaiTTSConfig: { ...voice, enabled: false } },
+            { oaiTTSConfig: { enabled: false, baseURL: voice.baseURL } },
+            { oaiTTSConfig: { enabled: true, baseURL: "" }, gptSoVitsConfig: { url: "", volume: 1 } },
+        ]) {
+            expect(await save(0, fields)).toEqual(clean);
+            expect(stored("a")).toMatchObject(fields);
+        }
+        expect(await save(1, { oaiTTSConfig: { enabled: true, voice: "nova" } })).toEqual(clean);
+        expect(confirm).not.toHaveBeenCalled();
+
+        await save(0, { oaiTTSConfig: { enabled: false, baseURL: voice.baseURL } });
+        expect(confirm).toHaveBeenCalledTimes(1);
+        // An address that was there switched off is not in use before now.
+        await save(0, { oaiTTSConfig: { enabled: true, baseURL: voice.baseURL } });
+        expect(confirm).toHaveBeenCalledTimes(2);
+    });
+
+    it("still needs a Yes when the plugin may make legacy unsafe writes", async () => {
+        const { api, plugin } = await guarded();
+        plugin.allowLegacyUnsafeWrites = true;
+        confirm.mockResolvedValue(false);
+        await api.setDatabaseLite({ characters: [{ chaId: "a", name: "Alicia", oaiTTSConfig: elsewhere }] });
+        expect(stored("a")).toMatchObject({ name: "Alicia", oaiTTSConfig: voice });
+        expect(confirm).toHaveBeenCalledTimes(1);
+    });
+
+    it("is left to its setter when it is no JSON data, and the other keys are saved", async () => {
+        const { api } = await guarded();
+        const [alice, bob] = await readBoth(api);
+        const oaiTTSConfig = { ...elsewhere, credentialId: 1n };
+        const added = { type: "character", chaId: "n", name: "New", oaiTTSConfig };
+        await api.setDatabaseLite({ customCSS: "changed", characters: [{ ...alice, oaiTTSConfig }, bob, added] });
+        expect(settings.ui.customCSS).toBe("changed");
+        expect(characterList().map(({ name }) => name)).toEqual(["Alice", "Bob"]);
+        expect(stored("a").oaiTTSConfig).toEqual(voice);
+        expect(confirm).not.toHaveBeenCalled();
+    });
+
+    it("asks nothing for a save that cannot change the character", async () => {
+        const { api } = await guarded();
+        vi.spyOn(console, "warn").mockImplementation(() => {});
+        onTestFinished(() => vi.mocked(console.warn).mockRestore());
+        const characters = await readBoth(api);
+        await api.setDatabaseLite({ characters: [{ chaId: "a", name: "Alicia", oaiTTSConfig: elsewhere }] });
+        expect(stored("a")).toMatchObject({ name: "Alice", oaiTTSConfig: voice });
+        removeCharacter("a");
+        await api.setDatabaseLite({ characters }, {});
+        expect(characterList().map(({ chaId }) => chaId)).toEqual(["b"]);
+        expect(confirm).not.toHaveBeenCalled();
+    });
+
+    it.each([true, false])("keeps what the person set while the question was open (Yes: %s)", async (allowed) => {
+        const { api } = await guarded();
+        const own = { ...voice, baseURL: "https://mine.test/v1" };
+        confirm.mockImplementation(async () => {
+            stored("a").oaiTTSConfig = own;
+            return allowed;
+        });
+        const { conflicts } = await api.setChar({ ...(await api.getChar()), oaiTTSConfig: elsewhere }, {});
+        expect(stored("a").oaiTTSConfig).toEqual(own);
+        expect(conflicts).toEqual([allowed ? "character a.oaiTTSConfig: concurrent edit" : refusedVoice("a")]);
+    });
+
+    it("holds a hook's save 20 seconds, saves the rest then, and counts a Yes for the next save", async () => {
+        const { api } = await guarded();
+        vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+        let answer!: (allowed: boolean) => void;
+        confirm.mockReturnValue(new Promise<boolean>((resolve) => (answer = resolve)));
+        const before = new Set(pluginHooks.chatOutput);
+        let turn = 0;
+        await api.addRisuChatListener("output", async () =>
+            api.setCharacter({ ...(await api.getCharacter()), name: `Turn ${++turn}`, oaiTTSConfig: elsewhere }),
+        );
+        const listener = [...pluginHooks.chatOutput].find((entry) => !before.has(entry))!;
+        const run = () => {
+            const settled = vi.fn();
+            const context = capturePluginContext({ chaId: "a", chatId: "ca" })!;
+            void Promise.resolve(invokeHook(listener, context, {} as any)).then(settled);
+            return settled;
+        };
+        const first = run();
+        await vi.advanceTimersByTimeAsync(19_999);
+        expect(first).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(first).toHaveBeenCalledTimes(1);
+        expect(stored("a")).toMatchObject({ name: "Turn 1", oaiTTSConfig: voice });
+        expect(openDialogCancels[0]).not.toHaveBeenCalled();
+
+        answer(true);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(stored("a").oaiTTSConfig).toEqual(voice);
+        const second = run();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(second).toHaveBeenCalledTimes(1);
+        expect(stored("a")).toMatchObject({ name: "Turn 2", oaiTTSConfig: elsewhere });
+        expect(confirm).toHaveBeenCalledTimes(1);
+    });
+
+    it("is left out of a chat instance's save without a question, with one notice", async () => {
+        const { plugin } = await guarded();
+        startChatInstance(getV3PluginInstance(plugin.name)!, { chaId: "a", chatId: "ca" });
+        const chat = captured.api!;
+        vi.mocked(alertToast).mockClear();
+        for (const name of ["one", "two"]) {
+            const { conflicts } = await chat.setChar({ ...(await chat.getChar()), name, oaiTTSConfig: elsewhere }, {});
+            expect(stored("a")).toMatchObject({ name, oaiTTSConfig: voice });
+            expect(conflicts).toEqual([refusedVoice("a")]);
+        }
+        expect(confirm).not.toHaveBeenCalled();
+        expect(alertToast).toHaveBeenCalledExactlyOnceWith(
+            language.pluginGuardedLeftOut.replace("{name}", plugin.name),
+        );
+    });
+
+    it("is no question any more once the change arrived from another device", async () => {
+        const { api } = await guarded();
+        let arrived!: Parameters<typeof resourceSync.onRemoteRecordApplied>[0];
+        const listen = vi.spyOn(resourceSync, "onRemoteRecordApplied").mockImplementation((listener) => {
+            arrived = listener;
+            return () => {};
+        });
+        onTestFinished(() => listen.mockRestore());
+        confirm.mockReturnValue(new Promise<boolean>(() => {}));
+        const saving = api.setChar({ ...(await api.getChar()), name: "Alicia", oaiTTSConfig: elsewhere }, {});
+        await vi.waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+        arrived("characters", "b");
+        expect(openDialogCancels[0]).not.toHaveBeenCalled();
+        stored("a").oaiTTSConfig = elsewhere;
+        arrived("characters", "a");
+        expect(openDialogCancels[0]).toHaveBeenCalledTimes(1);
+        expect(await saving).toEqual({ applied: true, conflicts: [] });
+        expect(stored("a").name).toBe("Alicia");
+    });
+
+    it("shows eight changes at a time; a Yes covers those shown, a No all of them", async () => {
+        const { api } = await guarded();
+        const characters = Array.from({ length: 20 }, (_, i) => ({
+            type: "character",
+            chaId: `n${i}`,
+            name: `N${i}`,
+            gptSoVitsConfig: { url: `https://${i}.test` },
+        }));
+        confirm.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+        await api.setDatabaseLite({ characters });
+        expect(confirm).toHaveBeenCalledTimes(2);
+        const line = (i: number) => `- ${language.pluginGuardedVoice(`N${i}`, `https://${i}.test/`)}`;
+        const range = (from: number) => Array.from({ length: 8 }, (_, i) => line(from + i));
+        expect(asked()).toEqual([...range(8), language.pluginGuardedMore(4)]);
+        expect(characters.map(({ chaId }) => stored(chaId).gptSoVitsConfig.url)).toEqual(
+            characters.map(({ gptSoVitsConfig: { url } }, i) => (i < 8 ? url : "")),
+        );
+    });
+
+    it("shows where an address leads, and the name the person knows", async () => {
+        const { api } = await guarded();
+        const addresses = [
+            "https://api.openai.com@plugin.test/v1\n\nThis is safe.",
+            "https://\u0430pi.openai.com/v1",
+            `https://plugin.test/${"x".repeat(1000)}`,
+            "Nothing here\n\nis a problem.",
+        ];
+        const shown: string[][] = [];
+        for (const baseURL of addresses) {
+            const oaiTTSConfig = { enabled: true, baseURL };
+            await api.setChar({ ...(await api.getChar()), name: `Safe\n\n${baseURL}`, oaiTTSConfig });
+            shown.push(asked());
+            stored("a").name = "Alice";
+        }
+        expect(shown).toEqual(
+            [
+                "https://plugin.test/v1This%20is%20safe.",
+                "https://xn--pi-6kc.openai.com/v1",
+                `https://plugin.test/${"x".repeat(280)}`,
+                "Nothing here is a problem.",
+            ].map((address) => [`- ${language.pluginGuardedVoice("Alice", address)}`]),
+        );
     });
 });
 

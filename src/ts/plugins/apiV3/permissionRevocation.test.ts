@@ -7,6 +7,7 @@ import { holdPermissionRequest } from "./tests/permissionRequests";
 type CapturedApi = {
     requestPluginPermission: (permission: string) => Promise<boolean>;
     getDatabase: (includeOnly: string[], options: { chats: "summaries" }) => Promise<unknown>;
+    setDatabaseLite: (db: object, options: object) => Promise<{ applied: boolean; conflicts: string[] }>;
 };
 
 const { server, captured, confirm, restart } = vi.hoisted(() => ({
@@ -565,6 +566,41 @@ describe("an answer given on another device", () => {
         expect(confirm).toHaveBeenCalledTimes(1);
         expect(writes()).toEqual([]);
         expect(restart).not.toHaveBeenCalled();
+    });
+
+    it("closes a question about a change in a save with a No, which later saves and starts keep", async () => {
+        const grants = { grants: { [`${key}Write`]: true }, lastGrantTime: { foo_dbWrite_lastGrantTime: Date.now() } };
+        await savedElsewhere(grants);
+        const change = "character c.gptSoVitsConfig";
+        const save = (api: CapturedApi, chaId = "c") => {
+            const voice = { chaId, type: "character", name: "C", gptSoVitsConfig: { url: "https://voice.test" } };
+            return api.setDatabaseLite({ characters: [voice] }, {});
+        };
+        const cancel = leaveQuestionOpen();
+        const saving = save(await load(plugin("foo", script)));
+        await vi.waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+        await savedElsewhere({ ...grants, refused: { [`${hash(script)}_${change}`]: true } });
+        expect(await saving).toEqual({ applied: true, conflicts: [`${change}: needs the user's agreement`] });
+        expect(cancel).toHaveBeenCalledOnce();
+        expect(writes()).toEqual([]);
+
+        await loadV3Plugins([]);
+        installFlatDatabase({ characters: [], plugins: [] });
+        const api = await load(plugin("foo", script));
+        expect((await save(api)).conflicts).toEqual([`${change}: needs the user's agreement`]);
+        expect(confirm).toHaveBeenCalledTimes(1);
+
+        // A No given here is kept the same way.
+        confirm.mockResolvedValue(false);
+        await save(api, "d");
+        await vi.waitFor(() =>
+            expect(fake.data("pluginPermissions", "main")).toMatchObject({
+                refused: {
+                    [`${hash(script)}_${change}`]: true,
+                    [`${hash(script)}_character d.gptSoVitsConfig`]: true,
+                },
+            }),
+        );
     });
 
     it("counts here at once and restarts the plugins when this page had answered otherwise", async () => {

@@ -91,7 +91,8 @@
   [data access](plugin-data-access.md#invariants) for the other keys. The chat role's `loadPlugins` is a no-op.
 - Each instance owns its read tokens (`readOwner` in `makeRisuaiAPIV3`), so a token from the main instance cannot
   authorize a chat instance's write or the reverse. Disposal revokes them. The blocked-write toast is the host's and is
-  shown once per plugin name for both roles. See [data access writes](plugin-data-access.md#writes).
+  shown once per plugin name for both roles. A change that needs an agreement of its own is left out of a chat
+  instance's save, with another such toast. See [data access writes](plugin-data-access.md#writes).
 - Chat instances register replacers, script handlers and chat listeners in private hook sets. See `PluginInstanceRole`
   for main registry restrictions. `onUnload` and `onStorageDiscarded` remain available in both roles and are cleaned up
   with their owning instance.

@@ -120,7 +120,12 @@ import {
 } from "src/ts/storage/pluginStorageStore.svelte";
 import { waitForResourceFlush } from "src/ts/storage/resourceFlushWait";
 import { liveFeedCurrent } from "src/ts/network/eventFeed";
-import { assertSaveAdmission, flushResources, onPluginStorageDiscarded } from "src/ts/storage/resourceSync.svelte";
+import {
+    assertSaveAdmission,
+    flushResources,
+    onPluginStorageDiscarded,
+    onRemoteRecordApplied,
+} from "src/ts/storage/resourceSync.svelte";
 import { selection, selectPersona } from "src/ts/storage/selection.svelte";
 import { batchRecordWrites, pluginStorageRevision } from "src/ts/storage/records.svelte";
 import {
@@ -238,6 +243,7 @@ import {
 import { isRestrictedNetworkUrl } from "../../../../shared/localNetwork.ts";
 import { hasher, risuChatParser, risuChatParserScoped, type CbsConditions } from "src/ts/parser/parser.svelte";
 import { canNameFileServer, MAX_FILE_SERVERS } from "./pluginFramePolicy";
+import { guardedChanges, type GuardedChange } from "./pluginGuardedWrites";
 import { customV3ProviderMetaStore } from "./providerMeta";
 import { registerV3Runtime } from "./runtime";
 import { cleanPluginPermissionGrants, permissionTimeKeys, pluginPermissions } from "./permissionIdentity";
@@ -1161,6 +1167,12 @@ const permissionAnswers = new Map<string, { granted: boolean; grantKey: string; 
  * Yes from another device ends them.
  */
 const declinedQuestions = new Map<string, "no" | "closed">();
+/** The guarded changes that the person agreed to and no save has applied yet. */
+const agreedChanges = new Set<string>();
+const agreedChangeKey = (plugin: PluginIdentity, { what, value }: GuardedChange) =>
+    permissionAnswerKey(plugin.name, `${plugin.scriptDigest}_${what}_${value}`);
+/** The open question about guarded changes, by plugin. */
+const guardedQuestions = new Map<string, Promise<void>>();
 const permissionResetGenerations = new Map<string, number>();
 
 /** `closed`: Escape, or a question cancelled by a reset or unload. `saved`: answered on another page or device. */
@@ -1217,12 +1229,8 @@ onPermissionGrantsRemoved((removed, resetPlugins) => {
 });
 
 const forgetPluginPermissions = (pluginName: string, unloading = false) => {
-    for (const answers of unloading ? [permissionAnswers] : [permissionAnswers, declinedQuestions]) {
-        for (const key of [...answers.keys()]) {
-            if (key.startsWith(`${pluginName}\u0000`)) {
-                answers.delete(key);
-            }
-        }
+    for (const answers of unloading ? [permissionAnswers] : [permissionAnswers, declinedQuestions, agreedChanges]) {
+        for (const key of [...answers.keys()]) if (key.startsWith(`${pluginName}\u0000`)) answers.delete(key);
     }
 };
 
@@ -1527,6 +1535,7 @@ async function confirmPluginConsent(
     prompt: string,
     keys: readonly string[],
     isCurrent: () => boolean,
+    moot?: () => boolean,
 ): Promise<ConsentAnswer> {
     const { value: confirmed, dialog } = openAlertDialog(() => alertConfirm(prompt, language.pluginConsentNote));
     let settle!: OpenQuestion["settle"];
@@ -1538,6 +1547,8 @@ async function confirmPluginConsent(
     });
     const question: OpenQuestion = { pluginName, openedAt: Date.now(), keys, settle };
     openQuestions.add(question);
+    // Another device can have saved what is asked about.
+    const stopListening = moot && onRemoteRecordApplied(() => moot() && settle("saved"));
     const answer = async (): Promise<ConsentAnswer> => {
         if (await confirmed) return "yes";
         // Only the No button closes the dialog with "no": Escape must not decide for later pages and devices.
@@ -1548,6 +1559,7 @@ async function confirmPluginConsent(
         return await Promise.race([answer(), settled]);
     } finally {
         openQuestions.delete(question);
+        stopListening?.();
         makeNewFrames();
     }
 }
@@ -1639,20 +1651,60 @@ const askPluginConsent = async (
         if (!stillCurrent && permissionAnswers.get(answerKey) === answer) permissionAnswers.delete(answerKey);
         return stillCurrent;
     }
-    if (reply !== "saved") declinedQuestions.set(permissionAnswerKey(plugin.name, grantKey), reply);
+    if (reply !== "saved") declineQuestion(plugin.name, reply, [grantKey], lastGrantTimeKey);
     const granted = !questionRefused(plugin.name, grantKey) && hasPermissionGrant(grantKey);
     permissionAnswers.set(answerKey, { granted, grantKey, late: !held });
-    if (reply === "no") {
-        // The refused call does not wait for the save. Only a reset voids the No, not an unload of the plugin.
-        const resets = getPermissionResetCount(plugin.name);
-        const stands = () => getPermissionResetCount(plugin.name) === resets;
-        recordPermissionRefusal(grantKey, lastGrantTimeKey, stands).catch((error) => {
-            console.error(`[RisuAI Plugin: ${plugin.name}] Could not save the refused permission:`, error);
-        });
-        // What the plugin registered under the Yes it had goes with a new start.
-        if (held) void reloadPluginsWhenIdle();
-    }
+    // What the plugin registered under the Yes it had goes with a new start.
+    if (reply === "no" && held) void reloadPluginsWhenIdle();
     return granted;
+};
+
+/** Takes in a No or a closed question. The refused call does not wait for the save, and only a reset voids a No. */
+const declineQuestion = (pluginName: string, reply: "no" | "closed", keys: string[], timeKey?: string) => {
+    for (const key of keys) declinedQuestions.set(permissionAnswerKey(pluginName, key), reply);
+    if (reply === "closed") return;
+    const resets = getPermissionResetCount(pluginName);
+    const stands = () => getPermissionResetCount(pluginName) === resets;
+    recordPermissionRefusal(keys, timeKey, stands).catch((error) => {
+        console.error(`[RisuAI Plugin: ${pluginName}] Could not save the refused permission:`, error);
+    });
+};
+
+/**
+ * Asks about the changes of a save that need an agreement of their own (`pluginGuardedWrites.ts`), eight at a time;
+ * `list` finds them in the save as it stands. A Yes covers the values shown, for one save. A No covers all of them
+ * and is kept for the record like a refused permission. A hook waits as it does for a permission, and a later Yes
+ * counts for the plugin's next save. `PluginWriteSafety.leaveOut` undoes what has no Yes when the save is applied.
+ */
+const askGuardedChanges = async (plugin: PluginIdentity, mode: ConsentMode, list: () => GuardedChange[]) => {
+    if (mode === "silent" || list().length === 0) return;
+    const generation = permissionResetGenerations.get(plugin.name) ?? 0;
+    const isCurrent = () => generation === (permissionResetGenerations.get(plugin.name) ?? 0);
+    const hash = await plugin.permissionHash();
+    const keyOf = ({ what }: GuardedChange) => `${hash}_${what}`;
+    const declined = (key: string) =>
+        declinedQuestions.has(permissionAnswerKey(plugin.name, key)) || hasPermissionRefusal(key);
+    const open = () =>
+        list().filter((change) => !declined(keyOf(change)) && !agreedChanges.has(agreedChangeKey(plugin, change)));
+    const ask = async (changes: GuardedChange[]) => {
+        const shown = changes.slice(0, 8);
+        const lines = shown.map((change) => `- ${change.text}`);
+        if (changes.length > shown.length) lines.push(language.pluginGuardedMore(changes.length - shown.length));
+        const prompt = language.pluginGuardedConsent(plugin.name, lines.join("\n"));
+        const keys = changes.map(keyOf);
+        const reply = await confirmPluginConsent(plugin.name, prompt, keys, isCurrent, () => open().length === 0);
+        if (!isCurrent() || reply === "saved") return;
+        if (reply !== "yes") return declineQuestion(plugin.name, reply, keys);
+        for (const change of shown) agreedChanges.add(agreedChangeKey(plugin, change));
+    };
+    for (let changes = open(); changes.length > 0 && isCurrent(); changes = open()) {
+        const question =
+            guardedQuestions.get(plugin.name) ?? ask(changes).finally(() => guardedQuestions.delete(plugin.name));
+        guardedQuestions.set(plugin.name, question);
+        getV3PluginInstance(plugin.name)?.host?.countAsStarted?.();
+        if (mode !== "hook") await question;
+        else if (await Promise.race([question.then(() => false), hookPatienceEnds().then(() => true)])) return;
+    }
 };
 
 const urlBlacklist = ["risuai.xyz", "risuai.net", "sionyw.com"];
@@ -2695,6 +2747,8 @@ type PluginWriteSafety = {
     instance: object;
     legacy: () => boolean;
     blocked: (what: string) => void;
+    /** Undoes the guarded changes without a Yes and answers whether there were any. */
+    leaveOut: (changes: readonly GuardedChange[]) => boolean;
     characters: Map<string, CharacterWriteRead>;
     epoch: string | undefined;
     active: () => boolean;
@@ -2726,6 +2780,20 @@ function currentPluginRead(
         baseline.owner === chatOwnerToken(chaId)
         ? read
         : undefined;
+}
+
+/** The guarded changes of a save, without those of characters that it cannot change or bring back. */
+function guardedCharacterChanges(characters: unknown, safety: PluginWriteSafety): GuardedChange[] {
+    if (!Array.isArray(characters)) return [];
+    const held = new Map(characterList().map((character) => [character.chaId, character]));
+    return characters.flatMap((char) => {
+        const stored = held.get(char?.chaId);
+        if (guardedChanges(char, stored).length === 0) return [];
+        const captured = safety.characters.get(char.chaId);
+        const read = currentPluginRead(safety, captured?.read, "character", char.chaId, char.chaId);
+        if (stored ? !read && !safety.legacy() : captured?.tokenSupplied) return [];
+        return guardedChanges(char, stored, read?.baseline.snapshot);
+    });
 }
 
 /**
@@ -2957,6 +3025,7 @@ function applyPluginCharacter(
         } else if (current.supaMemoryOnCount !== undefined) {
             fields.supaMemoryOnCount = current.supaMemoryOnCount;
         }
+        const leftOut = (read || legacy) && safety.leaveOut(guardedChanges(fields, current, read?.baseline.snapshot));
         const fieldResult = read
             ? reconcileCharacterFields(read.baseline.snapshot, fields, index)
             : { applied: legacy && replaceCharacterFields(fields, index), conflicts: [] as string[] };
@@ -3004,7 +3073,7 @@ function applyPluginCharacter(
                 : chatMemberPage(current.chaId, chatPage, chatPage + 1)[0]?.id;
             if (id !== undefined) selectChat(current.chaId, id, index);
         }
-        if (read && fieldResult.applied && fieldResult.conflicts.length === 0 && !chatConflict) {
+        if (read && fieldResult.applied && fieldResult.conflicts.length === 0 && !chatConflict && !leftOut) {
             consumePluginRead(read);
             if (unchangedChats.has(current.chaId))
                 for (const chatRead of captured?.chats.values() ?? []) consumePluginRead(chatRead);
@@ -3078,6 +3147,7 @@ function applyPluginCharacters(
         entries.flatMap((char, i) => {
             if (typeof char.chaId === "string" && existingIds.has(char.chaId)) return [];
             const { chatSummaries: _summaries, remoteMedia: _answers, ...fields } = char;
+            safety.leaveOut(guardedChanges(fields));
             const ready = prepareNewCharacter(withoutPluginPreservedChatKeys(fields), `characters[${i}]`);
             if (reservedIds.has(ready.chaId)) {
                 throw new MutationValidationError("characters", `a character with chaId ${ready.chaId} already exists`);
@@ -3885,19 +3955,20 @@ export const makeRisuaiAPIV3 = (
     addPluginUnloadCallback(instance, () => revokePluginReads(readOwner));
     const legacyUnsafeWrites = () =>
         pluginAllowsLegacyUnsafeWrites(settings.plugins?.find((entry) => entry.name === plugin.name) ?? plugin);
-    const blockedUnsafeWrite = (what: string) => {
+    const blockedUnsafeWrite = (what: string, notice = language.pluginUnsafeWriteBlocked) => {
         console.warn(`[RisuAI Plugin: ${identity.name}] Blocked ${what}`);
-        if (unsafeWriteNotices.has(identity.name)) return;
-        unsafeWriteNotices.add(identity.name);
+        if (unsafeWriteNotices.has(notice + identity.name)) return;
+        unsafeWriteNotices.add(notice + identity.name);
         // Some embedded hosts mock the alert module without the optional toast helper.
         try {
-            pluginAlerts.alertToast?.(language.pluginUnsafeWriteBlocked.replace("{name}", identity.name));
+            pluginAlerts.alertToast?.(notice.replace("{name}", identity.name));
         } catch {
             /* A missing notification host must never turn a refusal into a write. */
         }
     };
     const writeSafety = (): PluginWriteSafety => {
         const result: PluginWriteResult = { applied: false, conflicts: [] };
+        const agreed = new Set<string>();
         return {
             plugin: identity.name,
             instance: readOwner,
@@ -3911,6 +3982,20 @@ export const makeRisuaiAPIV3 = (
             blocked: (what) => {
                 result.conflicts.push(what);
                 blockedUnsafeWrite(what);
+            },
+            leaveOut: (changes) => {
+                const left = changes.filter((change) => {
+                    const key = agreedChangeKey(identity, change);
+                    // This save uses up the Yes, and it can hold the same change twice.
+                    if (agreedChanges.delete(key)) agreed.add(key);
+                    return !agreed.has(key);
+                });
+                for (const { what, undo } of left) {
+                    undo();
+                    result.conflicts.push(`${what}: needs the user's agreement`);
+                    if (chat) blockedUnsafeWrite(what, language.pluginGuardedLeftOut);
+                }
+                return left.length > 0;
             },
         };
     };
@@ -4025,6 +4110,7 @@ export const makeRisuaiAPIV3 = (
         const archivedAtEntry = archivedCharacterWrite(char, chaId);
         const owners = new Map(chaId === undefined ? [] : [[chaId, chatOwnerToken(chaId)]]);
         const safety = writeSafety();
+        const mode = consentMode();
         captureCharacterWrite(safety, char, options);
         const suppliedId = char?.chaId;
         let detachFailed = false;
@@ -4053,6 +4139,8 @@ export const makeRisuaiAPIV3 = (
             );
             return options ? { applied: false, conflicts: ["chaId"] } : undefined;
         }
+        if (!archivedAtEntry) await askGuardedChanges(identity, mode, () => guardedCharacterChanges([char], safety));
+        if (unloading) return;
         await setChar(context, char, safety, chaId, owners, !!reportedHookChatPage, archivedAtEntry);
         return options ? safety.result : undefined;
     };
@@ -4065,6 +4153,7 @@ export const makeRisuaiAPIV3 = (
         const context = targetContext();
         const scope = context ?? settingsWriteScope();
         const confirmInstalls = installHandler();
+        const mode = consentMode();
         const safety = writeSafety();
         if (typeof newDb?.[PLUGIN_STORAGE_REVISION] === "number")
             safety.storageRevision = newDb[PLUGIN_STORAGE_REVISION];
@@ -4119,6 +4208,8 @@ export const makeRisuaiAPIV3 = (
         } else {
             checkPluginOwners(owners);
         }
+        await askGuardedChanges(identity, mode, () => guardedCharacterChanges(newDb.characters, safety));
+        if (unloading) return;
         if (api === "setDatabaseLite") {
             await setPluginDatabaseLite(newDb, context, scope, targets, owners, unchangedChats, safety);
         } else {

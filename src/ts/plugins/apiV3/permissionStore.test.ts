@@ -516,7 +516,7 @@ describe("recordPermissionRefusal", () => {
         });
         await loadPluginPermissions();
         const held = holdPermissionRequest(server, fake, "PUT");
-        const refusing = recordPermissionRefusal("hash-foo_db", "foo_db_lastGrantTime");
+        const refusing = recordPermissionRefusal(["hash-foo_db"], "foo_db_lastGrantTime");
         await held.entered(refusing);
         fake.set("pluginPermissions", "main", { ...main(), allowPrivateNetwork: true });
         held.release();
@@ -537,10 +537,10 @@ describe("recordPermissionRefusal", () => {
     });
 
     it("writes nothing for an answer that a reset made void, and nothing twice", async () => {
-        await recordPermissionRefusal("hash_db", "p_db_lastGrantTime", () => false);
+        await recordPermissionRefusal(["hash_db"], "p_db_lastGrantTime", () => false);
         expect(fake.get("pluginPermissions", "main")).toBeNull();
-        await recordPermissionRefusal("hash_db", "p_db_lastGrantTime");
-        await recordPermissionRefusal("hash_db", "p_db_lastGrantTime");
+        await recordPermissionRefusal(["hash_db"], "p_db_lastGrantTime");
+        await recordPermissionRefusal(["hash_db"], "p_db_lastGrantTime");
         expect(fake.requests.filter(({ method }) => method === "PUT")).toHaveLength(1);
     });
 
@@ -592,7 +592,7 @@ describe("onPermissionAnswersAdded", () => {
         ];
         await recordPermissionGrants({ grants: ["h_db"], lastGrantTime: { foo_db_lastGrantTime: 5 } });
         await recordPermissionGrants({ grants: ["h_db"], lastGrantTime: { foo_db_lastGrantTime: 9 } });
-        await recordPermissionRefusal("h_db", "foo_db_lastGrantTime");
+        await recordPermissionRefusal(["h_db"], "foo_db_lastGrantTime");
         // Nothing new in it: another plugin's reset, and the private-network setting.
         await revokePermissionGrants(
             () => false,

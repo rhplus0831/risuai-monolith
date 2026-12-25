@@ -1250,6 +1250,12 @@ export const languageKorean = {
     pluginFetchConsent: (plugin: string, host: string) =>
         `플러그인 "${plugin}"이(가) "${host}" 서버에 연결하려고 합니다. 요청을 보내거나 이미지, 글꼴, 소리를 불러올 때 필요합니다. 보내는 내용에 채팅이 포함될 수 있습니다.\n\n이 서버를 허용할까요?`,
     pluginFilesLater: "이 창이 {host}에서 불러오는 내용은 창을 다음에 열 때 표시됩니다.",
+    pluginGuardedConsent: (plugin: string, changes: string) =>
+        `플러그인 "${plugin}"이(가) 따로 동의가 필요한 변경을 하려고 합니다.\n\n${changes}\n\n허용할까요? NO를 누르면 이 변경만 빼고 저장합니다.`,
+    pluginGuardedMore: (count: number) => `그 외 ${count}개는 이어서 묻습니다.`,
+    pluginGuardedVoice: (name: string, address: string, key?: string) =>
+        `${name}: 음성(TTS)으로 읽을 텍스트${key === undefined ? "" : `와 저장된 키 "${key}"`}을(를) ${address}(으)로 보내기`,
+    pluginGuardedLeftOut: '플러그인 "{name}"이(가) 하려던 변경 중 따로 동의가 필요한 것은 빼고 저장했습니다.',
     pluginImportSavePending:
         "플러그인 저장이 끝나기를 기다리는 중입니다. 저장이 완료되면 페이지를 새로고침해야 새 버전이 실행됩니다.",
     pluginImportUnconfirmed:

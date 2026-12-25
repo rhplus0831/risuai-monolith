@@ -398,7 +398,7 @@ interface Persona {
 type PluginRead<T> = T & { __risuReadToken?: string };
 /** Supply the original token explicitly when constructing a new write object. */
 interface PluginWriteOptions { readToken?: string }
-/** Optional structured write outcome; legacy setters may still return undefined on refusal. */
+/** Optional structured write outcome; legacy setters may still return undefined on refusal. `conflicts` also names what was left out because the user did not agree to it. */
 interface PluginWriteResult { applied: boolean; conflicts: string[] }
 
 /** Held metadata for an active chat, listed in chat order. */

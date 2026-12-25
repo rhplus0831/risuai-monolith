@@ -1251,6 +1251,12 @@ export const languageEnglish = {
     pluginFetchConsent: (plugin: string, host: string) =>
         `Plugin "${plugin}" wants to connect to "${host}", for example to send requests or load pictures, fonts or sounds. What it sends can include your chats.\n\nAllow this server?`,
     pluginFilesLater: "What this window loads from {host} appears the next time you open it.",
+    pluginGuardedConsent: (plugin: string, changes: string) =>
+        `Plugin "${plugin}" wants to make changes that need your agreement:\n\n${changes}\n\nAllow them? If you answer No, only these changes are left out.`,
+    pluginGuardedMore: (count: number) => `and ${count} more, which you are asked about next`,
+    pluginGuardedVoice: (name: string, address: string, key?: string) =>
+        `${name}: send the text it speaks ${key === undefined ? "" : `and your saved key "${key}" `}to ${address}`,
+    pluginGuardedLeftOut: 'Plugin "{name}" tried to make a change that needs your agreement. It was left out.',
     pluginImportSavePending:
         "Waiting for the plugin save to finish. Reload this page once it completes to run the new version.",
     pluginImportUnconfirmed:

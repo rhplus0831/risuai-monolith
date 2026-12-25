@@ -365,18 +365,19 @@ function countReset(next: PluginPermissionGrants, plugin: string): void {
 }
 
 /**
- * Keeps a No: `key` is refused from now on, and a grant it had goes with its standing mark and time.
+ * Keeps a No: the keys are refused from now on, and a grant they had goes with its standing mark and time.
  * `isCurrent` is checked before each write, like `recordPermissionGrants` does.
  */
-export function recordPermissionRefusal(key: string, timeKey: string, isCurrent?: () => boolean): Promise<void> {
+export function recordPermissionRefusal(keys: string[], timeKey?: string, isCurrent?: () => boolean): Promise<void> {
     return rewriteGrants((next) => {
-        if (isCurrent?.() === false || (next.refused && Object.hasOwn(next.refused, key))) return false;
+        const refused = (next.refused ??= Object.create(null) as Record<string, true>);
+        if (isCurrent?.() === false || keys.every((key) => Object.hasOwn(refused, key))) return false;
         removeGrants(
             next,
-            (each) => each === key,
+            (each) => keys.includes(each),
             (each) => each === timeKey,
         );
-        (next.refused ??= Object.create(null) as Record<string, true>)[key] = true;
+        for (const key of keys) refused[key] = true;
         return true;
     }, "Could not save the refused plugin permission");
 }

@@ -17,6 +17,7 @@
 - `src/ts/plugins/apiV3/pluginReadBaselines.ts` retains the read baselines behind write tokens. See
   `rememberPluginRead`, `capturePluginRead`, `consumePluginRead`, `stripPluginReadTokens`, `takeDatabaseValue` and
   `PLUGIN_READ_TOKEN`. `pluginAllowsLegacyUnsafeWrites` in `shared/plugins.ts` reads the opt-in.
+- `src/ts/plugins/apiV3/pluginGuardedWrites.ts` lists the values that need an agreement beyond `dbWrite`. See `guards`.
 - `src/ts/plugins/apiV3/detachedChatCache.ts` owns cache eligibility and invalidation. See `bodyCurrent` and
   `cachedDetachedChatsForRead`.
 - `src/ts/storage/chatEdits.ts` supplies detached bodies through `readChatRefsDetached`.
@@ -94,6 +95,11 @@
   retains the server revision of each detached chat so `chatWriteBaseline` can allow message reordering after loading
   only if the revision and body still match and there is no outstanding work. Detached `getDatabase` and `getChats`
   copies lack that revision and cannot authorize a message reorder.
+- A save that lets a voice reach a new address, or sends a key somewhere new, needs an agreement of its own, with or
+  without `allowLegacyUnsafeWrites`. `askGuardedChanges` asks before plugin installs and chat loading. Where nothing
+  waits any more, `PluginWriteSafety.leaveOut` puts back what has no Yes (`agreedChanges`, used up by one save), names
+  it in `conflicts` and leaves the read token unused. A No is kept like a [refused permission](plugin-sandbox.md#state),
+  under the record and field.
 - Character setters refuse a payload whose `chaId` differs from the captured target, and `setChatToIndex` refuses a
   `chat.id` other than the captured member. No opt-in lifts this.
 - Setters capture supplied tokens before consent and strip them before validation. A token authorizes a write only when
