@@ -8,7 +8,7 @@ import { settings } from "../../storage/settingsViews.svelte";
 type Fields = Record<string, any>;
 type RecordKind = "character" | "module" | "persona";
 
-/** `what` names the record and its field, a Yes covers `value`, and `text` is the line in the question. */
+/** `what` names the record and its field. A Yes covers `value` for one save, or anything until a reload when it is empty. */
 export type GuardedChange = { what: string; value: string; text: string; undo: () => void };
 
 type Guard = {
@@ -17,6 +17,8 @@ type Guard = {
     text: (name: string, value: any) => string;
     /** The field without the change, from what it was. The whole field goes back when this is missing. */
     undo?: (value: any, before: any) => unknown;
+    /** Counts only where Low Level Access is on already. Turning it on is a question of its own. */
+    scripts?: true;
 };
 
 /** A plugin chooses names and addresses: none may look like the rest of the question or push it out of sight. */
@@ -33,6 +35,12 @@ function plainAddress(address: string): string {
 }
 
 const speechAddress = (config: any) => normalizeOpenAITTSBaseURL(String(config?.baseURL ?? ""));
+
+const scripts: Guard = {
+    allows: (list) => (Array.isArray(list) ? list.map((trigger) => JSON.stringify(trigger)) : []),
+    text: (name) => language.pluginGuardedScripts(name),
+    scripts: true,
+};
 
 const guards: Record<string, Guard> = {
     oaiTTSConfig: {
@@ -65,6 +73,8 @@ const guards: Record<string, Guard> = {
             return language.pluginGuardedTools(name, shortenMcpAddress(address) || address);
         },
     },
+    triggerscript: scripts,
+    trigger: scripts,
 };
 
 /**
@@ -73,7 +83,8 @@ const guards: Record<string, Guard> = {
  */
 export function guardedChanges(kind: RecordKind, record: Fields, stored?: Fields, read = stored): GuardedChange[] {
     const part = (from?: Fields): Fields | undefined => (kind === "persona" ? from?.embeddedModule : from);
-    return Object.entries(guards).flatMap(([field, { allows, text, undo }]) => {
+    return Object.entries(guards).flatMap(([field, { allows, text, undo, scripts }]) => {
+        if (scripts && !part(stored)?.lowLevelAccess) return [];
         const [value, held, before] = [record, stored, read].map((from) => part(from)?.[field]);
         // The setter refuses such a value.
         if (!isJsonData(value, true)) return [];
@@ -83,7 +94,7 @@ export function guardedChanges(kind: RecordKind, record: Fields, stored?: Fields
         const path = kind === "persona" ? `embeddedModule.${field}` : field;
         return {
             what: `${kind} ${record.chaId || record.id || record.name}.${path}`,
-            value: JSON.stringify(wanted),
+            value: scripts ? "" : JSON.stringify(wanted),
             text: text(short(String(stored?.name ?? record.name ?? "")), value),
             undo: () => {
                 if (kind === "persona") record.embeddedModule = { ...record.embeddedModule };

@@ -1260,6 +1260,8 @@ export const languageEnglish = {
         `${name}: turn on Low Level Access. Its scripts can then send requests and use your AI models.`,
     pluginGuardedTools: (name: string, address: string) =>
         `${name}: add the tool server ${address}. The AI can then use its tools.`,
+    pluginGuardedScripts: (name: string) =>
+        `${name}: change its scripts. Low Level Access is on, so they can send requests and use your AI models.`,
     pluginGuardedLeftOut: 'Plugin "{name}" tried to make a change that needs your agreement. It was left out.',
     pluginImportSavePending:
         "Waiting for the plugin save to finish. Reload this page once it completes to run the new version.",

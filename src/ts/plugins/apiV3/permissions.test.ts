@@ -1451,6 +1451,107 @@ describe("Low Level Access and tool servers in a plugin's save", () => {
         expect(confirm).not.toHaveBeenCalled();
     });
 
+    describe("scripts", () => {
+        const lua = (code: string) => [
+            { comment: "", type: "start", conditions: [], effect: [{ type: "triggerlua", code }] },
+        ];
+        const access = { lowLevelAccess: true };
+        const scripts = (name: string) => `- ${language.pluginGuardedScripts(name)}`;
+        const character = () => characterList()[0] as any;
+        const withScripts = (alice: object = access) =>
+            guarded({
+                characters: [{ type: "character", chaId: "a", name: "Alice", triggerscript: lua("old"), ...alice }],
+                modules: [module("off", { trigger: lua("old") }), module("on", { ...access, trigger: lua("old") })],
+                personas: [persona("q", { ...access, trigger: lua("old") })],
+            });
+        /** Every script changed, and one more field of each record. */
+        async function changed(api: CapturedApi, code: string) {
+            const { modules, personas } = await api.getDatabase(["modules", "personas"]);
+            return {
+                characters: [{ ...(await api.getCharacterFromIndex(0)), name: code, triggerscript: lua(code) }],
+                modules: modules.map((entry: object) => ({ ...entry, description: code, trigger: lua(code) })),
+                personas: personas.map(({ embeddedModule, ...entry }: any) => ({
+                    ...{ ...entry, note: code },
+                    embeddedModule: { ...embeddedModule, trigger: lua(code) },
+                })),
+            };
+        }
+
+        it("stay as they are after a No where Low Level Access is on", async () => {
+            const api = await withScripts();
+            confirm.mockResolvedValue(false);
+            const { conflicts } = await api.setDatabaseLite(await changed(api, "new"), {});
+            expect(character()).toMatchObject({ name: "new", triggerscript: lua("old") });
+            expect(settings.modules).toEqual([
+                module("off", { description: "new", trigger: lua("new") }),
+                module("on", { description: "new", ...access, trigger: lua("old") }),
+            ]);
+            expect(settings.personas).toEqual([{ ...persona("q", { ...access, trigger: lua("old") }), note: "new" }]);
+            expect(asked()).toEqual([scripts("Alice"), scripts("Module on"), scripts("Persona q")]);
+            const kept = ["module on.trigger", "persona q.embeddedModule.trigger", "character a.triggerscript"];
+            expect(conflicts).toEqual(kept.map(needs));
+        });
+
+        it("change after one Yes for each record, until the page is loaded again", async () => {
+            const api = await withScripts();
+            const first = await changed(api, "one");
+            await api.setDatabaseLite({ modules: first.modules });
+            await api.setDatabaseLite({ modules: (await changed(api, "two")).modules });
+            expect(settings.modules.map((entry) => entry.trigger)).toEqual([lua("two"), lua("two")]);
+            expect(confirm).toHaveBeenCalledTimes(1);
+            await api.setCharacterToIndex(0, first.characters[0]);
+            expect(character().triggerscript).toEqual(lua("one"));
+            expect(confirm).toHaveBeenCalledTimes(2);
+            expect(asked()).toEqual([scripts("Alice")]);
+        });
+
+        it("are left to their setter when they are no JSON data, and the rest is saved", async () => {
+            const api = await withScripts();
+            const { modules } = await api.getDatabase(["modules"]);
+            modules[1].trigger = [{ ...lua("new")[0], comment: 1n }];
+            await api.setDatabaseLite({ customCSS: "changed", modules });
+            expect(settings.ui.customCSS).toBe("changed");
+            expect(stored("on").trigger).toEqual(lua("old"));
+            expect(confirm).not.toHaveBeenCalled();
+        });
+
+        it("go away or change their order without a question", async () => {
+            const api = await withScripts({ ...access, triggerscript: [...lua("one"), ...lua("two")] });
+            const { modules, personas } = await api.getDatabase(["modules", "personas"]);
+            const alice = await api.getCharacterFromIndex(0);
+            await api.setCharacterToIndex(0, { ...alice, triggerscript: alice.triggerscript.toReversed() });
+            await api.setDatabaseLite({
+                modules: modules.map((entry: object) => ({ ...entry, trigger: [] })),
+                personas: personas.map((entry: any) => ({
+                    ...entry,
+                    embeddedModule: persona("q", access).embeddedModule,
+                })),
+            });
+            expect(confirm).not.toHaveBeenCalled();
+            expect(character().triggerscript).toEqual([...lua("two"), ...lua("one")]);
+            expect(settings.modules.map((entry) => entry.trigger)).toEqual([[], []]);
+            expect(settings.personas).toEqual([persona("q", access)]);
+        });
+
+        it("need a Yes when the person turned Low Level Access on after the plugin's read", async () => {
+            const api = await withScripts({ lowLevelAccess: false });
+            confirm.mockResolvedValue(false);
+            const { characters } = await changed(api, "new");
+            character().lowLevelAccess = true;
+            await api.setCharacterToIndex(0, characters[0]);
+            expect(character()).toMatchObject({ name: "new", triggerscript: lua("old"), lowLevelAccess: true });
+        });
+
+        it("come with the question that turns Low Level Access on", async () => {
+            const api = await withScripts({ lowLevelAccess: false });
+            confirm.mockResolvedValue(false);
+            const { characters } = await changed(api, "new");
+            await api.setCharacterToIndex(0, { ...characters[0], ...access });
+            expect(asked()).toEqual([lowLevel("Alice")]);
+            expect(character()).toMatchObject({ name: "new", triggerscript: lua("new"), lowLevelAccess: false });
+        });
+    });
+
     it("leaves off what the person turned off after the plugin read the list", async () => {
         const api = await guarded();
         const db = await api.getDatabase(["modules"]);

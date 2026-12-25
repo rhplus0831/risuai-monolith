@@ -1259,6 +1259,8 @@ export const languageKorean = {
         `${name}: 저수준 접근(Low Level Access) 켜기. 켜면 스크립트가 요청을 보내고 AI 모델을 사용할 수 있습니다.`,
     pluginGuardedTools: (name: string, address: string) =>
         `${name}: 도구 서버 ${address} 추가. 추가하면 AI가 그 도구를 사용할 수 있습니다.`,
+    pluginGuardedScripts: (name: string) =>
+        `${name}: 스크립트 변경. 저수준 접근(Low Level Access)이 켜져 있어 스크립트가 요청을 보내고 AI 모델을 사용할 수 있습니다.`,
     pluginGuardedLeftOut: '플러그인 "{name}"이(가) 하려던 변경 중 따로 동의가 필요한 것은 빼고 저장했습니다.',
     pluginImportSavePending:
         "플러그인 저장이 끝나기를 기다리는 중입니다. 저장이 완료되면 페이지를 새로고침해야 새 버전이 실행됩니다.",

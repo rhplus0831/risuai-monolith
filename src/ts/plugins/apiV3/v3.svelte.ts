@@ -4012,8 +4012,8 @@ export const makeRisuaiAPIV3 = (
             leaveOut: (changes) => {
                 const left = changes.filter((change) => {
                     const key = agreedChangeKey(identity, change);
-                    // This save uses up the Yes, and it can hold the same change twice.
-                    if (agreedChanges.delete(key)) agreed.add(key);
+                    // This save uses up a Yes for a value, and it can hold the same change twice.
+                    if (change.value ? agreedChanges.delete(key) : agreedChanges.has(key)) agreed.add(key);
                     return !agreed.has(key);
                 });
                 for (const { what, undo } of left) {
