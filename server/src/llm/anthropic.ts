@@ -18,11 +18,13 @@ import { extractJSON } from "./jsonSchema.ts";
 import { SseLines } from "./sseLines.ts";
 import type { RequestDataArgumentExtended, requestDataResponse, StreamResponseChunk } from "./request.ts";
 import {
+    answerEnd,
     applyAdditionalParameters,
     applyParameters,
     getAdditionalParameters,
     hasNoRetry,
     providerFailureOptions,
+    snapshotEnd,
 } from "./shared.ts";
 
 /**
@@ -550,15 +552,18 @@ export async function requestClaude(arg: RequestDataArgumentExtended): Promise<r
             resText += "</Thoughts>\n\n";
         }
 
+        const end = answerEnd(res.data.stop_reason);
         if (arg.extractJson && db.jsonSchemaEnabled) {
             return {
                 type: "success",
                 result: await extractJSON(resText, arg.extractJson, arg.ctx),
+                ...end,
             };
         }
         return {
             type: "success",
             result: resText,
+            ...end,
         };
     }
 
@@ -897,7 +902,10 @@ export async function requestClaude(arg: RequestDataArgumentExtended): Promise<r
                                         resText = await extractJSON(resText, arg.extractJson, arg.ctx);
                                         if (stopped) return;
                                     }
-                                    controller.enqueue({ "0": resText });
+                                    controller.enqueue({
+                                        "0": resText,
+                                        ...snapshotEnd(batchData.result.message.stop_reason),
+                                    });
                                     arg.ctx.transport.addLog({
                                         body: "",
                                         headers: headers,
@@ -990,6 +998,7 @@ type ClaudeCacheContinuation = {
 type ClaudeFailResponse = {
     type: "fail";
     result: string;
+    endReason?: "length";
     noRetry?: boolean;
     failByServerError?: boolean;
 };
@@ -1017,6 +1026,7 @@ function claudeBufferedFailure(res: BufferedFetchResult): ClaudeFailResponse | n
         return {
             type: "fail",
             result: JSON.stringify(res.data),
+            ...answerEnd(res.data?.stop_reason),
         };
     }
     return null;
@@ -1098,6 +1108,7 @@ async function requestClaudeHTTP(
         let text = "";
         let thinking = false;
         let usage: Record<string, unknown> = {};
+        let stopReason: unknown;
         let completed = false;
         let failed = false;
 
@@ -1112,6 +1123,7 @@ async function requestClaudeHTTP(
                     }
                     if (parsedData?.type === "message_delta") {
                         usage = { ...usage, ...parsedData.usage };
+                        stopReason = parsedData.delta?.stop_reason || stopReason;
                     }
                     if (parsedData?.type === "message_stop") completed = true;
                     if (parsedData?.type === "content_block_delta") {
@@ -1155,7 +1167,7 @@ async function requestClaudeHTTP(
         const stream = new TransformStream<Uint8Array, StreamResponseChunk>({
             transform(chunk, controller) {
                 if (applyLines(lines.push(chunk))) {
-                    controller.enqueue({ "0": text });
+                    controller.enqueue({ "0": text, ...snapshotEnd(stopReason) });
                 }
             },
             flush(controller) {
@@ -1166,7 +1178,7 @@ async function requestClaudeHTTP(
                     changed = true;
                 }
                 if (changed) {
-                    controller.enqueue({ "0": text });
+                    controller.enqueue({ "0": text, ...snapshotEnd(stopReason) });
                 }
                 // Flush follows clean EOF, so registration happens before the consumer ends the request.
                 if (completed && !failed) {
@@ -1265,7 +1277,7 @@ async function requestClaudeHTTP(
                     return { ...fail, noRetry: true };
                 }
                 arg.ctx.alertError(`Failed to fetch model response after tool execution: ${fail.result}`);
-                return { type: "success", result: arg.additionalOutput };
+                return { type: "success", result: arg.additionalOutput, ...answerEnd(fail.endReason) };
             }
         }
 
@@ -1340,6 +1352,7 @@ async function requestClaudeHTTP(
         return {
             type: "success",
             result: arg.additionalOutput + result,
+            ...answerEnd(res.data.stop_reason),
         };
     }
 }

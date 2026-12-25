@@ -50,6 +50,10 @@ export type ToolCallRecord = {
     response: RPCToolCallContent[];
 };
 
+/**
+ * Cumulative text by choice index. A key that starts with `__` is metadata: `__endReason` carries the answer's
+ * `endReason` (`BufferedResponse`).
+ */
 export interface StreamResponseChunk {
     [key: string]: string;
 }
@@ -61,6 +65,8 @@ export type BufferedResponse =
     | {
           type: "success" | "fail";
           result: string;
+          /** Set only when a token limit cut the answer off. Without it an answer counts as complete. */
+          endReason?: "length";
           noRetry?: boolean;
           /**
            * Non-enumerable marker set via `withNoFallback` on structural/lifecycle refusals (missing primary
@@ -75,6 +81,8 @@ export type BufferedResponse =
     | {
           type: "multiline";
           result: ["user" | "char", string][];
+          /** The first choice's. */
+          endReason?: "length";
           special?: RequestSpecial;
           model?: string;
       };

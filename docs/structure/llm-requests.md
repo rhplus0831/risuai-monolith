@@ -227,7 +227,9 @@
   nonempty results for a minute per provider. A binding change, key write, failure or empty result forces a new lookup.
 - [Request Rules](settings-i18n.md#pages) edits global `providers` fields. `normalizeProviders` normalizes
   `requestInterceptions`, `banCharacterset` and the minimum lengths on write. Each minimum merges independently.
-- `requestDataResponse` carries `success`, `fail`, `streaming` or `multiline` results.
+- `requestDataResponse` carries `success`, `fail`, `streaming` or `multiline` results. `endReason: "length"` on it
+  (`__endReason` on a snapshot) marks an answer that a token limit cut off. `answerEnd` in `server/src/llm/shared.ts`
+  maps the providers' documented values to it. Any other or missing value counts as complete.
 
 ## Coupling
 

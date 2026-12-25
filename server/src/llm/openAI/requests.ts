@@ -19,6 +19,7 @@ import { extractJSON, getOpenAIJSONSchema } from "../jsonSchema.ts";
 import { applyChatTemplate } from "../chatTemplate.ts";
 import type { RequestDataArgumentExtended, requestDataResponse, StreamResponseChunk } from "../request.ts";
 import {
+    answerEnd,
     applyAdditionalParameters,
     applyParameters,
     getAdditionalParameters,
@@ -27,6 +28,7 @@ import {
     providerFailureOptions,
     ProviderResponseError,
     requestProviderStream,
+    snapshotEnd,
 } from "../shared.ts";
 
 import type { Contents, OpenAIChatExtra, OpenAIChatFull, ToolCall } from "./types.ts";
@@ -449,6 +451,7 @@ export async function requestOpenAI(
                 return {
                     type: "success",
                     result: msg.content ?? "",
+                    ...answerEnd(dat.choices[0].finish_reason),
                 };
             } catch (error) {
                 return {
@@ -1021,12 +1024,14 @@ export async function requestHTTPOpenAI(
                     return {
                         type: "success",
                         result: result + "\n\n" + resRec.result,
+                        ...answerEnd(resRec.endReason),
                     };
                 }
 
                 return resRec;
             }
 
+            const end = answerEnd(dat.choices?.[0]?.finish_reason);
             if (arg.multiGen && dat.choices) {
                 if (arg.extractJson && (db.jsonSchemaEnabled || arg.schema)) {
                     const c: ["char", string][] = [];
@@ -1038,6 +1043,7 @@ export async function requestHTTPOpenAI(
                     return {
                         type: "multiline",
                         result: c,
+                        ...end,
                     };
                 }
                 return {
@@ -1045,6 +1051,7 @@ export async function requestHTTPOpenAI(
                     result: dat.choices.map((v: any) => {
                         return ["char", v.message.content ?? ""];
                     }),
+                    ...end,
                 };
             }
 
@@ -1053,6 +1060,7 @@ export async function requestHTTPOpenAI(
             return {
                 type: "success",
                 result: result,
+                ...end,
             };
         } catch (error) {
             if (hasNoRetry(error)) {
@@ -1180,6 +1188,7 @@ export async function requestOpenAILegacyInstruct(arg: RequestDataArgumentExtend
     return {
         type: "success",
         result: text.replace(/##\n/g, ""),
+        ...answerEnd(response.data.choices[0].finish_reason),
     };
 }
 
@@ -1207,6 +1216,7 @@ function getTranStream(arg: RequestDataArgumentExtended): TransformStream<Uint8A
     let reasoningFromStructured = false;
     let done = false;
     let emitted = false;
+    let finishReason: unknown;
     let latestUsage: ReturnType<typeof parseOpenAIUsage> = null;
     const db = arg.ctx.db;
     // Retain only the latest selection per choice in this round. Usage, finish and [DONE] repeat the answer.
@@ -1248,6 +1258,8 @@ function getTranStream(arg: RequestDataArgumentExtended): TransformStream<Uint8A
                     latestUsage = parseOpenAIUsage(event.usage) ?? latestUsage;
                 }
                 for (const choice of event.choices ?? []) {
+                    // The first choice is the answer. Some servers send an empty reason in later chunks.
+                    if (!choice.index) finishReason = choice.finish_reason || finishReason;
                     const delta = choice.delta;
                     const content = delta?.content ?? choice.text;
                     if (typeof content === "string") {
@@ -1286,7 +1298,7 @@ function getTranStream(arg: RequestDataArgumentExtended): TransformStream<Uint8A
     };
 
     const emit = async (control: TransformStreamDefaultController<StreamResponseChunk>) => {
-        const snapshot = { ...readed };
+        const snapshot: StreamResponseChunk = { ...readed, ...snapshotEnd(finishReason) };
         let reasoning = reasoningContent;
         if (arg.modelInfo.flags.includes(LLMFlags.deepSeekThinkingOutput) && !reasoningFromStructured) {
             const content = readed["0"] ?? "";

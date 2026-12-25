@@ -20,11 +20,21 @@ const openai = (text: string) => ({ choices: [{ index: 0, delta: { content: text
 const gemini = (text: string) => ({ candidates: [{ content: { parts: [{ text }] } }] });
 const anthropic = (text: string) => ({ type: "content_block_delta", delta: { type: "text_delta", text } });
 const frame = (event: unknown) => `data: ${JSON.stringify(event)}\n\n`;
+/** The event that names why the answer ended. */
+const openaiEnd = (finish_reason: unknown) => ({ choices: [{ index: 0, delta: {}, finish_reason }] });
+const geminiEnd = (finishReason: unknown) => ({ candidates: [{ finishReason }] });
+const anthropicEnd = (stop_reason: unknown) => ({ type: "message_delta", delta: { stop_reason } });
 const providers = [
-    { name: "OpenAI", modelId: "gpt4o", event: openai },
-    { name: "Google", modelId: "gemini-2.5-flash", event: gemini },
-    { name: "Vertex", modelId: "gemini-2.5-flash-vertex", event: gemini },
-    { name: "Anthropic", modelId: "claude-3-5-sonnet-latest", event: anthropic },
+    { name: "OpenAI", modelId: "gpt4o", event: openai, end: openaiEnd, limit: "length" },
+    { name: "Google", modelId: "gemini-2.5-flash", event: gemini, end: geminiEnd, limit: "MAX_TOKENS" },
+    { name: "Vertex", modelId: "gemini-2.5-flash-vertex", event: gemini, end: geminiEnd, limit: "MAX_TOKENS" },
+    {
+        name: "Anthropic",
+        modelId: "claude-3-5-sonnet-latest",
+        event: anthropic,
+        end: anthropicEnd,
+        limit: "max_tokens",
+    },
 ];
 const echo: ToolDescriptor = { name: "echo", description: "Echo a value", inputSchema: {} };
 const callDelta = (args: string, first = true) => ({
@@ -202,7 +212,22 @@ afterEach(async () => {
     expect(unhandled).toEqual([]);
 });
 
-describe.each(providers)("$name SSE", ({ modelId, event }) => {
+describe.each(providers)("$name SSE", ({ modelId, event, end, limit }) => {
+    it("marks an answer cut off at the token limit and no other end", async () => {
+        const last = async (...reasons: unknown[]) => {
+            const { stream } = await start(modelId, () =>
+                response([frame(event("Half a sen")), ...reasons.map((reason) => frame(end(reason)))]),
+            );
+            return (await drain(stream)).at(-1);
+        };
+        expect(await last(limit)).toEqual({ "0": "Half a sen", __endReason: "length" });
+        // A later event that names nothing takes nothing back.
+        expect(await last(limit, null)).toEqual({ "0": "Half a sen", __endReason: "length" });
+        for (const reason of [undefined, null, "", "stop", "eos", 0, {}]) {
+            expect(await last(reason), String(reason)).toEqual({ "0": "Half a sen" });
+        }
+    });
+
     it("parses each event once and emits one cumulative snapshot per applicable read", async () => {
         const raw = JSON.stringify(event("x"));
         const wire = frame(event("x"));
@@ -260,6 +285,38 @@ describe.each(providers)("$name SSE", ({ modelId, event }) => {
             expect(await drain(run.stream), `byte split ${cut}`).toEqual([{ "0": text }]);
         }
     });
+});
+
+it.each([
+    {
+        name: "OpenAI",
+        modelId: "gpt4o",
+        call: { choices: [{ index: 0, delta: { tool_calls: [callDelta("{}")] }, finish_reason: "length" }] },
+        answer: (reason: string) => ({ choices: [{ index: 0, delta: { content: "done" }, finish_reason: reason }] }),
+        limit: "length",
+    },
+    {
+        name: "Google",
+        modelId: "gemini-2.5-flash",
+        call: {
+            candidates: [
+                { content: { parts: [{ functionCall: { name: "echo", args: {} } }] }, finishReason: "MAX_TOKENS" },
+            ],
+        },
+        answer: (reason: string) => ({
+            candidates: [{ content: { parts: [{ text: "done" }] }, finishReason: reason }],
+        }),
+        limit: "MAX_TOKENS",
+    },
+])("$name takes the end reason of the round after a tool call", async ({ modelId, call, answer, limit }) => {
+    const last = async (reason: string) => {
+        const { stream } = await start(modelId, (round) => response([frame(round === 1 ? call : answer(reason))]), {
+            tools: [echo],
+        });
+        return (await drain(stream)).at(-1);
+    };
+    expect(await last("STOP")).toEqual({ "0": expect.stringMatching(/done$/) });
+    expect(await last(limit)).toEqual({ "0": expect.stringMatching(/done$/), __endReason: "length" });
 });
 
 describe("OpenAI deltas and tool metadata", () => {

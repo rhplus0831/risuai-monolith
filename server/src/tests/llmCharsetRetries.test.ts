@@ -117,6 +117,31 @@ describe("requestChatDataOuter", () => {
         });
     });
 
+    it("hands on an answer cut off at the token limit without asking again or for the fallback connection", async () => {
+        const cut: requestDataResponse = { type: "success", result: "Half a sen", endReason: "length" };
+        const options = { requestRetrys: 3, fallbackProfileId: "fallback", banCharacterset: [] };
+        expect(await run([cut], options)).toEqual({ result: cut, attempts: 1 });
+
+        // A stream nobody asked for is read to its end, and its last snapshot says how it ended.
+        const streamed = (...chunks: Record<string, string>[]): requestDataResponse => ({
+            type: "streaming",
+            result: new ReadableStream({
+                start(controller) {
+                    for (const chunk of chunks) controller.enqueue(chunk);
+                    controller.close();
+                },
+            }),
+        });
+        expect(await run([streamed({ "0": "Half" }, { "0": "Half a sen", __endReason: "length" })], options)).toEqual({
+            result: cut,
+            attempts: 1,
+        });
+        expect(await run([streamed({ "0": "Half a sen" })], options)).toEqual({
+            result: { type: "success", result: "Half a sen" },
+            attempts: 1,
+        });
+    });
+
     it("discards a success returned by an attempt that aborted the request", async () => {
         const controller = new AbortController();
         const afterRequest = vi.fn(async (text: string) => text);

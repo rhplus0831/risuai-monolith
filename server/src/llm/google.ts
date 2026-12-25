@@ -14,11 +14,13 @@ import { extractJSON, getGeneralJSONSchema } from "./jsonSchema.ts";
 import { messages } from "./messages.ts";
 import type { RequestDataArgumentExtended, requestDataResponse, StreamResponseChunk } from "./request.ts";
 import {
+    answerEnd,
     applyAdditionalParameters,
     applyParameters,
     getAdditionalParameters,
     hasNoRetry,
     providerFailureOptions,
+    snapshotEnd,
     type LLMParameter,
 } from "./shared.ts";
 
@@ -724,7 +726,9 @@ async function requestGoogle(
 
     let rDatas: { text: string; thought?: boolean }[] = [];
     const signatureMarkers: string[] = [];
+    let finishReason: unknown;
     const processDataItem = async (data: any): Promise<GeminiPart[]> => {
+        finishReason = data?.candidates?.[0]?.finishReason || finishReason;
         const parts = data?.candidates?.[0]?.content?.parts as GeminiPart[];
 
         if (parts) {
@@ -867,11 +871,13 @@ async function requestGoogle(
             return {
                 type: "success",
                 result: result,
+                ...answerEnd(resRec.endReason),
             };
         } else if (resRec.type === "success") {
             return {
                 type: "success",
                 result: result + "\n\n" + resRec.result,
+                ...answerEnd(resRec.endReason),
             };
         }
 
@@ -885,12 +891,14 @@ async function requestGoogle(
         return {
             type: "fail",
             result: `Got empty response: ${JSON.stringify(resData)}`,
+            ...answerEnd(finishReason),
         };
     }
 
     return {
         type: "success",
         result: result + signatureMarkers.join(""),
+        ...answerEnd(finishReason),
     };
 }
 
@@ -923,6 +931,7 @@ function parseGeminiStream(
     const modelParts: GeminiPart[] = [];
     const toolCalls: GeminiFunctionCall[] = [];
     const signatureMarkers: string[] = [];
+    let finishReason: unknown;
     let done = false;
     let emitted = false;
     const { modelInfo, saveSignature, ctx } = args;
@@ -940,6 +949,7 @@ function parseGeminiStream(
             }
             try {
                 const jsonData = JSON.parse(data);
+                finishReason = jsonData.candidates?.[0]?.finishReason || finishReason;
                 const parts: GeminiPart[] = jsonData.candidates?.[0]?.content?.parts ?? [];
                 for (const part of parts) {
                     if (!part) continue;
@@ -1002,7 +1012,7 @@ function parseGeminiStream(
 
     const emit = (control: TransformStreamDefaultController<StreamResponseChunk>) => {
         // The tool wrapper mutates its input while extracting JSON.
-        control.enqueue({ ...readed, __tool_calls: JSON.stringify(toolCalls) });
+        control.enqueue({ ...readed, __tool_calls: JSON.stringify(toolCalls), ...snapshotEnd(finishReason) });
         emitted = true;
     };
 
@@ -1142,6 +1152,7 @@ function wrapToolStream(
                 const content = value["0"];
                 const thoughts = value["__thoughts"];
                 const lastThought = value["__last_thought"];
+                const end = snapshotEnd(value["__endReason"]);
 
                 if (db.streamGeminiThoughts) {
                     controller.enqueue({
@@ -1150,6 +1161,7 @@ function wrapToolStream(
                             (thoughts ? `<Thoughts>\n\n${thoughts}\n\n</Thoughts>\n\n` : "") +
                             (lastThought ? lastThought + "\n\n" : "") +
                             content,
+                        ...end,
                     });
                 } else {
                     controller.enqueue({
@@ -1159,6 +1171,7 @@ function wrapToolStream(
                                 ? `<Thoughts>\n\n${thoughts + lastThought}\n\n</Thoughts>\n\n`
                                 : "") +
                             content,
+                        ...end,
                     });
                 }
             }

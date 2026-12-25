@@ -31,7 +31,14 @@ import { NovelAIBadWordIds, stringlizeNAIChat } from "./nai.ts";
 import { requestClaude } from "./anthropic.ts";
 import { requestGoogleCloudVertex } from "./google.ts";
 import { requestOpenAI, requestOpenAILegacyInstruct, requestOpenAIResponseAPI } from "./openAI/requests.ts";
-import { applyAdditionalParameters, applyParameters, getAdditionalParameters, withoutOtherKeys } from "./shared.ts";
+import {
+    answerEnd,
+    applyAdditionalParameters,
+    applyParameters,
+    getAdditionalParameters,
+    snapshotEnd,
+    withoutOtherKeys,
+} from "./shared.ts";
 import type { RequestDb } from "./settings.ts";
 import { getStopStrings, stringlizeAINChat, unstringlizeAIN, unstringlizeChat } from "./stringlize.ts";
 import { deferFirstByte, watchFirstByte } from "./transport.ts";
@@ -1407,6 +1414,7 @@ async function requestOoba(arg: RequestDataArgumentExtended): Promise<requestDat
     return {
         type: "success",
         result: text.replace(/##\n/g, ""),
+        ...answerEnd(response.data.choices[0].finish_reason),
     };
 }
 
@@ -1509,6 +1517,8 @@ async function requestKobold(arg: RequestDataArgumentExtended): Promise<requestD
     return {
         type: "success",
         result: data.results[0].text,
+        // KoboldCpp names it. KoboldAI does not.
+        ...answerEnd(data.results[0].finish_reason),
     };
 }
 
@@ -1712,6 +1722,7 @@ async function requestOllama(
         return {
             type: "success",
             result: formatThinkingOutput(response.message?.thinking ?? "", response.message?.content ?? ""),
+            ...answerEnd(response.done_reason),
             model: arg.aiModel,
         };
     }
@@ -1728,6 +1739,7 @@ async function requestOllama(
                 content += chunk.message?.content ?? "";
                 controller.enqueue({
                     "0": formatThinkingOutput(thinking, content),
+                    ...snapshotEnd(chunk.done_reason),
                 });
             }
             controller.close();
@@ -1855,16 +1867,19 @@ async function requestCohere(arg: RequestDataArgumentExtended): Promise<requestD
     }
 
     const result = res?.data?.text;
+    const end = answerEnd(res?.data?.finish_reason);
     if (!result) {
         return {
             type: "fail",
             result: JSON.stringify(res.data),
+            ...end,
         };
     }
 
     return {
         type: "success",
         result: result,
+        ...end,
     };
 }
 

@@ -4,7 +4,7 @@ import type { RequestDb } from "./settings.ts";
 
 import type { LLMParameter } from "../../../shared/llm.ts";
 import { resolveReasoningEffort } from "../../../shared/llm/thinkingResolver.ts";
-import type { RequestArgs } from "../../../shared/llm/request.ts";
+import type { RequestArgs, StreamResponseChunk } from "../../../shared/llm/request.ts";
 import { OpenAIModels } from "../../../shared/llm/providers/openai.ts";
 import type { StreamFetchArgs, Transport } from "./transport.ts";
 
@@ -99,6 +99,30 @@ export class ProviderResponseError extends Error {
 
 export function hasNoRetry(error: unknown): error is { noRetry: true } {
     return !!error && typeof error === "object" && "noRetry" in error && error.noRetry === true;
+}
+
+/**
+ * The end reasons of an answer that a token limit cut off, in each provider's words. Every other value counts as
+ * complete, a missing one included: compatible servers write what they like, and a finished answer must stay one.
+ */
+const cutOffReasons: ReadonlySet<unknown> = new Set([
+    "length", // OpenAI, Mistral, Ollama and most compatible servers
+    "model_length", // Mistral, the model's own limit
+    "max_tokens", // Anthropic
+    "model_context_window_exceeded", // Anthropic, the model's own limit
+    "MAX_TOKENS", // Google and Cohere
+    "CONTINUATION", // Google, the limit of one request
+    "ERROR_LIMIT", // Cohere, the model's own limit
+]);
+
+/** The `endReason` field for a provider's end reason, empty for a complete answer. */
+export function answerEnd(reason: unknown): { endReason?: "length" } {
+    return cutOffReasons.has(reason) ? { endReason: "length" } : {};
+}
+
+/** `answerEnd` for a stream, as metadata of the snapshots from the end reason on. */
+export function snapshotEnd(reason: unknown): StreamResponseChunk {
+    return cutOffReasons.has(reason) ? { __endReason: "length" } : {};
 }
 
 /** A handshake failure has the same retry contract whether fetch throws or returns a provider error body. */

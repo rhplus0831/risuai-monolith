@@ -926,6 +926,228 @@ describe("the server provider adapters", () => {
 });
 
 // ---------------------------------------------------------------------------------------------
+// The end reasons are the providers' documented values, not captures of the browser adapters.
+
+describe("an answer cut off at a token limit", () => {
+    const TEXT = "Half a sen";
+    const choice = (finish_reason: unknown) => ({ choices: [{ message: { content: TEXT }, finish_reason }] });
+    const textChoice = (finish_reason: unknown) => ({ choices: [{ text: TEXT, finish_reason }] });
+    const claude = (stop_reason: unknown) => ({ content: [{ type: "text", text: TEXT }], stop_reason });
+    const gemini = (finishReason: unknown) => ({
+        candidates: [{ content: { parts: [{ text: TEXT }] }, finishReason }],
+    });
+    const ollama = { ollamaURL: "http://ollama.test", ollamaModel: "llama" };
+    const formats = [
+        { format: "Chat Completions", preset: {}, cut: ["length"], answer: choice },
+        {
+            format: "Mistral",
+            preset: { aiModel: "mistral-small-latest" },
+            cut: ["length", "model_length"],
+            answer: choice,
+        },
+        {
+            format: "legacy completions",
+            preset: { customAPIFormat: LLMFormat.OpenAILegacyInstruct },
+            cut: ["length"],
+            answer: textChoice,
+        },
+        { format: "Ooba", preset: { customAPIFormat: LLMFormat.Ooba }, cut: ["length"], answer: textChoice },
+        {
+            format: "Kobold",
+            preset: { customAPIFormat: LLMFormat.Kobold },
+            cut: ["length"],
+            answer: (finish_reason: unknown) => ({ results: [{ text: TEXT, finish_reason }] }),
+        },
+        {
+            format: "Anthropic",
+            preset: { aiModel: "claude-sonnet-4-5-20250929" },
+            cut: ["max_tokens", "model_context_window_exceeded"],
+            answer: claude,
+        },
+        {
+            format: "Bedrock",
+            preset: { aiModel: "anthropic.claude-opus-4-6-v1" },
+            secrets: { claudeAPIKey: SECRETS.bedrock },
+            cut: ["max_tokens", "model_context_window_exceeded"],
+            answer: claude,
+        },
+        { format: "Google", preset: { aiModel: "gemini-2.5-flash" }, cut: ["MAX_TOKENS"], answer: gemini },
+        {
+            format: "Google, an answer in several parts",
+            preset: { aiModel: "gemini-2.5-flash" },
+            cut: ["MAX_TOKENS"],
+            answer: (reason: unknown) => [{ candidates: [{ content: { parts: [] } }] }, gemini(reason)],
+        },
+        {
+            format: "Ollama",
+            preset: { aiModel: "ollama-hosted", ...ollama },
+            cut: ["length"],
+            answer: (done_reason: unknown) => ({ message: { content: TEXT }, done: true, done_reason }),
+        },
+        {
+            format: "Cohere",
+            preset: { aiModel: "cohere-command-r" },
+            cut: ["MAX_TOKENS", "ERROR_LIMIT"],
+            answer: (finish_reason: unknown) => ({ text: TEXT, finish_reason }),
+        },
+    ];
+
+    it.each(formats)("$format names the limit as the end reason", async ({ preset, secrets, cut, answer }) => {
+        for (const reason of cut) {
+            const { result } = await run({
+                settings: { preset, secrets },
+                arg: prompt(),
+                upstream: () => json(answer(reason)),
+            });
+            expect(result, reason).toMatchObject({ type: "success", result: TEXT, endReason: "length" });
+        }
+    });
+
+    it.each(formats)("$format counts every other end as complete", async ({ preset, secrets, answer }) => {
+        // Compatible servers leave the field out, or fill it with words and values of their own.
+        const ends = [undefined, null, "", "stop", "STOP", "end_turn", "COMPLETE", "eos", "content_filter", 0, {}];
+        for (const reason of ends) {
+            const { result } = await run({
+                settings: { preset, secrets },
+                arg: prompt(),
+                upstream: () => json(answer(reason)),
+            });
+            expect(result, String(reason)).toMatchObject({ type: "success", result: TEXT });
+            expect(result, String(reason)).not.toHaveProperty("endReason");
+        }
+    });
+
+    it.each([
+        {
+            format: "Chat Completions",
+            preset: {},
+            limit: "length",
+            answer: choice,
+            call: { type: "function", id: "one", function: { name: "rollDice", arguments: "{}" } },
+            withCall: (call: object, finish_reason: string) => ({
+                choices: [{ message: { content: null, tool_calls: [call] }, finish_reason }],
+            }),
+        },
+        {
+            format: "Anthropic",
+            preset: { aiModel: "claude-sonnet-4-5-20250929" },
+            limit: "max_tokens",
+            answer: claude,
+            call: { type: "tool_use", id: "one", name: "rollDice", input: {} },
+            withCall: (call: object, stop_reason: string) => ({ content: [call], stop_reason }),
+        },
+        {
+            format: "Google",
+            preset: { aiModel: "gemini-2.5-flash" },
+            limit: "MAX_TOKENS",
+            answer: gemini,
+            call: { functionCall: { name: "rollDice", args: {} } },
+            withCall: (call: object, finishReason: string) => ({
+                candidates: [{ content: { parts: [call] }, finishReason }],
+            }),
+        },
+    ])("$format takes the end reason of the round after a tool call", async (row) => {
+        const reply = async (first: string, second: string) => {
+            let round = 0;
+            const { result } = await run({
+                settings: { preset: row.preset },
+                arg: prompt(),
+                tools: [ROLL_DICE],
+                toolAnswer: [{ type: "text", text: "4" }],
+                upstream: () => json(++round === 1 ? row.withCall(row.call, first) : row.answer(second)),
+            });
+            expect(round).toBe(2);
+            return result;
+        };
+        expect(await reply("stop", row.limit)).toMatchObject({ type: "success", endReason: "length" });
+        expect(await reply(row.limit, "stop")).not.toHaveProperty("endReason");
+    });
+
+    it("Ollama names the limit on the last snapshot of a stream", async () => {
+        const chunks = async (done_reason: string) => {
+            const lines = [
+                { message: { content: "Half a " }, done: false },
+                { message: { content: "sen" }, done: true, done_reason },
+            ];
+            const recorded = await run({
+                settings: {
+                    preset: { aiModel: "ollama-hosted", ...ollama },
+                    providers: { useStreaming: true },
+                },
+                arg: { ...prompt(), useStreaming: true },
+                upstream: () => ({ status: 200, body: lines.map((line) => JSON.stringify(line) + "\n").join("") }),
+            });
+            return recorded.chunks;
+        };
+        expect(await chunks("length")).toEqual([{ "0": "Half a " }, { "0": TEXT, __endReason: "length" }]);
+        expect(await chunks("stop")).toEqual([{ "0": "Half a " }, { "0": TEXT }]);
+    });
+
+    it("Anthropic names the limit on a batch answer", async () => {
+        vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+        const chunks = async (reason: string) => {
+            const pending = run({
+                settings: {
+                    preset: { aiModel: "claude-sonnet-4-5-20250929" },
+                    providers: { claudeBatching: true },
+                },
+                arg: { ...prompt(), useStreaming: true },
+                upstream: ({ url }) => {
+                    if (url.endsWith("/batches")) return json({ id: "batch" });
+                    if (url.endsWith("/batch")) return json({ processing_status: "ended" });
+                    return json({ result: { type: "succeeded", message: claude(reason) } });
+                },
+            });
+            await vi.advanceTimersByTimeAsync(3000);
+            return (await pending).chunks;
+        };
+        expect(await chunks("max_tokens")).toEqual([{ "0": TEXT, __endReason: "length" }]);
+        expect(await chunks("end_turn")).toEqual([{ "0": TEXT }]);
+    });
+
+    it("takes the end reason of several choices from the first one, which is the answer", async () => {
+        const answer = async (...reasons: string[]) =>
+            (
+                await run({
+                    settings: { preset: { aiModel: "gpt4o" }, providers: { genTime: 2 } },
+                    arg: prompt(),
+                    upstream: () => json({ choices: reasons.flatMap((reason) => choice(reason).choices) }),
+                })
+            ).result;
+        expect(await answer("length", "stop")).toMatchObject({ type: "multiline", endReason: "length" });
+        expect(await answer("stop", "length")).not.toHaveProperty("endReason");
+    });
+
+    it.each([
+        {
+            format: "Anthropic",
+            preset: { aiModel: "claude-sonnet-4-5-20250929" },
+            limit: "max_tokens",
+            answer: (stop_reason: string) => ({ content: [], stop_reason }),
+        },
+        {
+            format: "Google",
+            preset: { aiModel: "gemini-2.5-flash" },
+            limit: "MAX_TOKENS",
+            answer: (finishReason: string) => ({ candidates: [{ content: {}, finishReason }] }),
+        },
+        {
+            format: "Cohere",
+            preset: { aiModel: "cohere-command-r" },
+            limit: "MAX_TOKENS",
+            answer: (finish_reason: string) => ({ text: "", finish_reason }),
+        },
+    ])("$format names the limit on an answer that thinking left empty", async ({ preset, limit, answer }) => {
+        const ask = async (reason: string) =>
+            (await run({ settings: { preset }, arg: prompt(), upstream: () => json(answer(reason)) })).result;
+        expect(await ask(limit)).toMatchObject({ type: "fail", endReason: "length" });
+        const refused = await ask("other");
+        expect(refused).toMatchObject({ type: "fail" });
+        expect(refused).not.toHaveProperty("endReason");
+    });
+});
+
+// ---------------------------------------------------------------------------------------------
 // Additional parameter safety follows the request contract rather than the browser oracle.
 
 describe("additional parameter prototype safety", () => {

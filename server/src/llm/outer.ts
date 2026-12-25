@@ -4,7 +4,7 @@ import { responseRejection, type MinResponseLengthField } from "../../../shared/
 import type { OpenAIChat } from "../../../shared/openai.ts";
 import type { requestDataResponse } from "./request.ts";
 import type { RequestDb } from "./settings.ts";
-import { hasNoRetry } from "./shared.ts";
+import { answerEnd, hasNoRetry } from "./shared.ts";
 
 /**
  * Wraps server request attempts with the client's retry and hook ordering, used by job, Lua, memory, and translation
@@ -27,15 +27,22 @@ export async function collectStreamingText(
     stream: ReadableStream<StreamResponseChunk>,
     signal?: AbortSignal,
 ): Promise<string> {
+    return (await collectStream(stream, signal)).text;
+}
+
+/** `collectStreamingText` with the end reason of the last snapshot. */
+async function collectStream(stream: ReadableStream<StreamResponseChunk>, signal?: AbortSignal) {
     const reader = stream.getReader();
     const onAbort = () => {
         reader.cancel(signal?.reason).catch(() => {});
     };
     let lastChunk = "";
+    let endReason: string | undefined;
+    const collected = () => ({ text: lastChunk, ...answerEnd(endReason) });
     try {
         if (signal?.aborted) {
             onAbort();
-            return lastChunk;
+            return collected();
         }
         signal?.addEventListener("abort", onAbort, { once: true });
         while (true) {
@@ -45,6 +52,7 @@ export async function collectStreamingText(
                 if (firstKey) {
                     lastChunk = (value as Record<string, string>)[firstKey] ?? lastChunk;
                 }
+                endReason = value["__endReason"];
             }
             if (done) {
                 break;
@@ -54,7 +62,7 @@ export async function collectStreamingText(
         signal?.removeEventListener("abort", onAbort);
         reader.releaseLock();
     }
-    return lastChunk;
+    return collected();
 }
 
 /**
@@ -67,7 +75,8 @@ async function bufferStreamedAnswer(
 ): Promise<requestDataResponse> {
     const { result: stream, ...fields } = da;
     try {
-        return { ...fields, type: "success", result: await collectStreamingText(stream, signal) };
+        const { text, ...end } = await collectStream(stream, signal);
+        return { ...fields, type: "success", result: text, ...end };
     } catch (error) {
         return {
             ...fields,
