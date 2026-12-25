@@ -839,6 +839,15 @@ export function isUnresolvedModelId(id: string | null | undefined, from: ModelRe
     return resolveKnownModelInfo(id, from) === null;
 }
 
+/**
+ * A connection's own flags in place of the catalogue's. The one that names what the provider refuses stays: no editor
+ * offers it. A spread, because `structuredClone` cannot copy the tab's reactive lists.
+ */
+function withCustomFlags(flags: readonly LLMFlags[], from: ModelResolution): LLMFlags[] {
+    const kept = flags.filter((flag) => flag === LLMFlags.claudeTemperatureOrTopP);
+    return [...(from.customFlags ?? []), ...kept];
+}
+
 /** Resolution before the final as-is fallback, shared by the descriptor reader and the editor's notice. */
 function resolveKnownModelInfo(id: string | null | undefined, from: ModelResolution): LLMModel | null {
     if (!id) {
@@ -859,7 +868,7 @@ function resolveKnownModelInfo(id: string | null | undefined, from: ModelResolut
     if (listed) {
         const found: LLMModel = structuredClone(listed);
         if (from.enableCustomFlags) {
-            found.flags = from.customFlags as LLMFlags[];
+            found.flags = withCustomFlags(found.flags, from);
         }
         return found;
     }
@@ -932,7 +941,7 @@ function resolveKnownModelInfo(id: string | null | undefined, from: ModelResolut
 
     const dynamic = dynamicModelOf(id);
     if (dynamic) {
-        if (from.enableCustomFlags) dynamic.flags = structuredClone(from.customFlags) as LLMFlags[];
+        if (from.enableCustomFlags) dynamic.flags = withCustomFlags(dynamic.flags, from);
         return dynamic;
     }
 

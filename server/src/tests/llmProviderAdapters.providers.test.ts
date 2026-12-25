@@ -907,6 +907,18 @@ describe("Anthropic, Bedrock, Google, Vertex, and NanoGPT provider adapters", ()
             expect(await sampling({ settings: { preset: { aiModel } } })).toEqual({ temperature: 0.8, top_k: 0 });
         });
 
+        // The flag editor does not offer the flag behind this rule.
+        it.each([
+            "claude-opus-4-6",
+            "claude-haiku-4-5-20251001",
+            "anthropic.claude-opus-4-6-v1",
+            "dynamic_anthropic_claude-sonnet-4-6-20260101",
+        ])("sends %s only Temperature on a connection with flags of its own", async (aiModel) => {
+            const customFlags = [LLMFlags.hasImageInput, LLMFlags.hasFirstSystemPrompt, LLMFlags.claudeThinking];
+            const preset = { aiModel, enableCustomFlags: true, customFlags };
+            expect(await sampling({ settings: { preset } })).toEqual({ temperature: 0.8, top_k: 0 });
+        });
+
         it.each<{ sent: string; temperature: number; top_p: number; typed?: [string, string][]; expected: object }>([
             { sent: "Top P when only Temperature is 1", temperature: 100, top_p: 0.9, expected: { top_p: 0.9 } },
             { sent: "Temperature when both are 1", temperature: 100, top_p: 1, expected: { temperature: 1 } },

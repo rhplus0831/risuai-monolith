@@ -86,6 +86,13 @@ describe("getModelInfo with a request's captured scope", () => {
         expect(selection.modelPresetId).toBe("flagged");
     });
 
+    it("applies the custom flags of a connection to a model from the provider's own list", () => {
+        selectModelPreset("flagged");
+        settings.modelProfiles.find((profile) => profile.id === "flagged")!.modelId =
+            "dynamic_anthropic_claude-opus-5-5";
+        expect(getModelInfo("dynamic_anthropic_claude-opus-5-5").flags).toEqual([LLMFlags.hasImageInput]);
+    });
+
     it("throws PresetTargetGoneError for a captured model preset that is gone, and still reads the selection without a scope", () => {
         selectModelPreset("plain");
         const modelPresets = trackedRecord<{ id: string }[]>("modelPresets")!;
