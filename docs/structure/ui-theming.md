@@ -243,6 +243,9 @@ Look for component contracts in their `<script>` headers and module contracts in
   is changed for the row alone: dialogs, the OOC panel and the rich copy read the root's variables. A person's own text
   color with a contrast under 2 on a light page means that they draw a dark card or page of their own: the row takes the
   colors for a dark surface there.
+- A card can draw a panel of its own in a message. On a light surface the app's quotes and italics take the color of the
+  text around them in every element with a class of the card, and all text takes the color of a panel whose `style` has
+  a solid background and a text color (`[data-light-tones]` in `src/styles.css`).
 
 ## Flows
 

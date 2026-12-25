@@ -589,6 +589,43 @@ body {
     --color-darkbutton: var(--risu-theme-darkbutton);
 }
 
+/* The app's text has darker tones on a light surface, but a card can draw a dark panel in a message. In what a card
+   styles itself, quotes and italics take the color of the text around them. In a layer, so a card's own colors win. */
+@layer base {
+    /* A panel, not a background that lets the message's own through: none, or a translucent one. */
+    [style*="background"]:not(
+        [style*=":transparent"],
+        [style*=": transparent"],
+        [style*="ground:none"],
+        [style*="ground: none"],
+        [style*="ground:rgba"],
+        [style*="ground: rgba"],
+        [style*="ground-color:rgba"],
+        [style*="ground-color: rgba"]
+    ) {
+        /* All text takes the panel's own text color, unless that is one of these variables. */
+        .chattext[data-light-tones]
+            &:is([style^="color:"], [style*=";color:"], [style*=" color:"]):not([style*="--FontColor"]) {
+            --FontColorStandard: currentColor;
+            --FontColorItalic: currentColor;
+            --FontColorBold: currentColor;
+            --FontColorItalicBold: currentColor;
+            --FontColorQuote1: currentColor;
+            --FontColorQuote2: currentColor;
+            --tw-prose-headings: currentColor;
+            --tw-prose-links: currentColor;
+            --tw-prose-quotes: currentColor;
+        }
+    }
+
+    .chattext[data-light-tones] [class*="x-risu-"]:not([class*="bilingual"]) {
+        --FontColorItalic: currentColor;
+        --FontColorItalicBold: currentColor;
+        --FontColorQuote1: currentColor;
+        --FontColorQuote2: currentColor;
+    }
+}
+
 .default-chat-screen.metatron-chat-theme .chat-message-container {
     border-top: 1px solid var(--risu-message-card-border);
 }

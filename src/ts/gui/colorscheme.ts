@@ -428,12 +428,13 @@ function messageCards(customCSS: string): "dark" | "light" {
 /**
  * What a message row is drawn on: the type of that surface, and the text colors that have to differ from the page's
  * there, as inline declarations. Colors a person set stay theirs: a custom text theme, and what `customCSS` declares.
- * `boxStyle` takes the labels' colors back in the message, whose boxes draw the scheme's own background.
+ * `boxStyle` takes the labels' colors back in the message, whose boxes draw the scheme's own background. `lightTones`
+ * says that the text has the app's own colors for a light surface, which do not suit a dark panel that a card draws.
  */
 export function messageSurface(
     place: "bubble" | "transcript" | "bookmarks",
     customCSS: string,
-): { type: "dark" | "light"; style: string; boxStyle: string } {
+): { type: "dark" | "light"; style: string; boxStyle: string; lightTones?: true } {
     const scheme = settings.ui.colorScheme ?? defaultColorScheme;
     const page = schemeType(scheme);
     let type: "dark" | "light" = page;
@@ -507,6 +508,7 @@ export function messageSurface(
             .filter((name) => name.startsWith("--color-"))
             .map((name) => `${name}: var(${name.replace("--color", "--risu-theme")});`)
             .join(" "),
+        lightTones: (type === "light" && !!text && !/--FontColor\w+\s*:/.test(customCSS + guiHTML)) || undefined,
     };
 }
 

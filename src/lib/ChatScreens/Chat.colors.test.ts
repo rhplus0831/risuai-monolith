@@ -40,7 +40,7 @@ type Color = [red: number, green: number, blue: number, alpha: number];
 
 interface Rule {
     selector: string;
-    /** Each `:not()` around a whole path, which happy-dom misreads. */
+    /** Each `:not()` around a whole path or a text with a parenthesis, which happy-dom misreads. */
     except: string[];
     weight: number;
     layer: string;
@@ -74,7 +74,7 @@ const splitList = (list: string) => list.split(/,(?![^(]*\))/).map((part) => par
 
 function parseColor(source: string): Color {
     const value = source.trim().toLowerCase();
-    if (value === "transparent") return [0, 0, 0, 0];
+    if (value === "transparent" || value === "none") return [0, 0, 0, 0];
     if (value === "white") return [255, 255, 255, 1];
     if (value === "black") return [0, 0, 0, 1];
     if (value === "ivory") return [255, 255, 240, 1];
@@ -123,11 +123,28 @@ function plainSelectors(selector: string): string[] {
     return splitList(where[1]).flatMap((part) => plainSelectors(selector.replace(where[0], () => part)));
 }
 
+/** A selector without the `:not()`s that happy-dom misreads, and what those leave out. */
+function splitNots(selector: string) {
+    const except: string[] = [];
+    const rest = cssSelectorParser((root) => {
+        root.walkPseudos((pseudo) => {
+            const excluded = pseudo.nodes.join(",");
+            if (pseudo.value !== ":not" || !/[ (]/.test(excluded)) return;
+            except.push(excluded);
+            pseudo.remove();
+        });
+    }).processSync(selector);
+    return { rest, except };
+}
+
 function weigh(selector: string) {
     let weight = 0;
     cssSelectorParser((root) => {
         root.walkPseudos((pseudo) => {
             if (pseudo.value === ":where") pseudo.remove();
+            // A list weighs as much as its strongest selector.
+            const [, ...weaker] = [...pseudo.nodes].sort((a, b) => weigh(`${b}`) - weigh(`${a}`));
+            for (const selector of weaker) selector.remove();
         });
         root.walk((node) => {
             if (node.type === "id") weight += 10_000;
@@ -167,17 +184,17 @@ function readRules(css: string): Rule[] {
                 const selector = full
                     .replaceAll(':not(:where([class~="not-prose"], [class~="not-prose"] *))', "")
                     .replace(/(?<!\\):hover/g, "[data-hovered]");
+                const { rest, except } = splitNots(selector);
                 for (const important of [true, false]) {
                     const declarations = new Map<string, string>();
                     for (const child of node.nodes ?? []) {
                         if (child.type === "decl" && !!child.important === important && colorProperty.test(child.prop))
                             declarations.set(child.prop, child.value);
                     }
-                    for (const plain of declarations.size > 0 ? plainSelectors(selector) : []) {
-                        const except = [...plain.matchAll(/:not\(([^()]* [^()]*)\)/g)];
+                    for (const plain of declarations.size > 0 ? plainSelectors(rest) : []) {
                         rules.push({
-                            selector: except.reduce((rest, not) => rest.replace(not[0], ""), plain),
-                            except: except.map((not) => not[1]),
+                            selector: plain,
+                            except,
                             weight: weigh(selector),
                             layer,
                             important,
@@ -353,8 +370,8 @@ afterEach(async () => {
     for (const name of document.documentElement.getAttributeNames()) document.documentElement.removeAttribute(name);
 });
 
-/** Mounts the message's row in `theme`, inside what the transcript or the bookmark list puts around it. */
-async function render(theme: string, place: "transcript" | "bookmarks" = "transcript") {
+/** Mounts the row of `text` in `theme`, inside what the transcript or the bookmark list puts around it. */
+async function render(theme: string, place: "transcript" | "bookmarks" = "transcript", text = message) {
     settings.ui.theme = theme;
     target.innerHTML =
         place === "bookmarks"
@@ -366,7 +383,7 @@ async function render(theme: string, place: "transcript" | "bookmarks" = "transc
         props: {
             chatRef: ref,
             ...(place === "bookmarks" ? { bookmarkMessageId: "message" } : { messageId: "message" }),
-            message,
+            message: text,
             idx: 0,
             role: "char",
             name: "Sender",
@@ -389,7 +406,8 @@ async function render(theme: string, place: "transcript" | "bookmarks" = "transc
     noteTranslationFrame({ state: "running", ...run });
     noteTranslationFrame({ state: "ended", ...run, outcome: "failed" });
     flushSync();
-    expect(readRow().map(({ text }) => text)).toEqual(expect.arrayContaining(["Plain", "“double”", "fenced", "tool"]));
+    const expected = text === message ? ["Plain", "“double”", "fenced", "tool"] : ["“double”"];
+    expect(readRow().map(({ text }) => text)).toEqual(expect.arrayContaining(expected));
 }
 
 interface Reading {
@@ -408,7 +426,7 @@ function readStyles(row: Element) {
     const elements = [document.documentElement, ...document.querySelectorAll("body [class]")];
     const css =
         compiler.build([...new Set(elements.flatMap((element) => [...element.classList]))]) +
-        document.querySelector("#customcss")!.textContent;
+        [...document.querySelectorAll("#customcss, .chattext style")].map((style) => style.textContent).join("");
     if (css !== sheet.css) sheet = { css, rules: readRules(css) };
     const state =
         css +
@@ -682,6 +700,85 @@ it.each([
     changeColorScheme("default");
     flushSync();
     expect(look("Plain", "‘single’")).toEqual(expected);
+});
+
+/** Something a card draws in a message, with every kind of text in it. */
+const drawn = (attributes: string, css = "") =>
+    `${css && `<style>${css}</style>`}<div ${attributes}>\ndirect\n\n### heading\n\n` +
+    `para **strong** *emph* "double" 'single' [link](https://example.com)\n\n> quoted\n\n</div>`;
+const written = ["direct", "heading", "para", "strong", "emph", "“double”", "‘single’", "link", "quoted"];
+const darkPanel = "background-color: #1e1e2e; color: #e0e0e0;";
+
+it.each(["", "metatron", "waifu", "mobilechat", "cardboard"])(
+    "reads what a card writes on a dark panel under a light color scheme (theme '%s')",
+    async (theme) => {
+        await render(theme, "transcript", drawn(`style="${darkPanel}"`));
+        changeColorScheme("light");
+        flushSync();
+        expect(look(...written)).toEqual(written.map((text) => `${text}: #e0e0e0 on #1e1e2e`));
+    },
+);
+
+it.each(["", "metatron", "waifu", "mobilechat", "cardboard"])(
+    "reads quotes and italics on a dark panel from a card's style sheet under a light color scheme (theme '%s')",
+    async (theme) => {
+        const css = `.status { ${darkPanel} } .status p { color: #d0d0d0; }`;
+        await render(theme, "transcript", drawn('class="status"', css));
+        changeColorScheme("light");
+        flushSync();
+        const shown = ["para", "emph", "“double”", "‘single’"];
+        expect(look(...shown)).toEqual(shown.map((text) => `${text}: #d0d0d0 on #1e1e2e`));
+    },
+);
+
+it("keeps the message's colors where a card draws nothing solid behind its light text", async () => {
+    const veils = ["transparent", "rgba(255, 255, 255, 0.1)", "rgba(255,255,255,0.1)"];
+    // A light page stays light through a thin veil of any color.
+    veils.push("rgba(0, 0, 0, 0.2)", "rgba(99,102,241,0.15)");
+    const backgrounds = ["background:", "background: ", "background-color:", "background-color: "].flatMap((property) =>
+        veils.map((veil) => property + veil),
+    );
+    const panels = ["background:none", "background: none", ...backgrounds].map((background) =>
+        drawn(`style="${background};color:#e0e0e0"`),
+    );
+    await render("", "transcript", panels.join("\n\n"));
+    changeColorScheme("light");
+    flushSync();
+    const colors = readRow().flatMap(({ text, color }) => (text === "para" ? [color] : []));
+    expect(colors).toEqual(panels.map(() => "#0f172a"));
+});
+
+it("keeps the tones of quotes in the two languages of a message and outside of what a card styles", async () => {
+    const pair =
+        '<div class="x-risu-bilingual-pair"><div class="x-risu-bilingual-translation">\n\n"double"\n\n</div></div>';
+    await render("", "transcript", `'single' "double"\n\n${pair}`);
+    changeColorScheme("light");
+    flushSync();
+    expect(
+        readRow()
+            .filter(({ text }) => /double|single/.test(text))
+            .map(({ color }) => color),
+    ).toEqual(["#155e75", "#9a3412", "#9a3412"]);
+});
+
+it.each([
+    ["a custom text theme", "custom", ""],
+    ["custom CSS", "standard", ":root { --FontColorQuote2: #cc00cc !important; }"],
+])("keeps the color that %s gives quotes, also in what a card styles", async (_name, textTheme, customCSS) => {
+    settings.ui.textTheme = textTheme;
+    settings.ui.customCSS = customCSS;
+    settings.ui.customTextTheme = {
+        FontColorStandard: "#222222",
+        FontColorItalic: "#222222",
+        FontColorBold: "#222222",
+        FontColorItalicBold: "#222222",
+        FontColorQuote1: "#cc00cc",
+        FontColorQuote2: "#cc00cc",
+    };
+    await render("", "transcript", drawn('class="status"', ".status { color: #333333; }"));
+    changeColorScheme("light");
+    flushSync();
+    expect(look("“double”")).toEqual(["“double”: #cc00cc on #ffffff"]);
 });
 
 /** The line above a card of the Metatron theme. */
