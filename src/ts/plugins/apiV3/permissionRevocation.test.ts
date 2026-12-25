@@ -458,6 +458,63 @@ describe("a No to a permission question", () => {
     });
 });
 
+describe("the servers in the permission list", () => {
+    const servers = (script: string, ...hosts: string[]) =>
+        Object.fromEntries(hosts.map((host) => [`${hash(script)}_fetch_${host}`, true as const]));
+    const saved = () => fake.data("pluginPermissions", "main");
+    /** Answers the next list with these rows checked. */
+    const check = (...checked: string[]) =>
+        vi.mocked(alertConfirmWithChecklist).mockResolvedValueOnce({ confirmed: true, checked });
+    const rows = () =>
+        vi
+            .mocked(alertConfirmWithChecklist)
+            .mock.lastCall![1].slice(9)
+            .map(({ label, checked }) => [label, checked]);
+    const row = (host: string) => language.pluginServerPermissionName.replace("{host}", host);
+
+    beforeEach(async () => {
+        fake.set("pluginPermissions", "main", {
+            grants: { ...servers("first", "a.example.com", "b.example.com"), ...servers("other", "x.example.com") },
+            lastGrantTime: {},
+            refused: servers("first", "c.example.com"),
+        });
+        await loadPluginPermissions();
+    });
+
+    it("are checked when allowed and unchecked after a No, and an unchecked one is asked about again", async () => {
+        const loaded = plugin("foo", "first");
+        settings.plugins = [loaded];
+        await load(loaded);
+        check("fetch_a.example.com");
+        expect(await reviewPluginPermissions(loaded)).toBe(true);
+        expect(rows()).toEqual([
+            [row("a.example.com"), true],
+            [row("b.example.com"), true],
+            [`${row("c.example.com")} ${language.pluginPermissionRefused}`, false],
+        ]);
+        expect(saved().grants).toEqual({ ...servers("first", "a.example.com"), ...servers("other", "x.example.com") });
+        expect(saved().refused ?? {}).toEqual({});
+
+        // The list as it is saved now changes nothing.
+        check("fetch_a.example.com");
+        expect(await reviewPluginPermissions(loaded)).toBe(false);
+        expect(rows()).toEqual([[row("a.example.com"), true]]);
+    });
+
+    it("carry over to an update when they were allowed", async () => {
+        const updated = plugin("foo", "second");
+        check("fetch_b.example.com");
+        expect(await reviewPluginPermissions(updated, { previousScript: "first" })).toBe(true);
+        expect(rows()).toEqual([
+            [row("a.example.com"), true],
+            [row("b.example.com"), true],
+        ]);
+        expect(vi.mocked(alertConfirmWithChecklist).mock.lastCall![0]).toContain(language.pluginPermissionsCarriedOver);
+        expect(saved().grants).toMatchObject(servers("second", "b.example.com"));
+        expect(saved().grants).not.toHaveProperty([`${hash("second")}_fetch_a.example.com`]);
+    });
+});
+
 describe("an answer given on another device", () => {
     const script = "asked on two devices";
     const key = `${hash(script)}_db`;

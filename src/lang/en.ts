@@ -1271,6 +1271,7 @@ export const languageEnglish = {
         inlay: "Read inlay assets",
         globalStyle: "Apply its chat panel's styles to the whole app",
     },
+    pluginServerPermissionName: "Connect to {host}",
     pluginRemovalChanged: "Plugin data changed while saving. Review the plugin and try removing it again.",
     pluginRemovalSaving: "Plugin data is still being saved. Try removing the plugin again once saving finishes.",
     pluginRemove: "Remove plugin",

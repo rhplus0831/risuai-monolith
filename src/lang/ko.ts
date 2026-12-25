@@ -1270,6 +1270,7 @@ export const languageKorean = {
         inlay: "인레이 에셋 읽기",
         globalStyle: "채팅 패널의 스타일을 앱 전체에 적용",
     },
+    pluginServerPermissionName: "{host} 서버에 연결",
     pluginRemovalChanged: "저장 중 플러그인 데이터가 변경되었습니다. 플러그인을 확인한 뒤 다시 삭제해 주세요.",
     pluginRemovalSaving: "플러그인 데이터를 저장하고 있습니다. 저장이 끝나면 다시 삭제해 주세요.",
     pluginRemove: "플러그인 삭제",

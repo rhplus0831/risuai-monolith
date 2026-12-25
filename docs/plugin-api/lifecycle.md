@@ -130,7 +130,7 @@ if (granted) {
 `'inlay'`, `'globalStyle'`
 
 The user can also allow permissions ahead of time: the permission list is shown when a plugin is imported or updated
-and from Settings > Plugins > Permissions. A permission allowed there is not asked again, not even after three days,
+and from Settings > Plugins > Permissions. It also holds the servers the user allowed or refused. A permission allowed there is not asked again, not even after three days,
 until the plugin's script changes; an update shows the list again with the previous version's permissions checked. So
 a call that needs consent may resolve without any prompt.
 

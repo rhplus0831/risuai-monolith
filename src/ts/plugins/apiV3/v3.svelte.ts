@@ -1307,13 +1307,13 @@ const permissionConsentTexts: Record<PluginPermission, () => string> = {
 
 /**
  * The settings permission list for one plugin, asked on its settings row and when a plugin is imported
- * or updated: one dialog with every permission, checked where `script` holds a grant, or where
- * `previousScript` (the version an update replaces) held one. Confirming makes the checked ones standing
- * grants of `script`, revokes the unchecked ones (for the scripts of this name still running too), and
- * counts a reset, so every tab reloads the plugin; the caller reloads this tab's plugins. Answers whether
- * the permissions were saved: declining changes nothing, and neither does confirming a list that is
- * already saved while no running script of the name and no cached answer holds an unchecked permission,
- * and no question was answered No (what is unchecked asks again once the list is saved).
+ * or updated: one dialog with every permission and every server allowed or refused, checked where `script`
+ * holds a grant, or where `previousScript` (the version an update replaces) held one. Confirming makes the
+ * checked ones standing grants of `script`, revokes the unchecked ones (for the scripts of this name still
+ * running too), and counts a reset, so every tab reloads the plugin; the caller reloads this tab's
+ * plugins. Answers whether the permissions were saved: declining changes nothing, and neither does
+ * confirming a list that is already saved while no running script of the name and no cached answer holds an
+ * unchecked permission, and no question was answered No (what is unchecked asks again once the list is saved).
  * A list that a reset of the plugin (from any tab, a removal included) made stale while it was open is
  * not saved and throws; so is a confirmed list whose `stillCurrent` answers false (the caller's target,
  * replaced meanwhile without a reset). `installing` tells the user that declining does not cancel the
@@ -1332,31 +1332,38 @@ export async function reviewPluginPermissions(
     const hash = await scriptHash(script);
     const previousHash =
         previousScript !== undefined && previousScript !== script ? await scriptHash(previousScript) : undefined;
-    const carriedOver = (permission: PluginPermission) =>
+    const carriedOver = (permission: string) =>
         previousHash !== undefined && hasPermissionGrant(`${previousHash}_${permission}`);
+    const servers = [
+        ...listPermissionKeys("grants", `${hash}_fetch_`),
+        ...listPermissionKeys("refused", `${hash}_fetch_`),
+        ...(previousHash === undefined ? [] : listPermissionKeys("grants", `${previousHash}_fetch_`)),
+    ].map((key) => key.slice(key.indexOf("_") + 1));
+    const permissions = [...new Set([...pluginPermissions, ...servers])];
     const message =
         language.pluginPermissionsReview.replace("{name}", plugin.displayName ?? name) +
-        (pluginPermissions.some(carriedOver) ? `\n\n${language.pluginPermissionsCarriedOver}` : "") +
+        (permissions.some(carriedOver) ? `\n\n${language.pluginPermissionsCarriedOver}` : "") +
         (installing ? `\n\n${language.pluginPermissionsInstallNote}` : "") +
         `\n\n${language.pluginPermissionLimits}`;
     const answer = await alertConfirmWithChecklist(
         message,
-        pluginPermissions.map((permission) => ({
+        permissions.map((permission) => ({
             id: permission,
             label:
-                language.pluginPermissionNames[permission] +
+                (language.pluginPermissionNames[permission as PluginPermission] ??
+                    language.pluginServerPermissionName.replace("{host}", permission.slice("fetch_".length))) +
                 (hasPermissionRefusal(`${hash}_${permission}`) ? ` ${language.pluginPermissionRefused}` : ""),
             checked: hasPermissionGrant(`${hash}_${permission}`) || carriedOver(permission),
         })),
     );
     if (!answer.confirmed) return false;
     if (stillCurrent?.() === false) throw new Error(language.pluginPermissionsStale);
-    const chosen = pluginPermissions.filter((permission) => answer.checked.includes(permission));
+    const chosen = permissions.filter((permission) => answer.checked.includes(permission));
     // Capture before the next await: a reload can unload the old script while hashing runs.
     const running = v3PluginInstances.filter((instance) => instance.name === name).map((instance) => instance.script);
     const hashes = new Set([hash, ...(await Promise.all(running.map(scriptHash)))]);
     // Read now, not when the dialog opened: grants and answers may have changed meanwhile.
-    const saved = pluginPermissions.every((permission) =>
+    const saved = permissions.every((permission) =>
         chosen.includes(permission)
             ? hasStandingGrant(`${hash}_${permission}`)
             : ![...hashes].some((each) => hasPermissionGrant(`${each}_${permission}`)) &&
@@ -1369,7 +1376,7 @@ export async function reviewPluginPermissions(
 
     bumpPermissionGeneration(name);
     forgetPluginPermissions(name);
-    const revoked = pluginPermissions.filter((permission) => !chosen.includes(permission));
+    const revoked = permissions.filter((permission) => !chosen.includes(permission));
     const revokedGrants = new Set([...hashes].flatMap((each) => revoked.map((permission) => `${each}_${permission}`)));
     const revokedTimes = new Set(revoked.map((permission) => `${name}_${permission}_lastGrantTime`));
     try {

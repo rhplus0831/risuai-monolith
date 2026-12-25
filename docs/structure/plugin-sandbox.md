@@ -219,7 +219,8 @@ replacers, script modes, body interceptors, `chatOutput`, providers and plugin M
 ### Permission list
 
 - `reviewPluginPermissions` opens `alertConfirmWithChecklist` from settings or import (except hot reload or
-  `skipPermissionReview`). Updates preselect prior grants. Declining changes nothing and allows import.
+  `skipPermissionReview`). The list includes the servers allowed or refused. Updates preselect prior grants. Declining
+  changes nothing and allows import.
 - `setStandingPermissionGrants` writes changes, ends the plugin's kept refusals and bumps the reset count.
   `PluginSettings.svelte` calls `loadPlugins` after a change or save error. Import reports save errors but can install
   on an unchanged target.
