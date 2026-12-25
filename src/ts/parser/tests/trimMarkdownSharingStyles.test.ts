@@ -3,6 +3,7 @@ import DOMPurify from "dompurify";
 import css from "@adobe/css-tools";
 import { ParseMarkdown, trimMarkdown, trimMarkdownSharingStyles } from "../parser.svelte";
 import { ChatStyleRegistry } from "../chatStyles";
+import * as chatStyleSyntax from "../chatStyleSyntax";
 import { setChatVar } from "../chatVar.svelte";
 import { selectChat } from "../../storage/chatStore.svelte";
 import { resetRecords } from "../../storage/records.svelte";
@@ -304,6 +305,47 @@ describe("CSS preparation cache", () => {
         expect(parse).toHaveBeenCalledTimes(257);
         restore(1);
         expect(parse).toHaveBeenCalledTimes(258);
+    });
+
+    // A row closes its sheets again with every streamed text, and reading 200 KB took longer than all the rest.
+    it("reads the addresses of a large sheet once for all rows", async () => {
+        const rules = Array.from(
+            { length: 300 },
+            (_, i) => `.large-${i}{background:url(https://files.example/${i}.png)}`,
+        );
+        const row = async (text: string) => notrim(`<style>${rules.join("")}</style>\n\n${text}`);
+        const rows = [await row("one"), await row("two")];
+        const read = vi.spyOn(chatStyleSyntax, "cssAddresses");
+        const [first, second] = rows.map((md) => trimMarkdownSharingStyles(md).styles[0].css);
+        expect(first.match(/data:image\/svg\+xml;held=/g)).toHaveLength(300);
+        expect(first).not.toContain("files.example");
+        expect(second).toBe(first);
+        expect(parseHtml(trimMarkdown(rows[0])).querySelector("style")!.textContent).toBe(first);
+        expect(read).toHaveBeenCalledTimes(1);
+    });
+
+    it("closes a large sheet anew when a server is no longer approved", async () => {
+        // css-tools takes this `@import` for a part of the page's name, so the scoping does not remove it.
+        const rules = `@page a;@import url(https://styles.example/a.css);@page{margin:0}.a{content:"${"x".repeat(10_000)}"}`;
+        const row = await notrim(`<style>${rules}</style>`);
+        settings.ui.allowedCssImportHosts = ["styles.example"];
+        expect(trimMarkdownSharingStyles(row).styles[0].css).toContain("(https://styles.example/a.css)");
+        settings.ui.allowedCssImportHosts = [];
+        expect(trimMarkdownSharingStyles(row).styles[0].css).not.toContain("styles.example");
+    });
+
+    it("keeps no more than 4 MB of closed sheets, the newest ones", async () => {
+        const sheet = (name: string) =>
+            `<style>.${name}{background:url(data:image/png;base64,${"A".repeat(400_000)})}</style>`;
+        const rows = await Promise.all(["one", "two", "three"].map((name) => notrim(sheet(name))));
+        const read = vi.spyOn(chatStyleSyntax, "cssAddresses");
+        const reads = (row: number) => {
+            read.mockClear();
+            trimMarkdownSharingStyles(rows[row]);
+            return read.mock.calls.length;
+        };
+        expect([0, 1, 1, 0].map(reads)).toEqual([1, 1, 0, 0]);
+        expect([2, 2, 1, 0].map(reads)).toEqual([1, 0, 0, 1]);
     });
 
     it("evicts the least recently used preparation above 4 MiB of UTF-16 keys and values", () => {

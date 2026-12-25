@@ -135,7 +135,8 @@ edits.
 ### Caches
 
 - `scopeCss`, `literalStyleSources` and `fenceHighlights` each keep up to 256 entries / 4 MiB. `scopeCss` keys include
-  `hideAllImages`; fence keys include the UI language's error label. See [CBS state](runtime.md#state) for
+  `hideAllImages` and, for sheets with fonts, the app's own font; fence keys include the UI language's error label.
+  `closedSheets` keeps up to 4 MB of large sheets with their addresses closed. See [CBS state](runtime.md#state) for
   `scopedEvaluators`.
 - `fileSrcCache` evicts the oldest insertion past 2,000 entries. Controller loss in `src/ts/bootstrap.ts` clears
   `fileSrcCache` through `invalidateFileSrcCache`. `blob:` sources skip `fileSrcCache`: the fallback cache that owns

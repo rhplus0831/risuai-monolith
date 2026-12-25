@@ -140,15 +140,35 @@ function changeSrcset(text: string, change: Change): string {
     return out + text.slice(from);
 }
 
+/** Style sheets with their addresses closed, by their text. */
+export type ClosedSheets = Map<string, string>;
+
+/** Closes a style sheet. A row does it again with every streamed text, so large sheets are kept, at most 4 MB. */
+function changeSheet(css: string, change: Change, sheets?: ClosedSheets): string {
+    const kept = sheets?.get(css);
+    if (kept !== undefined) return kept;
+    const next = changeCss(css, change);
+    if (sheets && css.length >= 10_000) {
+        sheets.set(css, next);
+        let length = 0;
+        for (const [text, closed] of [...sheets].reverse()) {
+            length += text.length + closed.length;
+            if (length > 2_000_000) sheets.delete(text);
+        }
+    }
+    return next;
+}
+
 /** Runs `change` over every address in `root` that a browser requests by itself. Returns the elements it changed. */
-function changeAddresses(root: ParentNode, change: Change): Element[] {
+function changeAddresses(root: ParentNode, change: Change, sheets?: ClosedSheets): Element[] {
     const changed: Element[] = [];
     for (const element of [root as Element, ...root.querySelectorAll(HOLDERS)]) {
         const kind = element.localName;
-        if (kind === "template") changed.push(...changeAddresses((element as HTMLTemplateElement).content, change));
+        if (kind === "template")
+            changed.push(...changeAddresses((element as HTMLTemplateElement).content, change, sheets));
         if (kind === "style") {
             const css = element.textContent ?? "";
-            const next = changeCss(css, change);
+            const next = changeSheet(css, change, sheets);
             // A browser skips the text of elements inside, which would split a name differently.
             if (next !== css || element.firstElementChild) {
                 element.textContent = next;
@@ -204,15 +224,19 @@ function box(server: string) {
     );
 }
 
-/** Closes every address in an inert tree that is not this app's own and that `mayLoad` does not let through. */
-export function closeRemoteMedia(root: ParentNode, mayLoad: MayLoad) {
-    changeAddresses(root, (value, place) => {
+/**
+ * Closes every address in an inert tree that is not this app's own and that `mayLoad` does not let through. `sheets`
+ * keeps closed style sheets for the next call, which must have the same `mayLoad` with the same answers.
+ */
+export function closeRemoteMedia(root: ParentNode, mayLoad: MayLoad, sheets?: ClosedSheets) {
+    const close: Change = (value, place) => {
         const address = value === undefined ? "never" : readAddress(value, place);
         if (address === "own" || (address !== "never" && mayLoad(address))) return undefined;
         const held = Buffer.from(value ?? "").toString("hex");
         const drawing = place.picture ? box(address === "never" ? "?" : address.server) : "";
         return `data:image/svg+xml;held${place.frame ? "-frame" : ""}=${held},${drawing}`;
-    });
+    };
+    changeAddresses(root, close, sheets);
 }
 
 /** Puts an address back where `mayLoad` lets it through now, and notes one example for each other server. */

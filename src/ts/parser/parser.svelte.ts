@@ -7,7 +7,7 @@ import {
 } from "./cssImportTrust.svelte";
 import { assetLookupName, boundedDistance } from "./assetSearch";
 import type { ChatStyle } from "./chatStyles";
-import { closeRemoteMedia, type MayLoad } from "./remoteMedia";
+import { type ClosedSheets, closeRemoteMedia, type MayLoad } from "./remoteMedia";
 import { loadsUnasked } from "./remoteMediaTrust.svelte";
 import { parseGuiHtml, sanitizeExportHtml } from "./safeHtml";
 import { untrack } from "svelte";
@@ -1743,7 +1743,7 @@ export function trimMarkdown(
     }
 
     restoreRenderStyles(root, metadata, literalStyles);
-    if (mayLoad) closeRemoteMedia(root, mayLoad);
+    if (mayLoad) closeRemoteMedia(root, mayLoad, mayLoad === loadsUnasked ? closedSheets : undefined);
     const html = root.innerHTML;
     noteRenderText(html, metadata);
     return html;
@@ -1810,7 +1810,7 @@ export function trimMarkdownSharingStyles(
     restoreRenderStyles(root, metadata);
     if (metadata) noteRenderText(root.innerHTML, metadata);
     prepare?.(root);
-    closeRemoteMedia(root, loadsUnasked);
+    closeRemoteMedia(root, loadsUnasked, closedSheets);
     const styles: ChatStyle[] = [];
     for (const style of Array.from(root.querySelectorAll("style"))) {
         if (style.namespaceURI && style.namespaceURI !== HTML_NAMESPACE) continue;
@@ -1935,7 +1935,10 @@ const SCOPED_CSS_MAX_ENTRIES = 256;
 const SCOPED_CSS_MAX_BYTES = 4 * 1024 * 1024;
 const scopedCssCache = new Map<string, { css: string; blocked: BlockedCssImport[]; size: number }>();
 let scopedCssCacheBytes = 0;
+/** As `loadsUnasked` closes them. */
+const closedSheets: ClosedSheets = new Map();
 onCssImportPolicyChange(() => {
+    closedSheets.clear();
     scopedCssCache.clear();
     scopedCssCacheBytes = 0;
 });
