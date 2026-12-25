@@ -263,13 +263,14 @@ const cssAtRule =
  * elsewhere in `@page a;button{...}` or `.a{body:has(&) button{...}}`, and those selectors never got the scope. There
  * it also overlooks at-rules it does not know, like `@property`, which can change a variable of the app.
  * Takes the name off each `@font-face` that uses one of `fonts`, the font list of the app's own text. A font counts for
- * the whole page, so it could draw other words into the app's buttons and dialogs.
+ * the whole page, so it could draw other words into the app's buttons and dialogs. WebKit, the engine of Safari, looks
+ * for generic fonts among the page's own first, for `sans-serif` under the name `-webkit-sans-serif`.
  */
 export function confineCss(text: string, fonts: string): string {
     // In upper case, because browsers also match letters like the long s, which is an s only there.
     const family = (tokens: Iterable<CssToken>) =>
         Array.from(tokens, ({ value = "" }) => value.toLowerCase().toUpperCase()).join(" ");
-    const own = fonts.split(",").map((font) => family(cssTokens(font)));
+    const own = `${fonts},system-ui,sans-serif`.split(",").map((font) => family(cssTokens(font)));
     let kept = "";
     let from = 0;
     /** `rule`: a scoped rule. Whatever nests in it is relative to it, unless it names its parent with `&`. */
@@ -290,7 +291,7 @@ export function confineCss(text: string, fonts: string): string {
         const block = blocks.at(-1) ?? "group";
         const at = statement[0]?.type === "at" ? statement[0].value! : undefined;
         if (block === "font-face" && /[;}]/.test(mark) && statement[0]?.value === "font-family") {
-            if (own.includes(family(statement.slice(2)))) {
+            if (own.includes(family(statement.slice(2)).replace(/^-WEBKIT-/, ""))) {
                 kept += text.slice(from, statement[0].start);
                 from = token.start;
             }

@@ -428,6 +428,11 @@ describe("trimMarkdown style handling", () => {
             face("Times   New Roman"),
             face('"Time\u017f New Roman"'),
             face("\\4dy Font"),
+            // WebKit (Safari) looks for generic fonts among those of the page first, some under a name of its own.
+            face("'system-ui'"),
+            face("'sans-serif'"),
+            face("-webkit-sans-serif"),
+            face("'-WebKit-Sans-Serif'"),
             `@media all{${face("Arial")}}`,
             `@page a;${face("Arial")}`,
             "@font-face{src:a(});font-family:Arial}",
