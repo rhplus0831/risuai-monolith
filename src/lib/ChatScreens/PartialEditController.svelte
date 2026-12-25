@@ -482,7 +482,6 @@
             expectBaseLength: originalSource.length,
             expectBaseHash: textHash(originalSource),
             expectCandidateId: originalMessage?.candidates?.[originalMessage.selected ?? 0]?.id ?? null,
-            expectCandidatesRevision: originalMessage?.candidatesRevision ?? 0,
         };
 
         // A selection in a translated view edits the translation, or nothing: never the original.

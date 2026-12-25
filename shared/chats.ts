@@ -105,6 +105,7 @@ export type TextEditExpectation = {
     expectBaseLength?: number;
     expectBaseHash?: string;
     expectCandidateId?: string | null;
+    /** Only older pages name it. The server also raises it for this writer's own work, such as a message added below. */
     expectCandidatesRevision?: number;
 };
 

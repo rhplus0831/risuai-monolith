@@ -2362,7 +2362,7 @@ function coalesce(last: ChatOp, next: ChatOp): boolean {
             next.expectCandidateId !== undefined ||
             next.expectCandidatesRevision !== undefined)
     )
-        // A row replacement or field patch can advance the server-owned candidate revision.
+        // A row replacement or field patch has no place for what this edit saw, which the server must check.
         return false;
     if (
         last.op === "setMessage" &&
@@ -4842,7 +4842,6 @@ export function setMessageText(ref: ChatRef, id: string, text: string, observed?
         expectBaseLength: before.value.length,
         expectBaseHash: textHash(before.value),
         expectCandidateId: message.candidates?.[message.selected ?? 0]?.id ?? null,
-        expectCandidatesRevision: message.candidatesRevision ?? 0,
     };
     const whole: ChatOp = { op: "setText", id, text, ...expectation };
     let op: ChatOp = whole;

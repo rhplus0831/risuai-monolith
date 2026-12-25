@@ -75,11 +75,12 @@
 - In Structured Memory chats, `removeMessages` returns before the deletion decision. Commands and recovered drafts use
   `removeMessagesUnasked`. A `remove` can carry `retract` only with
   [consent](structured-memory/lifecycle.md#retraction-and-edits).
-- `setText` and `patchText` carry the `TextEditExpectation` they were edited from: base length and hash, selected
-  candidate id and `candidatesRevision`. `setMessageText` takes them from the mirror unless an editor passes its draft's
-  `textExpectation`. A stored row that differs conflicts the group, so the edit reaches
-  [conflict recovery](resource-sync.md#chat-and-order-conflicts) instead of overwriting another writer or a switched
-  candidate. `coalesce` folds two `setText` ops only when the second accepts the first's output.
+- `setText` and `patchText` carry the `TextEditExpectation` they were edited from: base length and hash and selected
+  candidate id, not `candidatesRevision`, which the server also raises when a message is added below. `setMessageText`
+  takes them from the mirror unless an editor passes its draft's `textExpectation`. A stored row that differs conflicts
+  the group, so the edit reaches [conflict recovery](resource-sync.md#chat-and-order-conflicts) instead of overwriting
+  another writer or a switched candidate. `coalesce` folds two `setText` ops only when the second accepts the first's
+  output.
 - A change of a chat's `name`, `note` or `hypaV3Data`, of a memo or of a lore entry carries the `heldHash` of the value
   it replaced (`expect`, `expectMemos`). A `patchMessage` of the text (a plugin's write) and a `remove` of one message
   carry the `TextEditExpectation` of the row they replaced. `expectationOf` takes them from the

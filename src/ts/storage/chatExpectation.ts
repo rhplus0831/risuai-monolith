@@ -38,8 +38,6 @@ export function expectationOf(op: ChatOp, before: JournalBefore | undefined): Ex
     if (op.op === "remove") {
         const row: Partial<Message> | undefined = op.ids.length === 1 ? held : undefined;
         if (typeof row?.data !== "string") return {};
-        // Not `candidatesRevision`: the server also raises that for this tab's own writes (the next message drops
-        // the rerolls' snapshots), which the row held here may not show yet.
         return { ...textExpectation(row.data), expectCandidateId: row.candidates?.[row.selected ?? 0]?.id ?? null };
     }
     if (op.op === "patchLore") {

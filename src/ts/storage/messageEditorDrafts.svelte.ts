@@ -170,7 +170,6 @@ export function openMessageEditorDraft(
                       expectBaseLength: initial.base.length,
                       expectBaseHash: textHash(initial.base),
                       expectCandidateId: message.candidates?.[message.selected ?? 0]?.id ?? null,
-                      expectCandidatesRevision: message.candidatesRevision ?? 0,
                   },
               }
             : {}),

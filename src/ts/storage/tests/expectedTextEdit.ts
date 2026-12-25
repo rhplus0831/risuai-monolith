@@ -7,7 +7,7 @@ const observed = (text: string) => ({ ...observedText(text), expectCandidateId: 
 
 /** Expected wire operation for editing an observed message with no reroll candidates. */
 export function expectedTextEdit(id: string, before: string, text: string) {
-    return { op: "setText" as const, id, text, ...observed(before), expectCandidatesRevision: 0 };
+    return { op: "setText" as const, id, text, ...observed(before) };
 }
 
 /** Expected wire operation for deleting an observed message with no reroll candidates. */

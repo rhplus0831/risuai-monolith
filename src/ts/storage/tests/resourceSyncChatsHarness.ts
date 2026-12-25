@@ -47,6 +47,7 @@ export function createLanguageMock() {
                 appliedNotFiled: (items: string) => `Only here now:\n${items}`,
             },
             refusedData: { recordKinds: {} },
+            unsavedEditorDrafts: { message: "Message" },
             ooc: { alreadyAnswered: "Answer already stored", oocExchangeGone: "Question removed" },
         } satisfies Pick<
             Language,
@@ -60,6 +61,7 @@ export function createLanguageMock() {
             recentChats: Pick<Language["recentChats"], "unnamed">;
             recoveryDrafts: Pick<Language["recoveryDrafts"], "appliedNotRemoved" | "appliedNotFiled">;
             refusedData: { recordKinds: Partial<Language["refusedData"]["recordKinds"]> };
+            unsavedEditorDrafts: Pick<Language["unsavedEditorDrafts"], "message">;
             ooc: Pick<Language["ooc"], "alreadyAnswered" | "oocExchangeGone">;
         },
         changeLanguage: vi.fn<LanguageModule["changeLanguage"]>(),

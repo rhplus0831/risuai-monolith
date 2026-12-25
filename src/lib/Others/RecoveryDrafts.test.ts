@@ -1380,7 +1380,6 @@ describe("recovery drafts", () => {
                 expectBaseHash: textHash("B"),
                 expectBaseLength: 1,
                 expectCandidateId: null,
-                expectCandidatesRevision: 0,
             };
             const entry = await put(chatInput([op]));
             const baseRevision = h.fake.chat("c", "k")!.revision;

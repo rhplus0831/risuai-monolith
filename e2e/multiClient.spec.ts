@@ -411,7 +411,6 @@ test("overlapping edits to the same message keep the first edit and preserve the
                                     expectBaseLength: baseText.length,
                                     expectBaseHash: textHash(baseText),
                                     expectCandidateId: null,
-                                    expectCandidatesRevision: 0,
                                 },
                             ],
                         }),

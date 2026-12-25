@@ -2,6 +2,7 @@ import { expectNoChatWork } from "./expectNoChatWork";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { flushSync, tick } from "svelte";
 import { describe, expect, it, vi } from "vitest";
+import type { ChatOp } from "../../../../shared/chats.ts";
 import type { Chat, ChatLoreOverride, loreBook } from "../../../../shared/database.ts";
 import type { DraftEntry } from "../draftJournal";
 import { createFakeLockManager } from "./fakeLockManager";
@@ -874,6 +875,126 @@ describe("chat text of a tab that is behind another device", () => {
             expect(alerts.normal).not.toHaveBeenCalled();
         },
     );
+});
+
+describe("a text edit of a reply with rerolls", () => {
+    const reroll = (index: number, data: string) => ({
+        id: `reroll-${index}`,
+        data,
+        scriptstateAfter: { $mood: `${index}` },
+    });
+    // The first two hold the same text: only the id tells them apart.
+    const rerolls = [reroll(0, "C"), reroll(1, "C"), reroll(2, "Third")];
+    const write = (fake: StoreBackedServer, ...ops: ChatOp[]) =>
+        fake.chatBatch([{ characterId: "c", chatId: "k", baseRevision: fake.chat("c", "k")!.revision, ops }]);
+    const reply = (fake: StoreBackedServer) => stored(fake).message.find((message) => message.chatId === "c")!;
+    /** Only a whole-chat write can store the copies of the variables that come with a reroll. */
+    const open = (fake: StoreBackedServer) => {
+        const checkpoint = { before: { $mood: "" }, after: { $mood: "0" } };
+        const rows = { candidates: rerolls, selected: 0, scriptstateCheckpoint: checkpoint };
+        const { message, ...chat } = stored(fake);
+        const messages = message.map((row) => (row.chatId === "c" ? { ...row, ...rows } : row));
+        write(fake, { op: "replace", chat: { ...chat, message: messages } });
+    };
+    const switchTo = (fake: StoreBackedServer, index: number): ChatOp => ({
+        op: "selectCandidate",
+        messageId: "c",
+        candidateId: `reroll-${index}`,
+        expect: { candidatesRevision: reply(fake).candidatesRevision! },
+    });
+
+    /** What an editor that opens on the reply now names when it saves. */
+    const openEditor = async () => {
+        const { openMessageEditorDraft } = await import("../messageEditorDrafts.svelte");
+        return openMessageEditorDraft(refK, "c", "message", { text: "C", base: "C" }).textExpectation;
+    };
+
+    it.each(["in the same save", "while that is being saved", "in an editor that was opened before"])(
+        "is saved when a new message is added below: %s",
+        async (when) => {
+            const { fake, sync, chat } = await boot(open);
+            const editor = when === "in an editor that was opened before" ? await openEditor() : undefined;
+            if (when === "while that is being saved") fake.holdNextBatchResponse = true;
+            chat.appendMessage(refK, m("d", "Next"));
+            const saving = when === "in the same save" ? undefined : sync.flushResources();
+            if (saving) await advanceUntil(() => fake.batchCount() === 1);
+            if (editor) await saving;
+            chat.setMessageText(refK, "c", "C, edited", editor);
+            fake.releaseBatchResponse?.();
+            await saving;
+            expect(await sync.flushResources()).toEqual({ discarded: [], refused: [] });
+            expect(fake.texts("c", "k")).toEqual(["A", "B", "C, edited", "Next"]);
+            expect(reply(fake)).toMatchObject({
+                selected: 0,
+                candidates: rerolls.map(({ id, data }) => ({ id, data })),
+            });
+            expect(alerts.normal).not.toHaveBeenCalled();
+        },
+    );
+
+    it.each([
+        "another device rerolled it",
+        "another device switched to another reroll",
+        "another device dropped that reroll",
+        "another device edited that reroll",
+        "this tab shows another reroll since its editor opened",
+    ])("waits under Recovered changes when %s", (change) =>
+        withRecoveredChanges(async ({ fake, sync, chat, drafts }) => {
+            let editor: Awaited<ReturnType<typeof openEditor>>;
+            if (change.startsWith("this tab")) {
+                editor = await openEditor();
+                chat.selectCandidate(refK, "c", "reroll-1");
+                await sync.flushResources();
+            } else if (change.endsWith("rerolled it")) {
+                const candidates = [...rerolls, reroll(3, "C")];
+                write(fake, { op: "patchMessage", id: "c", set: { data: "C", candidates, selected: 3 } });
+            } else if (change.endsWith("dropped that reroll")) {
+                write(fake, { op: "patchMessage", id: "c", set: { candidates: rerolls.slice(1), selected: 0 } });
+            } else if (change.endsWith("edited that reroll")) {
+                write(fake, { op: "setText", id: "c", text: "Theirs" });
+            } else write(fake, switchTo(fake, 1));
+            const there = structuredClone(reply(fake));
+            chat.setMessageText(refK, "c", "C, edited", editor);
+            expect(await sync.flushResources()).toEqual({ discarded: ["chats/c/k"], refused: [] });
+            expect(reply(fake)).toEqual(there);
+            expect(chat.findChat(refK)!.message[2]).toEqual(there);
+            const ops = [{ op: "setText", id: "c", text: "C, edited" }];
+            expect(await drafts()).toMatchObject([{ layers: { resend: { value: { ops } } } }]);
+        }, open),
+    );
+
+    it.each(["edited", "dropped"])(
+        "changes the reroll it was made on when another device %s one that is not shown",
+        async (change) => {
+            const { fake, sync, chat } = await boot(open);
+            const [first, second, third] = rerolls.map(({ id, data }) => ({ id, data }));
+            if (change === "edited") {
+                write(fake, switchTo(fake, 1), { op: "setText", id: "c", text: "Theirs" });
+                write(fake, switchTo(fake, 0));
+            } else
+                write(fake, {
+                    op: "patchMessage",
+                    id: "c",
+                    set: { candidates: [rerolls[0], rerolls[2]], selected: 0 },
+                });
+            chat.setMessageText(refK, "c", "C, edited");
+            expect(await sync.flushResources()).toEqual({ discarded: [], refused: [] });
+            const others = change === "edited" ? [{ ...second, data: "Theirs" }, third] : [third];
+            const candidates = [{ id: first.id }, ...others];
+            expect(reply(fake)).toMatchObject({ data: "C, edited", selected: 0, candidates });
+        },
+    );
+
+    it("changes the reroll it was made on when this tab shows another one before the save", async () => {
+        const { fake, sync, chat } = await boot(open);
+        chat.setMessageText(refK, "c", "C, edited");
+        chat.selectCandidate(refK, "c", "reroll-1");
+        chat.setMessageText(refK, "c", "C, edited otherwise");
+        chat.selectCandidate(refK, "c", "reroll-2");
+        expect(await sync.flushResources()).toEqual({ discarded: [], refused: [] });
+        const candidates = [{ data: "C, edited" }, { data: "C, edited otherwise" }, { data: "Third" }];
+        expect(reply(fake)).toMatchObject({ data: "Third", selected: 2, candidates });
+    });
 });
 
 describe("a chat's own OOC toggles on a tab that is behind another device", () => {

@@ -358,7 +358,6 @@ describe("field patches and entry removals", () => {
                 expectBaseLength: 1,
                 expectBaseHash: textHash("A"),
                 expectCandidateId: null,
-                expectCandidatesRevision: 0,
             },
             {
                 op: "setText",
@@ -367,7 +366,6 @@ describe("field patches and entry removals", () => {
                 expectBaseLength: 1,
                 expectBaseHash: textHash("B"),
                 expectCandidateId: null,
-                expectCandidatesRevision: 0,
             },
             { op: "patchMessage", id: "b", set: { disabled: true } },
             { op: "setMessage", message: m("b", "B3") },

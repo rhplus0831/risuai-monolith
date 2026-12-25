@@ -369,7 +369,6 @@ describe("original message draft", () => {
                 expectBaseLength: 8,
                 expectBaseHash: textHash("Original"),
                 expectCandidateId: null,
-                expectCandidatesRevision: 0,
             });
             expect(ui.stored()).toBe("Saved draft");
             expect(ui.instance.isEditing()).toBe(false);
@@ -809,7 +808,6 @@ describe("original message draft", () => {
             expectBaseLength: "Changed elsewhere after cancel".length,
             expectBaseHash: textHash("Changed elsewhere after cancel"),
             expectCandidateId: null,
-            expectCandidatesRevision: 0,
         });
         expect(ui.stored()).toBe("Unsent draft");
     });
@@ -979,7 +977,6 @@ describe("Chat message editor auto popup", () => {
             expectBaseLength: 8,
             expectBaseHash: textHash("Original"),
             expectCandidateId: null,
-            expectCandidatesRevision: 0,
         });
         expect(ui.stored()).toBe("Edited in the popup");
         expect(ui.textarea()).toBeNull();
@@ -1009,7 +1006,6 @@ describe("Chat message editor auto popup", () => {
             expectBaseLength: 8,
             expectBaseHash: textHash("Original"),
             expectCandidateId: null,
-            expectCandidatesRevision: 0,
         });
         expect(popUpEditorStore.open).toBe(false);
     });

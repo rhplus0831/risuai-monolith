@@ -644,7 +644,6 @@ test("an edit before the continue lock frame is refused with a reload notice and
                                     expectBaseLength: baseText.length,
                                     expectBaseHash: textHash(baseText),
                                     expectCandidateId: null,
-                                    expectCandidatesRevision: 0,
                                 },
                             ],
                         }),

@@ -1178,7 +1178,6 @@
                           expectBaseLength: editedMessage.data.length,
                           expectBaseHash: textHash(editedMessage.data),
                           expectCandidateId: editedMessage.candidates?.[editedMessage.selected ?? 0]?.id ?? null,
-                          expectCandidatesRevision: editedMessage.candidatesRevision ?? 0,
                       }
                     : messageDraft?.textExpectation;
             setMessageText(target.ref, target.id, draft ?? message, expectation);

@@ -672,7 +672,6 @@ describe("retained paragraph edits", () => {
                     expectBaseLength: "Opening\n\nNew ending".length,
                     expectBaseHash: textHash("Opening\n\nNew ending"),
                     expectCandidateId: null,
-                    expectCandidatesRevision: 0,
                 },
             },
         ]);
@@ -702,7 +701,6 @@ describe("retained paragraph edits", () => {
                     expectBaseLength: "Repeat\n\nEnding".length,
                     expectBaseHash: textHash("Repeat\n\nEnding"),
                     expectCandidateId: null,
-                    expectCandidatesRevision: 0,
                 },
             },
         ]);
@@ -741,7 +739,6 @@ describe("retained paragraph edits", () => {
                     expectBaseLength: "Opening\n\nMiddle\n\nEnding".length,
                     expectBaseHash: textHash("Opening\n\nMiddle\n\nEnding"),
                     expectCandidateId: null,
-                    expectCandidatesRevision: 0,
                 },
             },
         ]);
@@ -783,7 +780,6 @@ describe("retained paragraph edits", () => {
                         expectBaseLength: source.length,
                         expectBaseHash: textHash(source),
                         expectCandidateId: null,
-                        expectCandidatesRevision: 0,
                     },
                 },
             ]);
