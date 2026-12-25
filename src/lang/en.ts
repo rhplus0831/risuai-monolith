@@ -1582,7 +1582,7 @@ export const languageEnglish = {
         localNetworkMode: "Local network mode",
         localNetworkTimeoutSec: "Local network timeout (seconds)",
         ollamaContextHint:
-            "Ollama cuts the prompt at its own context size. To raise it, add options.num_ctx to Additional Parameters in the Preset tab and apply them to all models, which sends it to every connection.",
+            "Ollama cuts the prompt at its own context size. To raise it, use the context slider in Ollama's settings or start Ollama with OLLAMA_CONTEXT_LENGTH.",
         assumedCacheMinutes: "Assumed cache lifetime (minutes)",
         tokenPricing: {
             title: "Token prices",

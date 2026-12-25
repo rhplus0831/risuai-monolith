@@ -24,6 +24,8 @@ vi.mock("src/ts/process/prompt", () => ({ tokenizePreset: vi.fn(async () => 0) }
 
 import { get } from "svelte/store";
 import { changeLanguage, language } from "src/lang";
+import { languageEnglish } from "src/lang/en";
+import { languageKorean } from "src/lang/ko";
 import * as modelRegistry from "src/ts/model/modellist";
 import * as nanogpt from "src/ts/model/nanogpt";
 import * as auxRequests from "src/ts/network/auxFetch";
@@ -444,6 +446,11 @@ describe("the Connections tab", () => {
         settings.modelProfiles[1].modelId = "ollama-hosted";
         flushSync();
         expect(page.textContent).toContain(hint);
+        // A parameter for all connections would make the other providers refuse every request.
+        for (const { modelProfiles } of [languageEnglish, languageKorean]) {
+            expect(modelProfiles.ollamaContextHint).toContain("OLLAMA_CONTEXT_LENGTH");
+            expect(modelProfiles.ollamaContextHint).not.toContain("num_ctx");
+        }
     });
 
     it("edits profile flags while keeping stored cache and pool flags hidden and intact", () => {

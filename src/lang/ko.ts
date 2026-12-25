@@ -1579,7 +1579,7 @@ export const languageKorean = {
         localNetworkMode: "로컬 네트워크 모드",
         localNetworkTimeoutSec: "로컬 네트워크 제한 시간 (초)",
         ollamaContextHint:
-            "Ollama는 자체 컨텍스트 크기를 넘는 프롬프트를 잘라냅니다. 크기를 늘리려면 프리셋 탭의 추가 파라미터에 options.num_ctx를 추가하고 모든 모델 슬롯에 공통 적용해 주세요(모든 연결에 전송됩니다).",
+            "Ollama는 자체 컨텍스트 크기를 넘는 프롬프트를 잘라냅니다. 크기를 늘리려면 Ollama 설정의 컨텍스트 슬라이더를 조절하거나 OLLAMA_CONTEXT_LENGTH를 지정해 Ollama를 실행해 주세요.",
         assumedCacheMinutes: "예상 캐시 유지 시간 (분)",
         tokenPricing: {
             title: "토큰 단가",
