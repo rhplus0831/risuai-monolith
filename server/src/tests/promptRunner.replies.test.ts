@@ -729,6 +729,136 @@ describe("Half Streaming", () => {
     });
 });
 
+describe("usage and cost of a reply made by several requests", () => {
+    /** What the provider answers next: its text, and the prompt tokens and price it reports for it. */
+    let answers: { text: string; tokens?: number; usd?: number }[] = [];
+    /** The figures of `calls` requests with 10 answer tokens each, as the provider of this suite reports them. */
+    const figures = (tokens: number, usd: number, calls = 1) => ({
+        usage: {
+            inputTokens: tokens,
+            uncachedInputTokens: tokens,
+            cacheReadTokens: 0,
+            outputTokens: 10 * calls,
+            totalTokens: tokens + 10 * calls,
+            calls,
+            source: "provider" as const,
+            cacheReadReported: true,
+            providerCostUsd: usd,
+        },
+        cost: { totalUsd: usd, inputUsd: 0, cacheReadUsd: 0, outputUsd: 0, pricingSource: "provider" as const },
+    });
+    const seed = (extra: Partial<Parameters<typeof seedCharacter>[0]> = {}) =>
+        seedCharacter({
+            name: "Paid",
+            messages: [
+                { role: "user", chatId: "u", data: "Question." },
+                {
+                    role: "char",
+                    chatId: "r",
+                    data: "First part.",
+                    generationInfo: { model: "old", requestId: "first", ...figures(100, 0.01) },
+                },
+            ],
+            ...extra,
+        });
+    const lastInfo = async (chaId: string) => (await readChat(chaId)).data.message.at(-1).generationInfo;
+    let providers: Record<string, unknown>;
+    beforeEach(async () => {
+        providers = (await single("providers")).data;
+        await patchProviders({
+            useStreaming: true,
+            halfStreaming: false,
+            autoContinueChat: false,
+            inlayErrorResponse: false,
+            banCharacterset: ["Cyrl"],
+            requestRetrys: 0,
+        });
+        providerState.respond = ({ body }) => {
+            const { text, tokens, usd } = answers.shift()!;
+            const usage = tokens !== undefined && {
+                prompt_tokens: tokens,
+                completion_tokens: 10,
+                total_tokens: tokens + 10,
+                prompt_tokens_details: { cached_tokens: 0 },
+                cost: usd,
+            };
+            if (!body.stream) {
+                return {
+                    json: { choices: [{ message: { role: "assistant", content: text } }], ...(usage && { usage }) },
+                };
+            }
+            const frames = [{ choices: [{ delta: { content: text } }] }, ...(usage ? [{ choices: [], usage }] : [])];
+            return { sse: [...frames.map((frame) => `data: ${JSON.stringify(frame)}\n\n`), "data: [DONE]\n\n"] };
+        };
+    });
+    afterEach(async () => {
+        providerState.respond = null;
+        await patchProviders(providers);
+    });
+
+    it.each([true, false])("adds a Continue to what the reply already holds (streaming: %s)", async (useStreaming) => {
+        await patchProviders({ useStreaming });
+        const chaId = await seed();
+        answers = [{ text: " Second part.", tokens: 200, usd: 0.02 }, { text: " Third part." }];
+        expect((await job("continue", chaId)).terminal).toMatchObject({ type: "done" });
+        const info = await lastInfo(chaId);
+        expect(info).toMatchObject(figures(300, 0.03, 2));
+        expect(info.requestId).not.toBe("first");
+        // A request without reported figures takes nothing away.
+        expect((await job("continue", chaId)).terminal).toMatchObject({ type: "done" });
+        expect(texts(await readChat(chaId)).at(-1)).toBe("char:First part. Second part. Third part.");
+        expect(await lastInfo(chaId)).toMatchObject(figures(300, 0.03, 2));
+    });
+
+    it.each([true, false])(
+        "counts every auto-continue round, also one that fails after it was paid (streaming: %s)",
+        async (useStreaming) => {
+            await patchProviders({ useStreaming, autoContinueChat: true });
+            const chaId = await seed({ messages: [{ role: "user", chatId: "u", data: "Question." }] });
+            answers = [
+                { text: "Not finished", tokens: 100, usd: 0.01 },
+                { text: " and still not", tokens: 200, usd: 0.02 },
+                { text: " Привет.", tokens: 400, usd: 0.04 },
+            ];
+            const { terminal } = await job("send", chaId);
+            expect(terminal).toMatchObject({ type: "error", stage: "request" });
+            expect(answers).toEqual([]);
+            const info = await lastInfo(chaId);
+            expect(info).toMatchObject(figures(700, 0.07, 3));
+            expect(info.requestId).toEqual(expect.any(String));
+        },
+    );
+
+    it.each([
+        ["whole", { useStreaming: false }],
+        ["quietly streamed", { useStreaming: false, halfStreaming: true }],
+    ])("counts a %s answer that was dropped and asked for again", async (_name, settings) => {
+        await patchProviders({ ...settings, requestRetrys: 1 });
+        const chaId = await seed({ messages: [{ role: "user", chatId: "u", data: "Question." }] });
+        answers = [
+            { text: "Привет.", tokens: 100, usd: 0.01 },
+            { text: "Hello.", tokens: 200, usd: 0.02 },
+        ];
+        expect((await job("send", chaId)).terminal).toMatchObject({ type: "done" });
+        expect(texts(await readChat(chaId)).at(-1)).toBe("char:Hello.");
+        expect(await lastInfo(chaId)).toMatchObject(figures(300, 0.03, 2));
+    });
+
+    it("keeps the figures of a reply whose emotion picture is chosen by another request", async () => {
+        const chaId = await seed({
+            messages: [{ role: "user", chatId: "u", data: "Question." }],
+            extra: { viewScreen: "emotion", emotionImages: [["happy", "assets/happy.png"]] },
+        });
+        answers = [
+            { text: "Hello.", tokens: 100, usd: 0.01 },
+            { text: "happy", tokens: 5, usd: 0.001 },
+        ];
+        expect((await job("send", chaId)).terminal).toMatchObject({ type: "done" });
+        expect(answers).toEqual([]);
+        expect(await lastInfo(chaId)).toMatchObject({ ...figures(100, 0.01), requestId: expect.any(String) });
+    });
+});
+
 describe("isolated reply alternatives", () => {
     let providers: Record<string, unknown>;
     let media: Record<string, unknown>;

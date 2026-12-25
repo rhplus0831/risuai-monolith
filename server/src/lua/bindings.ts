@@ -61,7 +61,7 @@ import {
 } from "../jobs/jobScope.ts";
 import { messages as llmMessages } from "../llm/messages.ts";
 import { requestChatDataOuter } from "../llm/outer.ts";
-import { type requestDataResponse, resolveServerFallbackProfileId } from "../llm/request.ts";
+import { type JobRequestInfo, type requestDataResponse, resolveServerFallbackProfileId } from "../llm/request.ts";
 import type { JobRequestSpec, LlmRequests } from "../llm/requests.ts";
 import { mainModelTakesImages, tokenScopeFor } from "../llm/settings.ts";
 import { markDisplayFallback, recordDisplayKey, type DisplayReadTracker } from "../prompt/transformCache.ts";
@@ -291,13 +291,20 @@ export type LuaBindingServices = {
      * A request of the job, recorded as `source` made it (and for `messageId`, where known).
      * An absent `toolSet` lists tools; a prepared set, including null for no registry, is reused.
      * `resent`: this call re-sends a rejected reply, so the job's retry count rises when it goes out.
+     * `requests` collects each attempt's request, also one whose answer was dropped for another.
      */
     request(
         arg: RequestArgs,
         mode: ModelModeExtended,
         ctx: HostContext,
         source: RequestSource,
-        meta?: { messageId?: string; toolSet?: JobToolSet | null; resent?: true; disableFallback?: boolean },
+        meta?: {
+            messageId?: string;
+            toolSet?: JobToolSet | null;
+            resent?: true;
+            disableFallback?: boolean;
+            requests?: JobRequestInfo[];
+        },
     ): Promise<requestDataResponse>;
     /**
      * The `generateImage` callback for `characterId`: the stored inlay's id, or null when the tab could
@@ -1258,7 +1265,7 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
         mode: ModelModeExtended,
         ctx: HostContext,
         source: RequestSource,
-        meta?: { messageId?: string; toolSet?: JobToolSet | null; resent?: true },
+        meta?: Parameters<LuaBindingServices["request"]>[4],
     ): Promise<requestDataResponse> =>
         runRequest(arg, mode, ctx, source, meta).catch((error: unknown) => {
             throw markFailure(error, { stage: "request" });
@@ -1269,7 +1276,7 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
         mode: ModelModeExtended,
         ctx: HostContext,
         source: RequestSource,
-        meta?: { messageId?: string; toolSet?: JobToolSet | null; resent?: true; disableFallback?: boolean },
+        meta?: Parameters<LuaBindingServices["request"]>[4],
     ): Promise<requestDataResponse> => {
         if (job.hooks.pluginsWithheld && !arg.previewBody) {
             // The creating tab withheld a plugin, so this request would run without that plugin's
@@ -1333,6 +1340,11 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
             },
         };
         const fallbackProfileId = meta?.disableFallback ? undefined : resolveServerFallbackProfileId(db, mode, arg);
+        const runInJob = async (spec: JobRequestSpec) => {
+            const response = await deps.llm.runInJob(spec);
+            if (response.request) meta?.requests?.push(response.request);
+            return response;
+        };
         return requestChatDataOuter(arg, mode, {
             db,
             signal,
@@ -1342,7 +1354,7 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
             ...(requestTrigger ? { requestTrigger } : {}),
             isFatal: (error) => error instanceof LuaJobFatalError || fatalError !== null || signal.aborted,
             attempt: (attemptArg) =>
-                deps.llm.runInJob({
+                runInJob({
                     jobId: job.id,
                     reportRetry,
                     loaded: scope.request,

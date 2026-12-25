@@ -543,6 +543,25 @@ describe("a job's MCP tools (runInJob)", () => {
         await text.registry.dispose();
     });
 
+    it("names what the finished exchanges used when a later tool call ends the request", async () => {
+        const records = makeRecords();
+        const { registry } = harness(records, () =>
+            json({
+                choices: [{ message: { role: "assistant", content: "", tool_calls: [toolCall("echo", {})] } }],
+                usage: { prompt_tokens: 2_000, completion_tokens: 500 },
+            }),
+        );
+        const { tools } = jobTools({
+            call: async () => {
+                throw new Error("The mcpTool callback failed (barrier): stale");
+            },
+        });
+        const response = await registry.runInJob(spec(records, tools).spec);
+        expect(response.type).toBe("fail");
+        expect(response.request?.usage?.()).toMatchObject({ inputTokens: 2_000, outputTokens: 500 });
+        await registry.dispose();
+    });
+
     it.each([
         {
             title: "a picture over 1 MB beside a caption",

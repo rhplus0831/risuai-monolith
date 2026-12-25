@@ -1,5 +1,5 @@
 import type { Context, Hono, MiddlewareHandler } from "hono";
-import type { Chat, Message, MessageCandidate, ModelProfile } from "../../../shared/database.ts";
+import type { Chat, Message, MessageCandidate, MessageGenerationInfo, ModelProfile } from "../../../shared/database.ts";
 import { calculateGenerationCost, matchReverseProxyProfileRates } from "../../../shared/llm/pricing.ts";
 import { reportsCacheRead } from "../../../shared/llm/usage.ts";
 import {
@@ -106,6 +106,13 @@ function buildChatSnapshotsResponse(
         }
         return calculateGenerationCost(row.snapshotModelId ?? row.generationModel, usage) ?? null;
     };
+    /** What a reply holds, else what its request's snapshot does. */
+    const paidFor = (info: MessageGenerationInfo | undefined, snap: PromptSnapshotSummary) => {
+        const usage = info?.usage ?? snap.usage;
+        const { modelId: snapshotModelId, provider, endpoint } = snap;
+        const model = { snapshotModelId, generationModel: info?.model ?? null, provider, endpoint };
+        return { usage, cost: info?.cost ?? snap.cost ?? priceRow(model, usage) };
+    };
     const messages = Array.isArray(chat?.message) ? chat.message : [];
     const messageById = new Map<string, { message: Message; index: number }>();
     const candidateByRequestId = new Map<string, MessageCandidate>();
@@ -156,20 +163,8 @@ function buildChatSnapshotsResponse(
 
         if (matchedSnap) {
             includedRequestIds.add(matchedSnap.requestId);
-            const usage = gen?.usage ?? matchedSnap.usage;
             const modelId = matchedSnap.modelId ?? gen?.model ?? null;
-            const cost =
-                gen?.cost ??
-                matchedSnap.cost ??
-                priceRow(
-                    {
-                        snapshotModelId: matchedSnap.modelId,
-                        generationModel: gen?.model ?? null,
-                        provider: matchedSnap.provider,
-                        endpoint: matchedSnap.endpoint,
-                    },
-                    usage,
-                );
+            const paid = paidFor(gen, matchedSnap);
             const exactRequestMatch = Boolean(gen?.requestId && matchedSnap.requestId === gen.requestId);
             const uniqueLegacyMatch = !gen?.requestId && (!msgId || (byMessageId.get(msgId)?.length ?? 0) === 1);
             const matchedContext =
@@ -183,12 +178,12 @@ function buildChatSnapshotsResponse(
                 messageIndex: i,
                 replyPreview: previewOf(msg.data),
                 modelId,
-                usage,
-                cost,
+                // A row is one request, while a continued reply holds the sum of several.
+                ...(exactRequestMatch ? paidFor({ model: gen?.model }, matchedSnap) : paid),
                 cachePlacement,
             };
             collected.push(entry);
-            liveItems.push(entry);
+            liveItems.push({ ...entry, ...paid });
         } else if (gen?.usage || gen?.cost || gen?.model) {
             const usage = gen.usage ?? null;
             const modelId = gen.model ?? null;

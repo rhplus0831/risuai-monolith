@@ -48,7 +48,8 @@ logging and the traffic meter. Choose the data source by what you need.
   (`reverse_proxy`) requests by `profileId` via `reverseProxyProfilePrices` over `modelProfiles`; valid input+output
   rates record `pricingSource: "custom"` over `providerCostUsd`, while unpriced ones skip catalog estimation. The
   snapshot chat list keeps stored `cost` and prices uncosted `reverse_proxy` rows via `matchReverseProxyProfileRates`,
-  leaving ambiguous multi-rate matches uncosted.
+  leaving ambiguous multi-rate matches uncosted. A row shows its own request's figures, while the totals take each
+  reply's sum over its requests.
 - `shared/promptCacheDiff.ts` `analyzePromptCacheDiff` finds where a request's body first differs from the last one's.
   It reports `context_trimmed` only if the segments at the first difference are both turns. If a model, tools or system
   segment differs first, that is the cause even when turns were dropped too.

@@ -111,8 +111,13 @@ import {
     loadRunScope,
 } from "../jobs/runSetup.ts";
 import { messages } from "../llm/messages.ts";
-import { reportsCacheRead } from "../../../shared/llm/usage.ts";
-import { assumedCacheTtlMs, mainDynamicCompactionPolicy, resolveJobRequestModel } from "../llm/request.ts";
+import { type GenerationFigures, reportsCacheRead, sumFigures } from "../../../shared/llm/usage.ts";
+import {
+    assumedCacheTtlMs,
+    type JobRequestInfo,
+    mainDynamicCompactionPolicy,
+    resolveJobRequestModel,
+} from "../llm/request.ts";
 import { JobRequestError } from "../llm/requests.ts";
 import { mainModelOf, mainModelTakesImages, tokenScopeFor } from "../llm/settings.ts";
 import { serializeToolSchemas } from "../llm/toolSchemas.ts";
@@ -1065,8 +1070,15 @@ async function runSpeaker(arg: {
     let generation: Generation | null = null;
     let continuingStream = false;
     let generationInfo: MessageGenerationInfo | undefined;
-    // Set only when the tail finishes timing, and kept for a retry of the final write.
+    // Set once an answer is kept, again when the tail finishes timing, and kept for a retry of the final write.
     let finalGenerationInfo: MessageGenerationInfo | undefined;
+    /** What a continued reply had cost before this round. */
+    let held: GenerationFigures = {};
+    /** Every request sent for this reply. A dropped or failed answer was paid too. */
+    const requests: JobRequestInfo[] = [];
+    /** What the reply has cost so far. Writes set this sum and never add to a stored one, so a retry counts once. */
+    const figures = () =>
+        sumFigures([held, ...requests.map(({ usage, cost }) => ({ usage: usage?.(), cost: cost?.() }))]);
     let memoryTask: MemoryTaskHandOff | undefined;
     let memoryVectorWarm: MemoryTaskBase | undefined;
     const reroll = arg.rerollMessageId;
@@ -1216,7 +1228,7 @@ async function runSpeaker(arg: {
             message.saying = currentChar.chaId;
         }
         if (generationInfo) {
-            message.generationInfo = generationInfo;
+            message.generationInfo = { ...generationInfo, ...figures() };
         }
         writeOwn([{ op: "append", messages: [message], anchor: { end: true } }]);
         return { type: "stop" };
@@ -1346,10 +1358,11 @@ async function runSpeaker(arg: {
             generation.final = true;
             return;
         }
+        const info = { ...(finalGenerationInfo ?? stored.generationInfo), ...figures() };
         let message: Message = structuredClone({
             ...stored,
             data: text ?? partialImages?.() ?? stored.data,
-            ...(finalGenerationInfo ? { generationInfo: finalGenerationInfo } : {}),
+            ...(Object.keys(info).length > 0 ? { generationInfo: info } : {}),
         });
         if (continuingStream) message.time = Date.now();
         const rollback = !!previousCandidate && (failed || noReply || job.signal.aborted || message.data.length === 0);
@@ -1506,6 +1519,7 @@ async function runSpeaker(arg: {
                 return { type: "stop" };
             }
             setup.check();
+            held = sumFigures([initialTarget.generationInfo]);
             writeOwn([{ op: "begin", id: continueMessageId, generationId }]);
             generation = { messageId: continueMessageId, generationId, seq: 0, final: false };
             job.emit({
@@ -1965,6 +1979,7 @@ async function runSpeaker(arg: {
                 // The reply's message: a continue's own, else the one the reply is appended as.
                 {
                     messageId: generation?.messageId ?? generationId,
+                    requests,
                     ...(toolSet !== undefined ? { toolSet } : {}),
                     ...(resent ? { resent: true as const } : {}),
                 },
@@ -2198,6 +2213,10 @@ async function runSpeaker(arg: {
             }
             req = await requestReply(true);
         }
+        // The answer is kept: every later write names its request, so a crash or a failing hook loses no figure.
+        if (req.request) generationInfo.requestId = req.request.id;
+        Object.assign(generationInfo, figures());
+        finalGenerationInfo = structuredClone(generationInfo);
 
         // The placement states are committed only after the model response succeeded, by a send.
         const replyCommits =
@@ -2731,15 +2750,6 @@ async function runSpeaker(arg: {
         }
         const stage4Start = Date.now();
         const finalizeWithTimings = () => {
-            if (req?.request) {
-                generationInfo!.requestId = req.request.id;
-                const usage = req.request.usage?.();
-                if (usage) {
-                    generationInfo!.usage = usage;
-                    const cost = req.request.cost?.();
-                    if (cost) generationInfo!.cost = cost;
-                }
-            }
             if (generationInfo!.stageTiming) {
                 generationInfo!.stageTiming.stage1 = stageTimings.stage1Duration;
                 generationInfo!.stageTiming.stage2 = stageTimings.stage2Duration;

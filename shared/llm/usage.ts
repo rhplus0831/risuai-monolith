@@ -239,6 +239,25 @@ export function mergeTokenUsages(usages: readonly MessageTokenUsage[]): MessageT
     };
 }
 
+/** What one request, or several together, used and cost; a part nobody reported is absent. */
+export type GenerationFigures = { usage?: MessageTokenUsage; cost?: MessageGenerationCost };
+
+/** Rounded as a single cost is, so a sum of sums stays exact. The later cost names the price source. */
+function addCosts(a: MessageGenerationCost, b: MessageGenerationCost): MessageGenerationCost {
+    const sum = { ...a, ...b };
+    for (const key of ["totalUsd", "inputUsd", "cacheReadUsd", "cacheWriteUsd", "outputUsd", "savedUsd"] as const) {
+        if (sum[key] !== undefined) sum[key] = Math.round(((a[key] ?? 0) + (b[key] ?? 0)) * 1e9) / 1e9;
+    }
+    return sum;
+}
+
+/** Adds up figures. A malformed part adds nothing: a stored sum must pass the validators below. */
+export function sumFigures(parts: readonly (Readonly<GenerationFigures> | undefined)[]): GenerationFigures {
+    const usage = mergeTokenUsages(parts.map((part) => part?.usage).filter(isMessageTokenUsage));
+    const costs = parts.map((part) => part?.cost).filter(isMessageGenerationCost);
+    return { ...(usage ? { usage } : {}), ...(costs.length > 0 ? { cost: costs.reduce(addCosts) } : {}) };
+}
+
 /**
  * Fraction of input tokens served from prompt cache in `[0, 1]`, or `null` when input is zero or the provider
  * reported no cache read count (`cacheReadReported`).

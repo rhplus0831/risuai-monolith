@@ -1676,9 +1676,9 @@ export interface MessageGenerationInfo {
     inputTokens?: number;
     outputTokens?: number;
     maxContext?: number;
-    /** Measured provider token usage (including cached and thinking/reasoning tokens). */
+    /** Measured provider token usage (including cached and thinking/reasoning tokens), summed over the reply's requests. */
     usage?: MessageTokenUsage;
-    /** Estimated or provider-reported USD cost snapshot computed at generation time. */
+    /** Estimated or provider-reported USD cost snapshot computed at generation time, summed likewise. */
     cost?: MessageGenerationCost;
     /** How the request spent the context (`shared/contextReport.ts`); read through `parseContextReport`. */
     context?: ContextReport;

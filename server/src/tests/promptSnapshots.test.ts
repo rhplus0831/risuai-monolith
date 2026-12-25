@@ -9,7 +9,12 @@ import type { ModelProfile } from "../../../shared/database.ts";
 import { LLMFormat } from "../../../shared/llm.ts";
 import { calculateGenerationCost } from "../../../shared/llm/pricing.ts";
 import { normalizeModelProfile } from "../../../shared/presets.ts";
-import { parseAnthropicUsage, parseGeminiUsageMetadata, parseOpenAIUsage } from "../../../shared/llm/usage.ts";
+import {
+    parseAnthropicUsage,
+    parseGeminiUsageMetadata,
+    parseOpenAIUsage,
+    sumFigures,
+} from "../../../shared/llm/usage.ts";
 import {
     extractPromptSnapshotCachePlacement,
     PROMPT_SNAPSHOTS_CHAT_PATH,
@@ -299,6 +304,49 @@ describe("server/src/data/promptSnapshots", () => {
         expect(delRes.status).toBe(204);
         expect(snapshots.get("req-turn-2")).toBeNull();
 
+        snapshots.close();
+    });
+
+    it("shows each request's own figures in its row while the totals count a continued reply once", async () => {
+        const snapshots = createPromptSnapshots({ filePath: tempFile("prompt-snapshots.sqlite") });
+        const request = (requestId: string, promptTokens: number, cost: number) => {
+            const usage = parseOpenAIUsage({ prompt_tokens: promptTokens, completion_tokens: 100, cost })!;
+            const paid = { usage, cost: calculateGenerationCost("custom-m", usage)! };
+            const place = { jobId: null, chaId: "char-1", chatId: "chat-1", messageId: "m-1" };
+            snapshots.begin({ requestId, ...place, createdAt: promptTokens });
+            snapshots.setUsage(requestId, paid.usage, paid.cost);
+            return paid;
+        };
+        const held = sumFigures([request("req-first", 1_000, 0.01), request("req-continue", 2_000, 0.02)]);
+        const fakeChat = {
+            id: "chat-1",
+            name: "Chat 1",
+            message: [
+                {
+                    role: "char",
+                    chatId: "m-1",
+                    data: "Reply and its continuation",
+                    generationInfo: { model: "custom-m", requestId: "req-continue", ...held },
+                },
+            ],
+        };
+        const app = new Hono<AppEnv>();
+        registerPromptSnapshotRoutes(app, {
+            snapshots,
+            store: { readChatSource: () => ({ data: fakeChat }) } as never,
+            modelProfiles: () => null,
+            auth: { checkAuth: async () => null } as never,
+            limiter: async (_c, next) => next(),
+            shuttingDown: () => false,
+        });
+        const body = (await (
+            await app.request(`${PROMPT_SNAPSHOTS_CHAT_PATH}/char-1/chat-1`)
+        ).json()) as ChatPromptSnapshotsResponse;
+        expect(body.items.map((item) => [item.requestId, item.usage?.inputTokens, item.cost?.totalUsd])).toEqual([
+            ["req-first", 1_000, 0.01],
+            ["req-continue", 2_000, 0.02],
+        ]);
+        expect(body.totals).toMatchObject({ turns: 1, turnsWithUsage: 1, inputTokens: 3_000, totalUsd: 0.03 });
         snapshots.close();
     });
 

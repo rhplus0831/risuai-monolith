@@ -1174,6 +1174,13 @@ export function createLlmRequests(options: LlmRequestsOptions) {
             };
             return attemptedTool || controller.signal.aborted ? withNoFallback(result) : result;
         };
+        const usageAccessor = () => tracker.getUsage();
+        const costAccessor = () => tracker.getCost(spec.loaded.db.aiModel);
+        const jobRequestInfo = (providerCode: string | null) =>
+            Object.defineProperties({ id, providerCode } as NonNullable<requestDataResponse["request"]>, {
+                usage: { value: usageAccessor, enumerable: false },
+                cost: { value: costAccessor, enumerable: false },
+            });
         /** `failed`, then the cleanup; the provider code is read once the captures are flushed. */
         const failedAndFinalized = (error: unknown): requestDataResponse => {
             let result: requestDataResponse;
@@ -1183,7 +1190,7 @@ export function createLlmRequests(options: LlmRequestsOptions) {
             } finally {
                 finalize();
             }
-            return preserveNoFallback(result, { ...result, request: { id, providerCode: tracker.providerCode() } });
+            return preserveNoFallback(result, { ...result, request: jobRequestInfo(tracker.providerCode()) });
         };
         let response: requestDataResponse;
         try {
@@ -1197,13 +1204,6 @@ export function createLlmRequests(options: LlmRequestsOptions) {
             }
             return failedAndFinalized(controller.signal.reason);
         }
-        const usageAccessor = () => tracker.getUsage();
-        const costAccessor = () => tracker.getCost(spec.loaded.db.aiModel);
-        const jobRequestInfo = (providerCode: string | null) =>
-            Object.defineProperties({ id, providerCode } as NonNullable<requestDataResponse["request"]>, {
-                usage: { value: usageAccessor, enumerable: false },
-                cost: { value: costAccessor, enumerable: false },
-            });
         if (response.type !== "streaming") {
             if (response.type === "fail") {
                 tracker.settle("error", redactor.text(response.result));
