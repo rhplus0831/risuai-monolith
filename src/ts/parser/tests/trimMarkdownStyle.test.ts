@@ -394,6 +394,54 @@ describe("trimMarkdown style handling", () => {
         expect(parse(trimMarkdown(`<style>${css}</style>`)).textContent).toBe(expected);
     });
 
+    // A font counts for the whole page, so it could draw other words into the app's buttons and dialogs.
+    describe("fonts under a name that the app's own text uses", () => {
+        const face = (family: string) => `@font-face{font-family:${family};src:url(data:font/ttf;base64,AA)}`;
+        const kept = (css: string) => parse(trimMarkdown(`<style>.a{color:red}${css}</style>`)).textContent;
+        const root = document.documentElement;
+        const use = (fonts: string) => root.style.setProperty("--risu-font-family", fonts);
+        beforeEach(() => use('Arial, "Times New Roman", My  Font'));
+        afterEach(() => use(""));
+
+        it.each([
+            face("Arial"),
+            face('"ARIAL"'),
+            face("Times   New Roman"),
+            face('"Time\u017f New Roman"'),
+            face("\\4dy Font"),
+            `@media all{${face("Arial")}}`,
+            `@page a;${face("Arial")}`,
+            "@font-face{src:a(});font-family:Arial}",
+            // A browser ends a string at the line break, and with it finds no end of the rule, or an earlier one.
+            '@font-face{font-family:Arial;x:"\n"}',
+            '@font-face{x:"\n;font-family:Arial}"}',
+            // For css-tools the rule ends inside the brackets, and the rest of it is the name of the next at-rule.
+            "@media all{@font-face{x:[}@media ];font-family:Arial}@media all{.z{c:d}}}",
+            "@media all{@media all{@font-face{x:({)}@media });font-family:Arial}@media all{.z{c:d}}}}",
+        ])("drops %s", (css) => {
+            expect(kept(css)?.toLowerCase()).not.toContain("font-family");
+            expect(kept(css)).toContain(".chattext .x-risu-a{color:red;}");
+        });
+
+        it("keeps other fonts, and what a card says about its own text", () => {
+            const css = `${face("Mine;font-family:Arial")}${face('"Arial Black"')}${face("'My Font 2'")}.b{font-family:Arial}`;
+            expect(kept(css)?.match(/font-family:[^;]*/g)).toEqual([
+                "font-family:Mine",
+                'font-family:"Arial Black"',
+                "font-family:'My Font 2'",
+                "font-family:Arial",
+            ]);
+        });
+
+        it("goes by the font that the app uses now, and by Arial without a setting", () => {
+            use("Verdana");
+            expect(kept(face("Arial"))).toContain("font-family:Arial");
+            expect(kept(face("Verdana"))).not.toContain("font-family");
+            use("");
+            expect(kept(face("Arial"))).not.toContain("font-family");
+        });
+    });
+
     it("keeps risu-form and its inputs while stripping submit handlers and javascript actions", () => {
         const body = parse(
             trimMarkdown(`<form risu-form="survey" onsubmit="alert(1)" action="javascript:alert(2)">

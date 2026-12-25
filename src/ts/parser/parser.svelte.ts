@@ -81,7 +81,7 @@ import { assetExtension, assetMimeType } from "../../../shared/assetMime.ts";
 import cssSelectorParser from "postcss-selector-parser";
 import {
     checkCssStatementStrings,
-    checkCssScope,
+    confineCss,
     hasCssImageUrlValue,
     replaceStyleBlocks,
     withoutBackgroundUrls,
@@ -1943,7 +1943,10 @@ onCssImportPolicyChange(() => {
 /** Scopes post-CBS CSS; successful strings use an LRU bounded by entries and UTF-16 key/value bytes. */
 function scopeCss(text: string): string {
     const hideImages = !!settings.ui.hideAllImages;
-    const key = (hideImages ? "1:" : "0:") + text;
+    // Set by `updateTextThemeAndCSS`, else Arial (`src/styles.css`). Asking for the computed style costs a recalculation.
+    const appFonts = () => document.documentElement.style.getPropertyValue("--risu-font-family") || "Arial";
+    const fonts = /@[f\\]/i.test(text) ? appFonts() : "";
+    const key = `${hideImages}:${fonts}:${text}`;
     const hosts = currentCssImportHosts();
     const cached = scopedCssCache.get(key);
     if (cached !== undefined) {
@@ -1963,11 +1966,7 @@ function scopeCss(text: string): string {
             return decoded ? [decoded] : [];
         });
     }
-    const scoped = css.stringify(ast, {
-        indent: "",
-        compress: true,
-    });
-    checkCssScope(scoped);
+    const scoped = confineCss(css.stringify(ast, { indent: "", compress: true }), fonts);
     const blockedHosts = [...blocked.values()];
     for (const { host, url } of blockedHosts) recordBlockedCssImport(host, url);
     const size =

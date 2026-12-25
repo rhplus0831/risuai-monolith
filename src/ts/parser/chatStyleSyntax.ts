@@ -250,10 +250,18 @@ function isScoped(selectors: CssToken[]): boolean {
 /**
  * Throws unless every rule a browser finds in scoped CSS stays inside the messages. css-tools ends names and blocks
  * elsewhere in `@page a;button{...}` or `.a{body:has(&) button{...}}`, and those selectors never got the scope.
+ * Takes the name off each `@font-face` that uses one of `fonts`, the font list of the app's own text. A font counts for
+ * the whole page, so it could draw other words into the app's buttons and dialogs.
  */
-export function checkCssScope(text: string): void {
+export function confineCss(text: string, fonts: string): string {
+    // In upper case, because browsers also match letters like the long s, which is an s only there.
+    const family = (tokens: Iterable<CssToken>) =>
+        Array.from(tokens, ({ value = "" }) => value.toLowerCase().toUpperCase()).join(" ");
+    const own = fonts.split(",").map((font) => family(cssTokens(font)));
+    let kept = "";
+    let from = 0;
     /** `rule`: a scoped rule. Whatever nests in it is relative to it, unless it names its parent with `&`. */
-    const blocks: ("group" | "rule" | "keyframes")[] = [];
+    const blocks: ("group" | "rule" | "keyframes" | "font-face")[] = [];
     const brackets: string[] = [];
     /** Since the last semicolon or brace, without what brackets hold. */
     let statement: CssToken[] = [];
@@ -263,16 +271,24 @@ export function checkCssScope(text: string): void {
         const inside = brackets.length > 0;
         parent ||= mark === "&";
         if (inside && mark === brackets.at(-1)) brackets.pop();
-        else if (mark === "(" || mark === "[") brackets.push(mark === "(" ? ")" : "]");
+        else if (mark === "(") brackets.push(")");
+        else if (mark === "[") brackets.push("]");
+        else if (mark === "{" && inside) brackets.push("}");
         if (inside) continue;
         const block = blocks.at(-1) ?? "group";
         const at = statement[0]?.type === "at" ? statement[0].value! : undefined;
+        if (block === "font-face" && /[;}]/.test(mark) && statement[0]?.value === "font-family") {
+            if (own.includes(family(statement.slice(2)))) {
+                kept += text.slice(from, statement[0].start);
+                from = token.start;
+            }
+        }
         if (mark === "{") {
             if (block === "rule" ? parent : block === "group" && at === undefined && !isScoped(statement))
                 throw new Error("CSS rule outside the message");
-            blocks.push(
-                at?.endsWith("keyframes") ? "keyframes" : at !== undefined || block !== "group" ? block : "rule",
-            );
+            if (at?.endsWith("keyframes")) blocks.push("keyframes");
+            else if (at === "font-face") blocks.push(at);
+            else blocks.push(at !== undefined || block !== "group" ? block : "rule");
         } else if (mark === "}" && blocks.length > 0) blocks.pop();
         else if (mark !== ";" || (blocks.length === 0 && at === undefined)) {
             statement.push(token);
@@ -281,6 +297,7 @@ export function checkCssScope(text: string): void {
         statement = [];
         parent = false;
     }
+    return kept + text.slice(from);
 }
 
 /**
