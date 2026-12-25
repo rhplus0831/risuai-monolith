@@ -64,6 +64,13 @@ export function messageEditorReplyKey(ref: ChatRef | null, messageId: string | u
     return replyKey(candidate, generation);
 }
 
+/** The save names the reroll that this reply is now: a reply without any becomes the first one of them. */
+function assignReply(entry: DraftEntry, reply: string | null) {
+    entry.reply = reply;
+    const [candidate]: [string | null] = JSON.parse(reply ?? "[null]");
+    if (entry.draft.textExpectation) entry.draft.textExpectation.expectCandidateId = candidate;
+}
+
 function resolveEditorKind(ref: ChatRef, messageId: string | undefined, kind: EditorKind): EditorKind {
     if (kind !== "message" || !messageId) return kind;
     const message = heldMessageById(ref, messageId);
@@ -79,7 +86,7 @@ function resolveEditorKind(ref: ChatRef, messageId: string | undefined, kind: Ed
         if (original && original.owner === chatOwnerToken(ref.chaId) && !drafts.has(firstKey)) {
             drafts.delete(oldKey);
             original.kind = firstKind;
-            original.reply = replyKey(first.id, generation);
+            assignReply(original, replyKey(first.id, generation));
             drafts.set(firstKey, original);
         }
     }
@@ -118,7 +125,8 @@ function followContinue(entry: DraftEntry) {
     const next = partial || message.role !== "char" ? kind : messageKind(reply);
     if (next !== kind && drafts.has(keyOf(ref, messageId, next))) return;
     drafts.delete(keyOf(ref, messageId, kind));
-    drafts.set(keyOf(ref, messageId, next), Object.assign(entry, { kind: next, reply, source: message.data }));
+    drafts.set(keyOf(ref, messageId, next), Object.assign(entry, { kind: next, source: message.data }));
+    assignReply(entry, reply);
     // The paragraph goes into the text as it is when its window opens again, so its save expects that text.
     if (partial) draft.textExpectation = undefined;
 }
@@ -281,7 +289,7 @@ function holdEditorDraft(
     const entry = drafts.get(keyOf(ref, messageId, kind))!;
     const retention = (entry.retention ??= { holders: 0, lastWrite: ++writeSequence });
     retention.holders++;
-    entry.reply = reply;
+    assignReply(entry, reply);
     // An untouched reopen keeps matching against the source where the user last typed.
     if (entry.selection) draft.base = entry.selection.text;
     entry.selection ??= selection;

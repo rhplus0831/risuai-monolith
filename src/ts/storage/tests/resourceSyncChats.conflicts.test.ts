@@ -985,6 +985,38 @@ describe("a text edit of a reply with rerolls", () => {
         },
     );
 
+    it.each([false, true])(
+        "is saved from an editor opened before the reply had rerolls, once the first is shown again (saw it run: %s)",
+        async (running) => {
+            const { fake, sync, chat } = await boot();
+            const { findMessageEditorDraft } = await import("../messageEditorDrafts.svelte");
+            await openEditor();
+            const receive = (...streaming: { messageId: string; generationId: string; seq: number }[]) =>
+                chat.acceptRemoteChat({
+                    ...fake.chat("c", "k")!,
+                    streaming,
+                    readStamp: chat.issueChatReadStamp(),
+                });
+            if (running) {
+                receive({ messageId: "c", generationId: "reroll", seq: 0 });
+                await vi.advanceTimersByTimeAsync(0);
+                expect(chat.isMessageLocked(refK, "c")).toBe(true);
+            }
+            write(fake, {
+                op: "patchMessage",
+                id: "c",
+                set: { data: "Third", candidates: [rerolls[0], rerolls[2]], selected: 1 },
+            });
+            receive();
+            chat.selectCandidate(refK, "c", "reroll-0");
+            if (running) await vi.advanceTimersByTimeAsync(0);
+            const editor = findMessageEditorDraft(refK, "c", "message");
+            chat.setMessageText(refK, "c", "C, edited", editor!.textExpectation);
+            expect(await sync.flushResources()).toEqual({ discarded: [], refused: [] });
+            expect(reply(fake)).toMatchObject({ data: "C, edited", selected: 0 });
+        },
+    );
+
     it("changes the reroll it was made on when this tab shows another one before the save", async () => {
         const { fake, sync, chat } = await boot(open);
         chat.setMessageText(refK, "c", "C, edited");

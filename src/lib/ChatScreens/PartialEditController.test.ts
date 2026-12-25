@@ -744,6 +744,30 @@ describe("retained paragraph edits", () => {
         ]);
     });
 
+    it("saves a paragraph typed before the reply had rerolls into the first of them", async () => {
+        const source = "Opening\n\nEnding";
+        const generationInfo = { generationId: "first" };
+        patchMessage(chatRef, "reply", { generationInfo });
+        const first = { chatRef, source, html: "<p>Opening</p><p>Ending</p>" };
+        const row = render(first);
+        await row.start("edit", { settle: false });
+        row.type("My opening");
+        await row.remove();
+
+        const candidates = [
+            { id: "first", data: source, generationInfo },
+            { id: "second", data: "Another reply" },
+        ];
+        patchMessage(chatRef, "reply", { candidates, selected: 0 });
+        const replacement = render(first);
+        await replacement.start("edit", { settle: false });
+        expect(replacement.textarea()?.value).toBe("My opening");
+        replacement.save();
+        expect(replacement.saved).toMatchObject([
+            { newData: "My opening\n\nEnding", textExpectation: { expectCandidateId: "first" } },
+        ]);
+    });
+
     it.each([
         { place: "first", index: 0, saved: "My words\n\nEnding, continued", changed: false },
         { place: "last", index: 1, saved: "Opening\n\nMy words", changed: true },
