@@ -52,6 +52,7 @@ const factories: BootFactories = {
     resourceSync() {
         return {
             unloadWarning: { active: false },
+            reloadUnattended: vi.fn<BootModules["resourceSync"]["reloadUnattended"]>(() => true),
             uninstallPluginWithStorage: vi.fn<BootModules["resourceSync"]["uninstallPluginWithStorage"]>(),
             captureCharacterTrash: vi.fn<BootModules["resourceSync"]["captureCharacterTrash"]>(),
             deleteCharacterForever: vi.fn<BootModules["resourceSync"]["deleteCharacterForever"]>(),

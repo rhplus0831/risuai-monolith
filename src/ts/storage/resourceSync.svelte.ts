@@ -2866,6 +2866,19 @@ export function holdUnloadWarning(): () => void {
     };
 }
 
+let unattendedReload = false;
+
+/**
+ * Reloads a page that nobody sits at. Answers false and stays while only this page holds some work. With `saved`, all
+ * work up to the request is stored: what a plugin has written since neither keeps the page nor makes the browser ask.
+ */
+export function reloadUnattended(saved: boolean): boolean {
+    if (saved ? unloadHolds > 0 : unloadWarning.active) return false;
+    unattendedReload = true;
+    location.reload();
+    return true;
+}
+
 function hasUnsavedWork(): boolean {
     return (
         inFlight !== null ||
@@ -7783,7 +7796,7 @@ export function startResourceSync() {
     function onBeforeUnload(event: BeforeUnloadEvent) {
         // A halted loop (the data was replaced) can save nothing more: no warning, so the reload after
         // the restore notice goes through.
-        if (!halted && (unloadHolds > 0 || hasUnsavedWork())) {
+        if (!halted && !unattendedReload && (unloadHolds > 0 || hasUnsavedWork())) {
             event.preventDefault();
             event.returnValue = "";
         }

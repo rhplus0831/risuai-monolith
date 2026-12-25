@@ -181,9 +181,11 @@ describe("a page reload another device asks this host for", () => {
         const { hostMode, receiveHostCommand } = await import("../../network/remoteHost");
         const epoch = client.getResourceEpoch();
         const reports: Record<string, unknown>[] = [];
+        const send = server.current.fetch.bind(server.current);
         const fetch = vi.spyOn(server.current, "fetch");
         fetch.mockImplementation(async (...args: unknown[]) => {
             const init = args[1] as RequestInit;
+            if (!String(args[0]).includes("remote-commands")) return send(...args);
             if (init.method === "GET") {
                 return Response.json({ command: { type: "reload", mode: "page" }, attempt: 1, attempted: false });
             }
@@ -235,6 +237,26 @@ describe("a page reload another device asks this host for", () => {
         await tick();
         await requestReload("once-discarded");
         expect(location.reload).toHaveBeenCalledOnce();
+    });
+
+    it("is carried out without a question by the browser while a plugin writes again during each save", async () => {
+        const { fake } = await boot();
+        const { setPluginStorageItem } = await import("../pluginStorageStore.svelte");
+        let writes = 0;
+        const write = () => setPluginStorageItem("tick", String(++writes));
+        const send = fake.fetch;
+        Object.assign(fake, {
+            fetch: (...request: Parameters<typeof send>) => {
+                if (request[0].includes("/resources/batch")) write();
+                return send(...request);
+            },
+        });
+        write();
+        await tick();
+        const asked: boolean[] = [];
+        vi.mocked(location.reload).mockImplementation(() => void asked.push(warns()));
+        expect(await requestReload("busy-plugin")).toEqual([{ state: "running" }]);
+        expect(asked).toEqual([false]);
     });
 });
 
