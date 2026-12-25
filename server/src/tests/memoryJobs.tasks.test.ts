@@ -1614,6 +1614,28 @@ describe("HypaV3 with the server's memory task service", () => {
         SLOW,
     );
 
+    it.each([
+        ["in the background", {}],
+        ["inside a send", { lowLevelAccess: true, triggerscript: [requestTrigger] }],
+    ])(
+        "several summaries at a time %s: while the first one is cut off, each send pays for one request",
+        async (place, extra) => {
+            await patchHypaV3({ useExperimentalImpl: true, summarizationMaxConcurrent: 4 });
+            onTestFinished(() => patchHypaV3({ useExperimentalImpl: false, summarizationMaxConcurrent: 1 }));
+            const chaId = await seedCharacter({ count: 48, extra });
+            for (const [index, userMessageId] of ["u1", "u2"].entries()) {
+                state.summaries[index] = { content: "The party wal", finish_reason: "length" };
+                const ended = place === "in the background" ? nextTerminal(chaId) : undefined;
+                const { terminal } = await job("send", chaId, { input: "Hello", userMessageId });
+                expect(terminal?.type, JSON.stringify(terminal)).toBe(ended ? "done" : "error");
+                await ended;
+                await tasks().drain();
+                expect(summaries()).toHaveLength(index + 1);
+            }
+        },
+        SLOW,
+    );
+
     it(
         "a manual start from the route on a chat under the lookahead line waits for the next send (`pendingManual`), which hands the chat off; a later start reuses the retained input and runs",
         async () => {

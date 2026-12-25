@@ -39,8 +39,8 @@ const currentOf = (messages: StoredMessage[], greeting?: string, fmIndex: number
 /** A budget of 30 so that 160 incoming (160 − 50 + 30 = 140) plans exactly two windows. */
 const EXPERIMENTAL_TWO_WINDOWS = { ...EXPERIMENTAL_HOOKED, memoryTokensRatio: 0.3 };
 
-/** A deferred per summary request: `release(index)` lets that answer through. */
-function holds(expected: number) {
+/** A deferred per summary request from index `from` on: `release(index)` lets that answer through. */
+function holds(expected: number, from = 0) {
     const releases = new Map<number, () => void>();
     let started: () => void = () => {};
     const allStarted = new Promise<void>((resolve) => {
@@ -48,6 +48,9 @@ function holds(expected: number) {
     });
     const hold = (index: number) =>
         new Promise<void>((resolve) => {
+            if (index < from) {
+                return resolve();
+            }
             releases.set(index, resolve);
             if (releases.size === expected) {
                 started();
@@ -369,33 +372,34 @@ describe("execution with hooks: source validation", () => {
     });
 
     it("experimental: a later window answered first is never saved when an earlier window's message was deleted", async () => {
-        // Two windows requested together (160 incoming: 160 − 50 + 30 = 140); m1 is deleted while both
-        // wait, window 2 answers first.
-        const scenario = flatScenario("v3exp-deleted-under-concurrency", 160, {
+        // Three windows (170 incoming: 170 − 50 + 40 = 160), the last two requested together after the
+        // first is saved; m3 is deleted while both wait, window 3 answers first.
+        const scenario = flatScenario("v3exp-deleted-under-concurrency", 170, {
             algorithm: "v3exp",
-            preset: { ...EXPERIMENTAL_TWO_WINDOWS, summarizationMaxConcurrent: 2 },
+            preset: { ...EXPERIMENTAL_HOOKED, summarizationMaxConcurrent: 2 },
         });
         const { messages, beginValidation } = validatorOf(scenario.chats);
-        const { hold, allStarted, release } = holds(2);
+        const { hold, allStarted, release } = holds(2, 1);
         const { world, host, prepared, plan } = await setUp(scenario, { hold });
         expect(plan.windows.map((window) => window.scannedIds)).toEqual([
             ["m0", "m1"],
             ["m2", "m3"],
+            ["m4", "m5"],
         ]);
         const { store, checkpoint } = fakeStore(prepared.snapshot);
         const running = executeHypaV3Plan(host, prepared, plan, { checkpoint, beginValidation });
         await allStarted;
-        messages.splice(1, 1);
+        messages.splice(3, 1);
+        await release(2);
         await release(1);
-        await release(0);
         const execution = await running;
         expect(execution.endReason).toBe("sourceInvalid");
         if (execution.endReason !== "sourceInvalid") throw new Error("unreachable");
-        expect(execution.window).toBe(0);
-        expect(execution.completed).toHaveLength(0);
-        expect(execution.data.summaries).toEqual([]);
-        expect(store.checkpoints).toHaveLength(0);
-        expect(world.log.requests).toHaveLength(2);
+        expect(execution.window).toBe(1);
+        expect(execution.completed).toHaveLength(1);
+        expect(execution.data.summaries.map((summary) => [...summary.chatMemos])).toEqual([["m0", "m1"]]);
+        expect(store.checkpoints).toHaveLength(1);
+        expect(world.log.requests).toHaveLength(3);
         expect(world.log.progress.at(-1)).toEqual({ open: false, miniMsg: "", msg: "", subMsg: "" });
     });
 
@@ -530,15 +534,42 @@ describe("execution with hooks: source validation", () => {
 });
 
 describe("execution with hooks: experimental concurrency, aborts, and hook exceptions", () => {
+    it("experimental: the first summary is requested alone, the others together once it is saved, and none after its failure", async () => {
+        // Three windows (170 incoming: 170 − 50 + 40 = 160).
+        for (const failed of [false, true]) {
+            const scenario = flatScenario("v3exp-first-alone", 170, {
+                algorithm: "v3exp",
+                preset: { ...EXPERIMENTAL_HOOKED, summarizationMaxConcurrent: 3 },
+                ...(failed ? { summaries: [{ fail: "the summary model is down" }] } : {}),
+            });
+            const { hold, allStarted: firstStarted, release } = holds(1);
+            const { world, host, prepared, plan } = await setUp(scenario, { hold });
+            expect(plan.llmCalls).toBe(3);
+            const { store, checkpoint } = fakeStore(prepared.snapshot);
+            const running = executeHypaV3Plan(host, prepared, plan, { checkpoint });
+            await firstStarted;
+            expect(world.log.requests).toHaveLength(1);
+            await release(0);
+            expect(store.commits).toBe(failed ? 0 : 1);
+            if (!failed) {
+                expect(world.log.requests).toHaveLength(3);
+                await release(1);
+                await release(2);
+            }
+            expect((await running).endReason).toBe(failed ? "providerFailed" : "complete");
+            expect(world.log.requests).toHaveLength(failed ? 1 : 3);
+        }
+    });
+
     it("experimental: out-of-order answers save only the consecutive prefix before a failure", async () => {
-        // Three windows requested together (170 incoming: 170 − 50 + 40 = 160); the answers arrive
-        // third, first, then the failing second.
+        // Three windows (170 incoming: 170 − 50 + 40 = 160), the last two requested together after the
+        // first is saved; the third answers before the failing second.
         const scenario = flatScenario("v3exp-prefix-under-failure", 170, {
             algorithm: "v3exp",
             preset: { ...EXPERIMENTAL_HOOKED, summarizationMaxConcurrent: 3 },
             summaries: ["Batch summary one.", { fail: "the summary model is down" }, "Batch summary three."],
         });
-        const { hold, allStarted, release } = holds(3);
+        const { hold, allStarted, release } = holds(2, 1);
         const { world, host, prepared, plan } = await setUp(scenario, { hold });
         expect(plan.llmCalls).toBe(3);
         const answers: string[] = [];
@@ -551,14 +582,12 @@ describe("execution with hooks: experimental concurrency, aborts, and hook excep
         const { store, checkpoint } = fakeStore(prepared.snapshot);
         const running = executeHypaV3Plan(host, prepared, plan, { checkpoint });
         await allStarted;
-        expect.soft(store.commits).toBe(0);
+        expect.soft(store.commits).toBe(1);
         await release(2);
-        expect.soft(store.commits).toBe(0);
-        await release(0);
         expect.soft(store.commits).toBe(1);
         await release(1);
         const execution = await running;
-        expect(answers).toEqual(["Batch summary three.", "Batch summary one."]);
+        expect(answers).toEqual(["Batch summary one.", "Batch summary three."]);
         expect(execution).toMatchObject({
             endReason: "providerFailed",
             failedWindow: 1,
@@ -729,8 +758,8 @@ describe("execution with hooks: experimental concurrency, aborts, and hook excep
     });
 
     it("experimental: a shouldStop hook that throws inside a queued request propagates its own exception and leaves the notice closed", async () => {
-        // Two windows requested together (160 incoming). The hook is read before the requests are
-        // submitted, then at the start of each queued request: the third reading (window 2's start) throws.
+        // Two windows (160 incoming). The hook is read at the start, then for each window before its
+        // request is submitted and when it starts: the fifth reading (the start of window 2's) throws.
         const scenario = flatScenario("v3exp-stop-hook-throws", 160, {
             algorithm: "v3exp",
             preset: { ...EXPERIMENTAL_TWO_WINDOWS, summarizationMaxConcurrent: 2 },
@@ -744,7 +773,7 @@ describe("execution with hooks: experimental concurrency, aborts, and hook excep
                 checkpoint,
                 shouldStop: () => {
                     readings++;
-                    if (readings === 3) {
+                    if (readings === 5) {
                         throw new Error("stop hook broke");
                     }
                     return false;

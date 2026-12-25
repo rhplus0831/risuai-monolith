@@ -1184,10 +1184,10 @@ function settleWindow(
  * The execution the job and the background task run: windows in plan order, each validated, saved,
  * and accepted before the next is accepted, ending at the first failure, refusal, invalid window,
  * or stop. Standard summarizes one window after another. Experimental keeps its rate limiter, its
- * queue notices, and its abort listener: its requests start together (one at a time with
- * `sequential`), their answers are taken in plan order, and when the accepted prefix ends the
- * queued requests are cancelled and the active ones finish unsaved. An abort is thrown through
- * `host.fence()` after every await.
+ * queue notices, and its abort listener: its first request runs alone, the others start together
+ * once that summary is saved (one at a time with `sequential`), their answers are taken in plan
+ * order, and when the accepted prefix ends the queued requests are cancelled and the active ones
+ * finish unsaved. An abort is thrown through `host.fence()` after every await.
  */
 export async function executeHypaV3Plan(
     host: MemoryHost,
@@ -1275,24 +1275,26 @@ export async function executeHypaV3Plan(
         }
         return summarize(host, window.included);
     };
-    // The requests of the windows that need one, by window index (all at once unless sequential).
+    // The requests that started together, by window index.
     const requests = new Map<number, Promise<TaskResult<string>>>();
     const onAbort = () => rateLimiter.cancelPendingTasks("request aborted");
     host.signal.addEventListener("abort", onAbort, { once: true });
     try {
-        if (!hooks.sequential) {
-            for (const [index, window] of plan.windows.entries()) {
-                if (window.needsLlm) {
-                    requests.set(index, rateLimiter.executeTask(request(window)));
-                }
-            }
-        }
         for (const [index, window] of plan.windows.entries()) {
             if (shouldStop()) {
                 return { ...state, endReason: "stopped" };
             }
             let summary: Summary | undefined;
             if (window.needsLlm) {
+                // The rest waits for a first summary. When that one fails, as one that the token limit cuts off
+                // does in every run, theirs would be paid for and thrown away.
+                if (progress.saved > 0 && !hooks.sequential && requests.size === 0) {
+                    for (const [later, next] of plan.windows.entries()) {
+                        if (later >= index && next.needsLlm) {
+                            requests.set(later, rateLimiter.executeTask(request(next)));
+                        }
+                    }
+                }
                 const result = await (requests.get(index) ?? rateLimiter.executeTask(request(window)));
                 host.fence();
                 if (!result.success || !result.data) {
