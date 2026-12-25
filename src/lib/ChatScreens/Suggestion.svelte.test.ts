@@ -560,21 +560,58 @@ describe("Suggestion's requests follow the local sends per chat", () => {
     });
 
     it.each(["success", "fail"] as const)(
-        "stores and shows no suggestion of an answer cut off at a token limit (%s), and names the setting until the next request",
+        "stores and shows no suggestion of an answer cut off at a token limit (%s), and names the setting without asking again",
         async (type) => {
             vi.mocked(requestChatData).mockClear();
             vi.mocked(requestChatData).mockResolvedValueOnce({ type, result: "- one\n- tw", endReason: "length" });
+            chatStore.appendMessage(chatK, message("k2", "char", `A ${type} that is cut off`));
             open();
             await tick();
             await tick();
-            expect(target.textContent?.trim()).toBe(language.suggestionsCutOff);
-            expect(stored(chatK)).toBeUndefined();
-            expect(buttons()).toBe(1);
-
-            // Nothing is asked again until the person rerolls or the chat goes on.
-            expect(requestChatData).toHaveBeenCalledOnce();
+            const expectCutOff = () => {
+                expect(target.textContent?.trim()).toBe(language.suggestionsCutOff);
+                expect(stored(chatK) ?? []).toEqual([]);
+                expect(buttons()).toBe(1);
+                expect(requestChatData).toHaveBeenCalledOnce();
+            };
+            expectCutOff();
+            // The same request would be paid for and cut off again.
             send(chatK)();
-            expect(target.textContent).not.toContain(language.suggestionsCutOff);
+            expectCutOff();
+            await unmount(mounted.pop()!);
+            open();
+            expectCutOff();
+            await unmount(mounted.pop()!);
+            select(chatN);
+            select(chatK);
+            open();
+            expectCutOff();
+        },
+    );
+
+    it.each(["a reply", "a raised limit", "a press"] as const)(
+        "requests suggestions that were cut off again after %s",
+        async (reason) => {
+            settings.presets = [normalizePreset({ id: "p", name: "Prompt" })];
+            vi.mocked(requestChatData).mockResolvedValueOnce({ type: "success", result: "- on", endReason: "length" });
+            chatStore.appendMessage(chatK, message("k2", "char", `Cut off before ${reason}`));
+            open();
+            await tick();
+            await tick();
+            expect(target.textContent).toContain(language.suggestionsCutOff);
+            expect(requested()).toEqual([]);
+            if (reason === "a press") {
+                vi.mocked(alertConfirm).mockResolvedValueOnce(true);
+                target.querySelector("button")!.click();
+                await tick();
+                flushSync();
+            } else {
+                const end = send(chatK);
+                if (reason === "a reply") chatStore.appendMessage(chatK, message("k3", "char", "The next reply"));
+                else activePreset.maxResponse += 100;
+                end();
+            }
+            expect(requested()).toEqual(["k"]);
             await answer(0);
             expect(stored(chatK)).toEqual(["one", "two"]);
             expect(target.textContent).not.toContain(language.suggestionsCutOff);

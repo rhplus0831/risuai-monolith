@@ -50,6 +50,12 @@
     // mounts and discard it if its owner is replaced, even when the ids are reused.
     const pendingChatOwners = new SvelteMap<string, string>();
 
+    /**
+     * By chat key, a hash of the last suggestion request when a token limit cut its answer off. Nothing is stored
+     * for such an answer, so without this every mount and every reservation without a reply would pay for it again.
+     */
+    const cutOffRequests = new Map<string, string>();
+
     type SuggestionRows = NonNullable<ReturnType<typeof findChat>>["message"];
 
     /** The last ten rows when the held slice covers them. */
@@ -151,6 +157,7 @@
     import { removeThoughtsBlocks } from "../../../shared/llm/responseChecks.ts";
     import { isProtectedTranslationLine } from "../../../shared/translation/pipeline.ts";
     import { parseRevisionToken } from "../../../shared/resources.ts";
+    import { textHash } from "../../../shared/textHash.ts";
     import {
         heldChatRevision,
         isChatStreamedHere,
@@ -344,6 +351,14 @@
             const lastMessages = heldTail(requestChatRef) ?? (detachedStillCurrent() ? detached : undefined);
             if (!lastMessages?.length) return;
             const inputs = suggestionInputs(requestChatRef, lastMessages);
+            // The prompt preset holds the limit and the reasoning that uses it up.
+            const requestHash = textHash(JSON.stringify([inputs, activePreset]));
+            const chatKey = chatKeyOf(requestChatRef);
+            if (!reroll && cutOffRequests.get(chatKey) === requestHash) {
+                refusedChatRef = { ...requestChatRef, cutOff: true };
+                return;
+            }
+            cutOffRequests.delete(chatKey);
             const prompt =
                 activePreset.autoSuggestPrompt && activePreset.autoSuggestPrompt.length > 0
                     ? activePreset.autoSuggestPrompt
@@ -385,6 +400,7 @@
                 requestController.signal,
             );
             if (rq2.type !== "streaming" && rq2.endReason === "length") {
+                cutOffRequests.set(chatKey, requestHash);
                 if (stillCurrentRequest()) refusedChatRef = { ...requestChatRef, cutOff: true };
             } else if (rq2.type !== "fail" && rq2.type !== "streaming" && rq2.type !== "multiline" && canApply()) {
                 // A translation or memory save can move the revision without changing the prompt.
