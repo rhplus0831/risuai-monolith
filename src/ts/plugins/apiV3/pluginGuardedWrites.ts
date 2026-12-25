@@ -1,10 +1,12 @@
 // What a plugin may not save on its dbWrite permission alone, because it lets text or keys leave the app in a new way.
 import { language } from "src/lang";
 import { normalizeOpenAITTSBaseURL } from "../../../../shared/auxTargets.ts";
+import { shortenMcpAddress } from "../../../../shared/logRedaction.ts";
 import { isJsonData } from "../../../../shared/mutationValidation.ts";
 import { settings } from "../../storage/settingsViews.svelte";
 
 type Fields = Record<string, any>;
+type RecordKind = "character" | "module" | "persona";
 
 /** `what` names the record and its field, a Yes covers `value`, and `text` is the line in the question. */
 export type GuardedChange = { what: string; value: string; text: string; undo: () => void };
@@ -52,24 +54,41 @@ const guards: Record<string, Guard> = {
         text: (name, config) => language.pluginGuardedVoice(name, plainAddress(String(config.url))),
         undo: (config, { url = "" }) => ({ ...config, url }),
     },
+    lowLevelAccess: {
+        allows: (on) => (on ? ["on"] : []),
+        text: (name) => language.pluginGuardedLowLevel(name),
+    },
+    mcp: {
+        allows: (server) => (server?.url ? [String(server.url)] : []),
+        text: (name, { url }) => {
+            const address = plainAddress(String(url));
+            return language.pluginGuardedTools(name, shortenMcpAddress(address) || address);
+        },
+    },
 };
 
 /**
  * The changes in a record of a save that need an agreement. What the record had stored, or had when the plugin read
- * it, needs none. The question uses the stored name, which the person knows.
+ * it, needs none. The question uses the stored name, which the person knows. A persona can bring a module of its own.
  */
-export function guardedChanges(record: Fields, stored?: Fields, read = stored): GuardedChange[] {
+export function guardedChanges(kind: RecordKind, record: Fields, stored?: Fields, read = stored): GuardedChange[] {
+    const part = (from?: Fields): Fields | undefined => (kind === "persona" ? from?.embeddedModule : from);
     return Object.entries(guards).flatMap(([field, { allows, text, undo }]) => {
+        const [value, held, before] = [record, stored, read].map((from) => part(from)?.[field]);
         // The setter refuses such a value.
-        if (!isJsonData(record?.[field], true)) return [];
-        const wanted = allows(record?.[field]);
-        const had = [...allows(stored?.[field]), ...allows(read?.[field])];
-        if (wanted.every((each) => had.includes(each))) return [];
+        if (!isJsonData(value, true)) return [];
+        const wanted = allows(value);
+        const known = new Set([...allows(held), ...allows(before)]);
+        if (wanted.every((each) => known.has(each))) return [];
+        const path = kind === "persona" ? `embeddedModule.${field}` : field;
         return {
-            what: `character ${record.chaId || record.name}.${field}`,
+            what: `${kind} ${record.chaId || record.id || record.name}.${path}`,
             value: JSON.stringify(wanted),
-            text: text(short(String(stored?.name ?? record.name ?? "")), record[field]),
-            undo: () => (record[field] = undo ? undo(record[field], read?.[field] ?? {}) : read?.[field]),
+            text: text(short(String(stored?.name ?? record.name ?? "")), value),
+            undo: () => {
+                if (kind === "persona") record.embeddedModule = { ...record.embeddedModule };
+                part(record)![field] = undo ? undo(value, before ?? {}) : before;
+            },
         };
     });
 }

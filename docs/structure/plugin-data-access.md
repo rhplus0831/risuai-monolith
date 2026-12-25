@@ -95,11 +95,13 @@
   retains the server revision of each detached chat so `chatWriteBaseline` can allow message reordering after loading
   only if the revision and body still match and there is no outstanding work. Detached `getDatabase` and `getChats`
   copies lack that revision and cannot authorize a message reorder.
-- A save that lets a voice reach a new address, or sends a key somewhere new, needs an agreement of its own, with or
-  without `allowLegacyUnsafeWrites`. `askGuardedChanges` asks before plugin installs and chat loading. Where nothing
-  waits any more, `PluginWriteSafety.leaveOut` puts back what has no Yes (`agreedChanges`, used up by one save), names
-  it in `conflicts` and leaves the read token unused. A No is kept like a [refused permission](plugin-sandbox.md#state),
-  under the record and field.
+- A save that lets a voice reach a new address, sends a key somewhere new, turns on Low Level Access or adds a tool
+  server needs an agreement of its own, with or without `allowLegacyUnsafeWrites`. `askGuardedChanges` asks before
+  plugin installs and chat loading. Where nothing waits any more, `PluginWriteSafety.leaveOut` puts back what has no Yes
+  (`agreedChanges`, used up by one save), names it in `conflicts` and leaves the read token unused.
+- A No to such a question is kept like a [refused permission](plugin-sandbox.md#state), under the record and field. In
+  modules and personas `withoutGuardedEntries` leaves the change out before the merge, so the rest of the entry can
+  merge, and checks again after it.
 - Character setters refuse a payload whose `chaId` differs from the captured target, and `setChatToIndex` refuses a
   `chat.id` other than the captured member. No opt-in lifts this.
 - Setters capture supplied tokens before consent and strip them before validation. A token authorizes a write only when

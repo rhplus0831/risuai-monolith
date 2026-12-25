@@ -248,12 +248,13 @@ After this check, `setDatabase` and `setDatabaseLite` apply keys independently.
   then, a character generating a reply is not removed. Both setters preserve archived groups. A list containing a
   group record or a group's `chaId` is refused. The list order you hand back does not reorder the characters; use
   `characterOrder` for the sidebar order.
-- Where a character's voice sends the text it speaks (the address and key in `oaiTTSConfig`, `gptSoVitsConfig.url`)
-  needs the user's own agreement. The setter asks one question for all such changes in a call. Without a Yes it leaves
-  them out, saves the rest, and lists them in `conflicts`, for example
-  `character <id>.oaiTTSConfig: needs the user's agreement`. A No is kept for that character until your script changes.
-  In a hook the setter waits at most 20 seconds and then saves without the change; a later Yes counts for your next
-  save. A chat instance asks nobody and leaves the change out.
+- Three kinds of change need the user's own agreement: where a character's voice sends the text it speaks (the address
+  and key in `oaiTTSConfig`, `gptSoVitsConfig.url`), turning on `lowLevelAccess`, and a new address in the `mcp` of a
+  module. The last two also count in a persona's `embeddedModule`. The setter asks one question for all such changes in
+  a call. Without a Yes it leaves them out, saves the rest, and lists them in `conflicts`, for example
+  `character <id>.oaiTTSConfig: needs the user's agreement`. A No is kept for that field of the record until your script
+  changes. In a hook the setter waits at most 20 seconds and then saves without the change; a later Yes counts for your
+  next save. A chat instance asks nobody and leaves the change out.
 - `plugins`: `setDatabase` asks the user to confirm new or changed API 3.0 entries and saves the confirmed ones.
   Omitted plugins stay installed. `setDatabaseLite` ignores the key. Chat instances skip installing any entries. A
   confirmed update of another plugin keeps the values the user typed into it.

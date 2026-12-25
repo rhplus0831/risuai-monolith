@@ -1255,6 +1255,10 @@ export const languageKorean = {
     pluginGuardedMore: (count: number) => `그 외 ${count}개는 이어서 묻습니다.`,
     pluginGuardedVoice: (name: string, address: string, key?: string) =>
         `${name}: 음성(TTS)으로 읽을 텍스트${key === undefined ? "" : `와 저장된 키 "${key}"`}을(를) ${address}(으)로 보내기`,
+    pluginGuardedLowLevel: (name: string) =>
+        `${name}: 저수준 접근(Low Level Access) 켜기. 켜면 스크립트가 요청을 보내고 AI 모델을 사용할 수 있습니다.`,
+    pluginGuardedTools: (name: string, address: string) =>
+        `${name}: 도구 서버 ${address} 추가. 추가하면 AI가 그 도구를 사용할 수 있습니다.`,
     pluginGuardedLeftOut: '플러그인 "{name}"이(가) 하려던 변경 중 따로 동의가 필요한 것은 빼고 저장했습니다.',
     pluginImportSavePending:
         "플러그인 저장이 끝나기를 기다리는 중입니다. 저장이 완료되면 페이지를 새로고침해야 새 버전이 실행됩니다.",

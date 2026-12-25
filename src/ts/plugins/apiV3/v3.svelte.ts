@@ -267,6 +267,7 @@ import type { ModelModeExtended } from "src/ts/process/request/shared";
 import type { RegexScriptMode as ScriptMode } from "../../../../shared/scripts/regex.ts";
 import { supaMemoryOnCount } from "../../../../shared/characters.ts";
 import { plainClone } from "../../../../shared/presets.ts";
+import { isPlainObject } from "../../../../shared/valueKinds.ts";
 import { mergeOwnerLore } from "../../../../shared/lore/overrides.ts";
 import {
     isSealedHypaV3Data,
@@ -2788,12 +2789,34 @@ function guardedCharacterChanges(characters: unknown, safety: PluginWriteSafety)
     const held = new Map(characterList().map((character) => [character.chaId, character]));
     return characters.flatMap((char) => {
         const stored = held.get(char?.chaId);
-        if (guardedChanges(char, stored).length === 0) return [];
+        if (guardedChanges("character", char, stored).length === 0) return [];
         const captured = safety.characters.get(char.chaId);
         const read = currentPluginRead(safety, captured?.read, "character", char.chaId, char.chaId);
         if (stored ? !read && !safety.legacy() : captured?.tokenSupplied) return [];
-        return guardedChanges(char, stored, read?.baseline.snapshot);
+        return guardedChanges("character", char, stored, read?.baseline.snapshot);
     });
+}
+
+/** The same for a list of modules or personas. An entry handed back as `read` had it changes nothing. */
+function guardedEntryChanges(key: "modules" | "personas", list: unknown, read?: PluginDatabaseRead): GuardedChange[] {
+    if (!Array.isArray(list)) return [];
+    const held = new Map(((settings[key] ?? []) as { id: string }[]).map((entry) => [entry.id, entry]));
+    return list.flatMap((entry) => {
+        const changes = guardedChanges(key === "modules" ? "module" : "persona", entry, held.get(entry?.id));
+        const asRead = changes.length > 0 && read?.copy[key]?.includes(databaseValuePrint(key, [entry]).slice(1, -1));
+        return asRead ? [] : changes;
+    });
+}
+
+/** `db` without the guarded changes in its modules and personas that have no Yes. */
+function withoutGuardedEntries(db: Record<string, unknown>, safety: PluginWriteSafety, read?: PluginDatabaseRead) {
+    const kept = { ...db };
+    for (const key of ["modules", "personas"] as const) {
+        if (!Array.isArray(db[key])) continue;
+        const list = db[key].map((entry) => (isPlainObject(entry) ? { ...entry } : entry));
+        if (safety.leaveOut(guardedEntryChanges(key, list, read))) kept[key] = list;
+    }
+    return kept;
 }
 
 /**
@@ -3025,7 +3048,8 @@ function applyPluginCharacter(
         } else if (current.supaMemoryOnCount !== undefined) {
             fields.supaMemoryOnCount = current.supaMemoryOnCount;
         }
-        const leftOut = (read || legacy) && safety.leaveOut(guardedChanges(fields, current, read?.baseline.snapshot));
+        const leftOut =
+            (read || legacy) && safety.leaveOut(guardedChanges("character", fields, current, read?.baseline.snapshot));
         const fieldResult = read
             ? reconcileCharacterFields(read.baseline.snapshot, fields, index)
             : { applied: legacy && replaceCharacterFields(fields, index), conflicts: [] as string[] };
@@ -3147,7 +3171,7 @@ function applyPluginCharacters(
         entries.flatMap((char, i) => {
             if (typeof char.chaId === "string" && existingIds.has(char.chaId)) return [];
             const { chatSummaries: _summaries, remoteMedia: _answers, ...fields } = char;
-            safety.leaveOut(guardedChanges(fields));
+            safety.leaveOut(guardedChanges("character", fields));
             const ready = prepareNewCharacter(withoutPluginPreservedChatKeys(fields), `characters[${i}]`);
             if (reservedIds.has(ready.chaId)) {
                 throw new MutationValidationError("characters", `a character with chaId ${ready.chaId} already exists`);
@@ -3546,7 +3570,9 @@ function applyPluginDatabase(
     if (!safety.active() || safety.epoch !== getResourceEpoch()) return;
     const { databaseRead: read } = safety;
     const scopeOf = (key: string) => (read && Object.hasOwn(read.copy, key) ? read.scope : scope);
-    const settled = settledDatabaseKeys(newDb, scope, safety);
+    // The first pass lets the rest of such an entry merge. The second one decides: a print of the read proves nothing.
+    newDb = withoutGuardedEntries(newDb, safety, read);
+    const settled = withoutGuardedEntries(settledDatabaseKeys(newDb, scope, safety), safety);
     for (const key of Object.keys(settled).filter((key) => allowedDbKeys.includes(key) && isForwardedPresetRoot(key))) {
         const { presetId, modelPresetId } = scopeOf(key);
         const missing = missingPresetTarget(scopeOf(key), [key]);
@@ -4208,7 +4234,11 @@ export const makeRisuaiAPIV3 = (
         } else {
             checkPluginOwners(owners);
         }
-        await askGuardedChanges(identity, mode, () => guardedCharacterChanges(newDb.characters, safety));
+        await askGuardedChanges(identity, mode, () => [
+            ...guardedCharacterChanges(newDb.characters, safety),
+            ...guardedEntryChanges("modules", newDb.modules, safety.databaseRead),
+            ...guardedEntryChanges("personas", newDb.personas, safety.databaseRead),
+        ]);
         if (unloading) return;
         if (api === "setDatabaseLite") {
             await setPluginDatabaseLite(newDb, context, scope, targets, owners, unchangedChats, safety);

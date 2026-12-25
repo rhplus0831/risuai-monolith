@@ -131,11 +131,12 @@ import { getFetchLogs } from "src/ts/globalApi.svelte";
 import { endJobChannel, handleChannelEvent } from "src/ts/network/jobChannel";
 import { requestChatData } from "src/ts/process/request/request";
 import * as resourceSync from "src/ts/storage/resourceSync.svelte";
+import * as textHashes from "../../../../shared/textHash.ts";
 import { installFlatDatabase, installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 import { characterList, removeCharacter } from "src/ts/storage/characterStore.svelte";
 import { findChat, forgetCharacter } from "src/ts/storage/chatStore.svelte";
 import { resetRecords } from "src/ts/storage/records.svelte";
-import { selectCharacter } from "src/ts/storage/selection.svelte";
+import { selectCharacter, selection, selectPersona } from "src/ts/storage/selection.svelte";
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import { getTTSPostprocessors, getTTSPreprocessors } from "src/ts/process/ttsHooks";
 import { pluginHooks, type PluginProviderArgument } from "../pluginHooks";
@@ -1283,6 +1284,182 @@ describe("a voice in a plugin's save", () => {
                 "Nothing here is a problem.",
             ].map((address) => [`- ${language.pluginGuardedVoice("Alice", address)}`]),
         );
+    });
+});
+
+describe("Low Level Access and tool servers in a plugin's save", () => {
+    const tools = { url: "https://tools.test/mcp?key=secret" };
+    const module = (id: string, fields: object = {}) => ({ id, name: `Module ${id}`, description: "", ...fields });
+    const persona = (id: string, embeddedModule?: object) => ({
+        ...{ id, name: `Persona ${id}`, icon: "", personaPrompt: "", note: "" },
+        ...(embeddedModule && { embeddedModule: module(`own-${id}`, embeddedModule) }),
+    });
+    const needs = (what: string) => `${what}: needs the user's agreement`;
+    const lowLevel = (name: string) => `- ${language.pluginGuardedLowLevel(name)}`;
+    const toolServer = (name: string, address = "https://tools.test") =>
+        `- ${language.pluginGuardedTools(name, address)}`;
+    /** The changes that the latest question lists. */
+    const asked = () => confirm.mock.lastCall![0].split("\n\n")[1].split("\n");
+    const stored = (id: string) => (settings.modules as any[]).find((entry) => entry.id === id);
+
+    /** A plugin that may read and write the database, beside two characters, modules and personas each. */
+    async function guarded(fields: object = {}) {
+        installFlatDatabaseWithChats({
+            characters: ["a", "b"].map((chaId) => ({ type: "character", chaId, name: chaId, chats: [] })),
+            modules: [module("off"), module("on", { lowLevelAccess: true, mcp: tools })],
+            personas: [persona("p"), persona("q", { lowLevelAccess: true })],
+            ...fields,
+        });
+        const { api, plugin } = await makeApi("script-access");
+        for (const permission of ["db", "dbWrite"]) {
+            grants.add(`h(script-access)_${permission}`);
+            times.set(`${plugin.name}_${permission}_lastGrantTime`, Date.now());
+        }
+        return api;
+    }
+
+    it.each(["setDatabase", "setDatabaseLite"])("%s turns nothing on after one No, and saves the rest", async (set) => {
+        const api = await guarded();
+        confirm.mockResolvedValue(false);
+        const db = await api.getDatabase(["modules", "personas"]);
+        const char = await api.getCharacterFromIndex(0);
+        const result = await api[set](
+            {
+                characters: [
+                    { ...char, name: "Alice", lowLevelAccess: true },
+                    await api.getCharacterFromIndex(1),
+                    { type: "character", chaId: "n", name: "New", lowLevelAccess: true },
+                ],
+                modules: [
+                    { ...db.modules[0], description: "changed", lowLevelAccess: true, mcp: tools },
+                    { ...db.modules[1], mcp: { url: "internal:fs" } },
+                    module("new", { lowLevelAccess: true, mcp: tools }),
+                ],
+                personas: [
+                    { ...db.personas[0], note: "changed", embeddedModule: module("x", { lowLevelAccess: true }) },
+                    { ...db.personas[1], embeddedModule: { ...db.personas[1].embeddedModule, mcp: tools } },
+                ],
+            },
+            {},
+        );
+        expect(characterList().map(({ name, lowLevelAccess }) => [name, !!lowLevelAccess])).toEqual([
+            ["Alice", false],
+            ["b", false],
+            ["New", false],
+        ]);
+        expect(settings.modules).toEqual([
+            module("off", { description: "changed" }),
+            module("on", { lowLevelAccess: true, mcp: tools }),
+            module("new"),
+        ]);
+        expect(settings.personas).toEqual([
+            { ...persona("p"), note: "changed", embeddedModule: module("x") },
+            persona("q", { lowLevelAccess: true }),
+        ]);
+        expect(asked()).toEqual([
+            ...[lowLevel("a"), lowLevel("New"), lowLevel("Module off"), toolServer("Module off")],
+            ...[toolServer("Module on", "internal:fs"), lowLevel("Module new"), toolServer("Module new")],
+            ...[lowLevel("Persona p"), language.pluginGuardedMore(1)],
+        ]);
+        expect(confirm).toHaveBeenCalledTimes(1);
+        expect([...result.conflicts].sort()).toEqual(
+            [
+                ...["character a.lowLevelAccess", "character n.lowLevelAccess", "module off.lowLevelAccess"],
+                ...["module off.mcp", "module on.mcp", "module new.lowLevelAccess", "module new.mcp"],
+                ...["persona p.embeddedModule.lowLevelAccess", "persona q.embeddedModule.mcp"],
+            ]
+                .map(needs)
+                .sort(),
+        );
+    });
+
+    it("turns on what the person agreed to", async () => {
+        const api = await guarded();
+        const db = await api.getDatabase(["modules"]);
+        db.modules[0].lowLevelAccess = true;
+        db.modules.push(module("new", { mcp: tools }));
+        expect(await api.setDatabase(db, {})).toEqual({ applied: true, conflicts: [] });
+        expect(settings.modules).toEqual([
+            module("off", { lowLevelAccess: true }),
+            module("on", { lowLevelAccess: true, mcp: tools }),
+            module("new", { mcp: tools }),
+        ]);
+        expect(confirm).toHaveBeenCalledTimes(1);
+        expect(asked()).toEqual([lowLevel("Module off"), toolServer("Module new")]);
+    });
+
+    it("asks nothing to turn off, to remove, to enable, or to hand back", async () => {
+        const api = await guarded();
+        const db = await api.getDatabase(["modules", "personas"]);
+        await api.setDatabaseLite({ ...db, enabledModules: ["on"] });
+        expect(settings.modules).toHaveLength(2);
+        const { mcp: _mcp, ...withoutTools } = db.modules[1];
+        await api.setDatabaseLite({ modules: [{ ...withoutTools, lowLevelAccess: false }] });
+        expect(settings.modules).toEqual([module("on", { lowLevelAccess: false })]);
+        await api.setDatabaseLite({ personas: [persona("q")] });
+        expect(settings.personas).toEqual([persona("q")]);
+        expect(confirm).not.toHaveBeenCalled();
+    });
+
+    it("saves what the plugin changes later in an object that still holds a refused value", async () => {
+        const api = await guarded();
+        confirm.mockResolvedValue(false);
+        const db = await api.getDatabase(["modules"]);
+        db.modules[0].mcp = tools;
+        expect((await api.setDatabaseLite(db, {})).conflicts).toEqual([needs("module off.mcp")]);
+        // Somebody else adds a module meanwhile.
+        settings.modules = [...settings.modules, module("theirs") as any];
+        db.modules[0].description = "changed";
+        await api.setDatabaseLite(db);
+        db.modules[1].description = "changed too";
+        await api.setDatabaseLite(db);
+        expect(settings.modules).toEqual([
+            module("off", { description: "changed" }),
+            module("on", { lowLevelAccess: true, mcp: tools, description: "changed too" }),
+            module("theirs"),
+        ]);
+        expect(confirm).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([true, false])(
+        "keeps the persona in use when the list changes at the open question (Yes: %s)",
+        async (yes) => {
+            const api = await guarded();
+            selectPersona("q");
+            const db = await api.getDatabase(["personas", "selectedPersona"]);
+            db.personas[1].embeddedModule.mcp = tools;
+            confirm.mockImplementationOnce(async () => {
+                settings.personas = [persona("new"), ...settings.personas] as any;
+                return yes;
+            });
+            await api.setDatabaseLite(db);
+            const own = { lowLevelAccess: true, ...(yes && { mcp: tools }) };
+            expect(settings.personas).toEqual([persona("new"), persona("p"), persona("q", own)]);
+            expect(selection.personaId).toBe("q");
+        },
+    );
+
+    it("leaves a change out also when it passes for an entry as the plugin read it", async () => {
+        const api = await guarded();
+        // Reads are compared by a hash that a plugin can find a second text for.
+        const hash = vi.spyOn(textHashes, "textHash").mockReturnValue("the same for every entry");
+        onTestFinished(() => hash.mockRestore());
+        const db = await api.getDatabase(["modules"]);
+        db.modules[0].lowLevelAccess = true;
+        expect((await api.setDatabaseLite(db, {})).conflicts).toEqual([needs("module off.lowLevelAccess")]);
+        expect(stored("off").lowLevelAccess).toBeFalsy();
+        expect(confirm).not.toHaveBeenCalled();
+    });
+
+    it("leaves off what the person turned off after the plugin read the list", async () => {
+        const api = await guarded();
+        const db = await api.getDatabase(["modules"]);
+        stored("on").lowLevelAccess = false;
+        db.modules[0].description = "changed";
+        expect(await api.setDatabaseLite(db, {})).toEqual({ applied: true, conflicts: [] });
+        expect(stored("on").lowLevelAccess).toBe(false);
+        expect(stored("off").description).toBe("changed");
+        expect(confirm).not.toHaveBeenCalled();
     });
 });
 

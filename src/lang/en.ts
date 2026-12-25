@@ -1256,6 +1256,10 @@ export const languageEnglish = {
     pluginGuardedMore: (count: number) => `and ${count} more, which you are asked about next`,
     pluginGuardedVoice: (name: string, address: string, key?: string) =>
         `${name}: send the text it speaks ${key === undefined ? "" : `and your saved key "${key}" `}to ${address}`,
+    pluginGuardedLowLevel: (name: string) =>
+        `${name}: turn on Low Level Access. Its scripts can then send requests and use your AI models.`,
+    pluginGuardedTools: (name: string, address: string) =>
+        `${name}: add the tool server ${address}. The AI can then use its tools.`,
     pluginGuardedLeftOut: 'Plugin "{name}" tried to make a change that needs your agreement. It was left out.',
     pluginImportSavePending:
         "Waiting for the plugin save to finish. Reload this page once it completes to run the new version.",
