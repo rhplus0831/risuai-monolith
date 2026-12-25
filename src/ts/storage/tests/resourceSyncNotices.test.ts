@@ -57,9 +57,11 @@ vi.mock("src/lang", () => ({
             notKept: (text: string) => `Copy it now:\n${text}`,
             messageText: "Message text",
             deletion: "Message deletion",
+            localLore: "Chat lorebook",
             hypaV3Data: "HypaV3 memory",
             other: "Other changes",
         },
+        chatLoreOverrides: { title: "Overrides", unnamedEntry: "Unnamed entry", unnamedFolder: "Unnamed folder" },
     },
     changeLanguage: vi.fn(),
 }));
@@ -663,32 +665,37 @@ describe("the reload notice", () => {
         }
     });
 
-    it.each(["a message edit", "a memory edit"])(
+    const LONG = "S".repeat(2000);
+    const lore = (id: string, content: string) => ({ id, comment: id, content, key: "", mode: "normal" });
+    /** Fields of the chat that are saved whole: what did not change is long enough to fill a notice. */
+    const wholeFields: Record<string, (text: string) => Record<string, unknown>> = {
+        "a memory edit": (text) => ({
+            hypaV3Data: { summaries: [LONG, text].map((text) => ({ text, chatMemos: ["a"], isImportant: false })) },
+        }),
+        "a lorebook edit": (text) => ({ localLore: [lore("long", LONG), lore("edited", text)] }),
+        "an override edit": (text) => ({
+            loreOverrides: [lore("long", LONG), lore("edited", text)].map((entry) => ({ entry, off: false })),
+        }),
+    };
+
+    it.each(["a message edit", ...Object.keys(wholeFields)])(
         "carries the text of %s once in a second notice when the browser has no room for the recovered change",
         async (kind) => {
             const { booted, journal } = await bootWithJournal();
             const { chat, fake, sync } = booted;
-            // The summary that did not change is long enough to leave no room for the other one in a notice.
-            const memory = (text: string) => ({
-                summaries: ["S".repeat(2000), text].map((text) => ({ text, chatMemos: ["a"], isImportant: false })),
-            });
+            const field = wholeFields[kind];
             try {
-                chat.setChatMeta(refK, { hypaV3Data: memory("Old") } as never);
+                if (field) chat.setChatMeta(refK, field("Old") as never);
                 expect((await sync.flushResources()).discarded).toEqual([]);
                 vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(() => {
                     throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
                 });
-                if (kind === "a message edit") await refuseEdit(booted, "Mine");
+                if (!field) await refuseEdit(booted, "Mine");
                 else {
-                    fake.chatBatch([
-                        {
-                            characterId: "c",
-                            chatId: "k",
-                            baseRevision: fake.chat("c", "k")!.revision,
-                            ops: [{ op: "meta", set: { hypaV3Data: memory("Theirs") } } as any],
-                        },
-                    ]);
-                    chat.setChatMeta(refK, { hypaV3Data: memory("Mine") } as never);
+                    const baseRevision = fake.chat("c", "k")!.revision;
+                    const ops = [{ op: "meta", set: field("Theirs") } as any];
+                    fake.chatBatch([{ characterId: "c", chatId: "k", baseRevision, ops }]);
+                    chat.setChatMeta(refK, field("Mine") as never);
                     expect((await sync.flushResources()).discarded).toEqual(["chats/c/k"]);
                 }
                 // The first write of the draft fails, and so do its retries.
@@ -715,5 +722,35 @@ describe("the reload notice", () => {
             ["Not saved in K:\n- Message text\n\nCopy it now:\nMine"],
             [`Not saved in K:\n- Message text\n\nCopy it now:\n${"M".repeat(2000)}…`],
         ]);
+    });
+
+    it("carries the text typed into an override that ends up off, but not the character's own text", async () => {
+        const { fake, sync, chat, character } = await boot();
+        const [typed, plain] = [lore("typed", "Original one"), lore("plain", "Original two")];
+        character().globalLore = [typed, plain];
+        const baseRevision = fake.chat("c", "k")!.revision;
+        const theirs = [{ entry: { ...typed, content: "Theirs" }, off: false }];
+        const ops = [{ op: "meta", set: { loreOverrides: theirs } } as any];
+        fake.chatBatch([{ characterId: "c", chatId: "k", baseRevision, ops }]);
+        const mine = [
+            { entry: { ...typed, content: "Mine" }, off: true },
+            { entry: plain, off: true },
+        ];
+        chat.setChatMeta(refK, { loreOverrides: mine } as never);
+        expect((await sync.flushResources()).discarded).toEqual(["chats/c/k"]);
+        expect(alerts.normal.mock.calls).toEqual([
+            ["Not saved in K:\n- Overrides: typed, plain\n\nCopy it now:\nMine"],
+        ]);
+    });
+
+    it("carries the text typed into a message that another tab deleted", async () => {
+        const { fake, sync, chat } = await boot();
+        const baseRevision = fake.chat("c", "k")!.revision;
+        fake.chatBatch([{ characterId: "c", chatId: "k", baseRevision, ops: [{ op: "remove", ids: ["b"] }] }]);
+        chat.setMessageText(refK, "b", "Mine");
+        chat.setChatMeta(refK, { note: "Saved" });
+        expect((await sync.flushResources()).discarded).toEqual([]);
+        expect(fake.chat("c", "k")!.data.note).toBe("Saved");
+        expect(alerts.normal.mock.calls).toEqual([["Not saved in K:\n- Message text\n\nCopy it now:\nMine"]]);
     });
 });

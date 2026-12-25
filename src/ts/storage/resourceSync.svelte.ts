@@ -3817,6 +3817,7 @@ async function cycle(onHide: boolean) {
                 for (const characterId of ackChatWork(batch.work, result.chats ?? [], result.chatOrders ?? [])) {
                     queueCharacterRefresh(characterId, "listRefresh");
                 }
+                showRefusedChanges();
             } finally {
                 fenceCharacterWrites(batch.ops, batch.work, false);
                 settleSaveAttempt(attempt);

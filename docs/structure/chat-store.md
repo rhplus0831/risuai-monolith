@@ -91,8 +91,8 @@
   summary list names none, so its first list is saved without the check.
 - A stale acknowledgement keeps the old save base. `ackChatWork` records the newer result in `ackedRevisions`, so an
   idle read cannot replace the mirror with a copy that lacks that edit. A message edit answered as `missing` becomes a
-  recovery draft via the conflict listener. See [conflict recovery](resource-sync.md#chat-and-order-conflicts) for
-  readback, including a gone append anchor.
+  recovery draft via the conflict listener, or without the journal a notice with its text. See
+  [conflict recovery](resource-sync.md#chat-and-order-conflicts) for readback, including a gone append anchor.
 - `requeueChatWork` remembers a lost reorder's vector and sequence. On conflict, `acceptRemoteCollection` quietly
   settles an exact match. A match to an older attempt leaves the newer reorder queued for the learned revision and
   current membership. A mismatch with every attempt discards the conflicting reorder (`markOrderDiscarded`).

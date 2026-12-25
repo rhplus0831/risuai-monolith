@@ -7609,6 +7609,11 @@ export function ackChatWork(
             }
             if (refusedTranslation) alertReloadNotice(language.translationEditStale);
             if (ignoredTranslations) staleChats.add(group.key);
+            if (!conflictListener) {
+                // The next read takes the missing message off the screen, and no draft keeps the text typed into it.
+                const typed = refusedOps.filter((op) => op.op !== "setTranslation");
+                noteRefusedOps({ chaId: group.characterId, chatId: group.chatId }, typed);
+            }
             if (refusedOps.length) {
                 conflictListener?.({
                     scope: "chat",
@@ -8151,12 +8156,31 @@ const summaryTexts = (memory: unknown): unknown[] =>
         ? memory.summaries.map((summary) => isPlainRecord(summary) && summary.text)
         : [];
 
+const loreTexts = (entries: unknown): unknown[] =>
+    Array.isArray(entries)
+        ? entries.map((value) => {
+              const own = isPlainRecord(value) && isPlainRecord(value.entry) ? value.entry : value;
+              return isPlainRecord(own) && own.content;
+          })
+        : [];
+
 /** The texts a person wrote in refused work, each as it was last. */
-function refusedText(ops: readonly ChatOp[]): string {
+function refusedText(chaId: string, ops: readonly ChatOp[]): string {
     const texts = new Map<string, unknown>();
+    // An override starts as a copy of the character's entry, which is no loss.
+    const original = loreTexts(findCharacter(chaId)?.globalLore);
     for (const sent of ops) {
         // A compact edit names only the span it changed.
         const op = sent.op === "patchText" ? journalForm(sent) : sent;
+        // A list is saved whole or by entry. The texts that stayed as they were are no loss either.
+        const before = beforeValues.get(sent);
+        const held = (before && "value" in before ? before.value : {}) as Partial<Chat>;
+        const addLore = (field: LoreListField, names: readonly string[], entries: readonly unknown[]) => {
+            const known = [...original, ...loreTexts(held[field])];
+            for (const [index, text] of loreTexts(entries).entries()) {
+                if (!known.includes(text)) texts.set(`${field} ${names[index]}`, text);
+            }
+        };
         switch (op.op) {
             case "setText":
                 texts.set(`message ${op.id}`, op.text);
@@ -8168,21 +8192,19 @@ function refusedText(ops: readonly ChatOp[]): string {
                 for (const message of op.messages) texts.set(`message ${message.chatId}`, message.data);
                 break;
             case "patchLore":
-                for (const [name, value] of Object.entries(op.set ?? {})) {
-                    const own =
-                        op.field === "loreOverrides" && isPlainRecord(value) ? !value.off && value.entry : value;
-                    if (isPlainRecord(own)) texts.set(`${op.field} ${name}`, own.content);
-                }
+                addLore(op.field, Object.keys(op.set ?? {}), Object.values(op.set ?? {}));
                 break;
             case "meta": {
                 for (const field of ["name", "note"]) {
                     if (Object.hasOwn(op.set ?? {}, field)) texts.set(field, op.set![field]);
                 }
-                // The summary list is saved whole; the ones that stayed as they were are no loss.
-                const before = beforeValues.get(sent);
-                const held = summaryTexts(before && "value" in before && (before.value as Partial<Chat>).hypaV3Data);
+                for (const field of ["localLore", "loreOverrides"] as const) {
+                    const list = op.set?.[field];
+                    if (Array.isArray(list)) addLore(field, loreEntryNames(field, list), list);
+                }
+                const summaries = summaryTexts(held.hypaV3Data);
                 for (const [index, text] of summaryTexts(op.set?.hypaV3Data).entries()) {
-                    if (!held.includes(text)) texts.set(`summary ${index}`, text);
+                    if (!summaries.includes(text)) texts.set(`summary ${index}`, text);
                 }
                 for (const [id, memo] of Object.entries(op.merge?.memos ?? {})) {
                     if (isPlainRecord(memo)) texts.set(`memo ${id}`, memo.text);
@@ -8209,7 +8231,10 @@ export function unkeptChatWork(target: string, layers: Partial<ChatLayerValues>)
         const known = before ?? (now && { value: now });
         if (known) beforeValues.set(op, known);
     }
-    const text = refusedText(items.map(({ op }) => op));
+    const text = refusedText(
+        chaId,
+        items.map(({ op }) => op),
+    );
     return text ? language.chatChangesRefused.notKept(text) : null;
 }
 
@@ -8219,7 +8244,11 @@ export function unkeptChatWork(target: string, layers: Partial<ChatLayerValues>)
  */
 function noteRefusedChanges(ref: ChatRef, group?: SentChatGroup): boolean {
     const key = keyOf(ref.chaId, ref.chatId);
-    const ops = [...retainedChatGroups(key, group).flatMap((sent) => sent.ops), ...(pending.get(key)?.ops ?? [])];
+    const sent = retainedChatGroups(key, group).flatMap(({ ops }) => ops);
+    return noteRefusedOps(ref, [...sent, ...(pending.get(key)?.ops ?? [])]);
+}
+
+function noteRefusedOps(ref: ChatRef, ops: readonly ChatOp[]): boolean {
     const lore = ops.filter((op) => op.op === "patchLore");
     const fields = new Set(ops.flatMap(refusedFields));
     // The version picker sets the greeting along with the version.
@@ -8240,7 +8269,7 @@ function noteRefusedChanges(ref: ChatRef, group?: SentChatGroup): boolean {
     const name = chatEntry(ref)?.name || language.recentChats.unnamed;
     const notice = text.notice(name, lines.map((line) => `- ${line}`).join("\n"));
     // Without the draft journal nothing but the notice keeps the refused work.
-    const written = conflictListener ? "" : refusedText(ops);
+    const written = conflictListener ? "" : refusedText(ref.chaId, ops);
     refusedChanges.push(
         conflictListener ? `${notice} ${text.recovered}` : written ? `${notice}\n\n${text.notKept(written)}` : notice,
     );
