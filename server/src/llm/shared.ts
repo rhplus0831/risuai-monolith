@@ -261,11 +261,18 @@ const KEY_HEADERS: ReadonlySet<string> = new Set(["authorization", "x-api-key", 
  * The shared pairs for a connection with a `key` of its own: without the headers that carry another key, which was
  * typed for another connection's address and would take the place of this one's. A header with the same key stays (a
  * service can want it without `Bearer` or under another name), and so does a pair that only removes a header.
+ * `keyHeader` is the header that holds the connection's own key, given when no other address can be meant. Only that
+ * one is left out then: another header can be the password of what stands before the service.
  */
-export function withoutOtherKeys(additionalParams: [string, string][], key: string): [string, string][] {
+export function withoutOtherKeys(
+    additionalParams: [string, string][],
+    key: string,
+    keyHeader?: string,
+): [string, string][] {
     return additionalParams.filter(([name, value]) => {
         if (!name?.startsWith("header::") || !value || value === "{{none}}") return true;
         const header = name.replace("header::", "").toLowerCase();
+        if (keyHeader !== undefined && header !== keyHeader) return true;
         return !KEY_HEADERS.has(header) || value.split(" ").includes(key);
     });
 }

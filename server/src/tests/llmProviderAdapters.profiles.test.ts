@@ -295,17 +295,25 @@ describe("named credentials", () => {
             candidates: [{ content: { parts: [{ text: "ok" }] } }],
         });
         /** The key headers that reach the connection: `own` has the key `NAMED.work`, `none` has no key. */
-        async function send(id: "own" | "none", customAPIFormat: LLMFormat, headers: Record<string, string>) {
-            const profile = (id: string, credentialId?: string) => ({
+        async function send(
+            id: "own" | "none",
+            customAPIFormat: LLMFormat,
+            headers: Record<string, string>,
+            addressOfNone = "https://none.test/v1/chat/completions",
+        ) {
+            const profile = (id: string, forceReplaceUrl: string, credentialId?: string) => ({
                 id,
                 modelId: "reverse_proxy",
-                forceReplaceUrl: `https://${id}.test/v1/chat/completions`,
+                forceReplaceUrl,
                 customProxyRequestModel: "mock-model",
                 customAPIFormat,
                 credentialId,
             });
             const slot = { profileId: "none" };
-            const profiles = [profile("none"), profile("own", "work")];
+            const profiles = [
+                profile("none", addressOfNone),
+                profile("own", "https://own.test/v1/chat/completions", "work"),
+            ];
             const additionalParams = Object.entries({ ...headers, "X-Trace": "on" }).map(([name, value]) => [
                 `header::${name}`,
                 value,
@@ -355,6 +363,32 @@ describe("named credentials", () => {
             expect(keyHeaders).toEqual(sent);
             expect(wireOf(recorded)).toContain(NAMED.work);
             expect(wireOf(recorded)).not.toContain(TYPED);
+        });
+
+        // `Authorization` can be the password of what stands before the service: a proxy, a private Space, a tunnel.
+        it.each([
+            { other: "without an address", address: "" },
+            { other: "at the same address", address: "https://own.test/v1/messages" },
+        ])("goes out beside the key when the only other Custom API is $other", async ({ address }) => {
+            const gateway = { Authorization: `Basic ${TYPED}` };
+            const beside = async (format: LLMFormat, typed: Record<string, string>) =>
+                (await send("own", format, typed, address)).keyHeaders;
+            expect(await beside(LLMFormat.Anthropic, gateway)).toEqual({
+                "x-api-key": NAMED.work,
+                authorization: `Basic ${TYPED}`,
+            });
+            // The key is in the URL.
+            expect(await beside(LLMFormat.GoogleCloud, gateway)).toEqual({ authorization: `Basic ${TYPED}` });
+            expect(await beside(LLMFormat.OpenAICompatible, { "X-API-Key": TYPED })).toEqual({
+                "x-api-key": TYPED,
+                authorization: `Bearer ${NAMED.work}`,
+            });
+            // The header that holds the key itself is not replaced.
+            expect(await beside(LLMFormat.Anthropic, { "X-API-Key": TYPED })).toEqual({ "x-api-key": NAMED.work });
+            expect(await beside(LLMFormat.GoogleCloud, { "x-goog-api-key": TYPED })).toEqual({});
+            expect(await beside(LLMFormat.OpenAICompatible, gateway)).toEqual({
+                authorization: `Bearer ${NAMED.work}`,
+            });
         });
 
         it("still goes to a connection without a key of its own", async () => {

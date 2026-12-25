@@ -189,6 +189,18 @@ async function parseStopStrings(arg: RequestDataArgumentExtended, stopStrings: s
     return parsed;
 }
 
+/** Whether a Custom API connection has an address with another host than `address`: a shared header can be meant for it. */
+function hasOtherCustomAPI(db: RequestDb, address: string): boolean {
+    const hostOf = (value: string) => {
+        const url = value.trim().replace(/^risu::/, "");
+        return URL.canParse(url) ? new URL(url).host : url;
+    };
+    return db.modelProfiles.some(
+        (profile) =>
+            profile.modelId === "reverse_proxy" && !["", hostOf(address)].includes(hostOf(profile.forceReplaceUrl)),
+    );
+}
+
 /** The sliders Ollama has an option for. */
 const OLLAMA_PARAMETERS: readonly LLMParameter[] = [
     "temperature",
@@ -763,12 +775,17 @@ export async function requestChatDataMain(
         case "default":
             break;
     }
+    const format = targ.modelInfo.format;
     if (credential.kind !== "default") {
         const ownKey = credential.kind === "key" ? credential.key : credential.privateKey;
-        db.additionalParams = withoutOtherKeys(db.additionalParams ?? [], ownKey);
+        const onlyAddress = targ.aiModel === "reverse_proxy" && !hasOtherCustomAPI(db, db.forceReplaceUrl);
+        const keyHeader = usesClaudeMessages(format, targ.aiModel, db.ollamaRequestFormat)
+            ? "x-api-key"
+            : format === LLMFormat.GoogleCloud
+              ? "x-goog-api-key"
+              : "authorization";
+        db.additionalParams = withoutOtherKeys(db.additionalParams ?? [], ownKey, onlyAddress ? keyHeader : undefined);
     }
-
-    const format = targ.modelInfo.format;
 
     // Cohere needs the original roles to find the actual user turn and build its preamble and history.
     if (format === LLMFormat.Cohere) {
