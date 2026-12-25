@@ -53,14 +53,23 @@ export const clearUpdates = () =>
     state.rows.forEach((row) => {
         row.updates.length = 0;
     });
+/** What each mounted row holds now, newest first: its mount props with every later update, without the callbacks. */
+export const heldValues = (scroller: Element) =>
+    [...scroller.querySelectorAll(".chat-message-container")].flatMap((element) => {
+        const row = state.rows.findLast((row) => row.element === element);
+        if (!row) return [];
+        const values: Record<string, unknown> = Object.assign({}, row.props, ...row.updates);
+        return [Object.fromEntries(Object.entries(values).filter(([, value]) => typeof value !== "function"))];
+    });
 export const rect = (top: number, bottom: number) => new DOMRect(0, top, 300, bottom - top);
 
 export function render(
     input = messages(6),
     window = input.length,
     options: { suspendTrim: boolean; scrollTop: number; clientHeight?: number } = { suspendTrim: false, scrollTop: 0 },
+    overrides: Partial<ReturnType<typeof createRowsProps>> = {},
 ) {
-    const props = createRowsProps(input, window, options.suspendTrim);
+    const props = Object.assign(createRowsProps(input, window, options.suspendTrim), overrides);
     const scroller = document.createElement("div");
     document.body.append(scroller);
     // happy-dom has no layout and clamps scroll offsets: provide a reversed scroller explicitly.

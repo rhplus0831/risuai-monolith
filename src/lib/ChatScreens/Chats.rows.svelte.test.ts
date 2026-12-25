@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { flushSync } from "svelte";
+import { flushSync, unmount } from "svelte";
 import { describe, expect, it, vi } from "vitest";
 import { CHAT_ROW_CAP } from "../../../shared/chatLoadPages.ts";
 
@@ -25,13 +25,17 @@ import { ReloadChatPointer } from "src/ts/stores.svelte";
 import {
     Observer,
     clearUpdates,
+    heldValues,
+    instances,
     latest,
     messages,
     rect,
     render,
+    setLockedMessages,
     setStreamingState,
     setupChatsRows,
     state,
+    type Message,
 } from "./tests/chatsRowsHarness";
 
 setupChatsRows();
@@ -275,6 +279,137 @@ describe("chat row invalidation", () => {
         props.loadPages = 2;
         flushSync();
         expect(ids()).toEqual(["m9", "m8"]);
+    });
+});
+
+describe("rows of a list that keeps changing", () => {
+    const withArrows = (scroller: Element) =>
+        heldValues(scroller)
+            .filter((row) => row.rerollIcon)
+            .map((row) => row.messageId);
+
+    it("keeps the arrows on the newest message through deletions and a send", () => {
+        const { props, scroller, append } = render(messages(10));
+        expect(withArrows(scroller)).toEqual(["m9"]);
+        for (const newest of ["m8", "m7", "m6", "m5"]) {
+            props.messages.pop();
+            flushSync();
+            expect(withArrows(scroller)).toEqual([newest]);
+        }
+        append("user");
+        append("char");
+        expect(withArrows(scroller)).toEqual(["m7"]);
+    });
+
+    it("lets only the row with the arrows ask for another reply", () => {
+        const onReroll = vi.fn();
+        const unReroll = vi.fn();
+        render(messages(4), 4, undefined, { onReroll, unReroll });
+        const press = (id: string) => {
+            latest(id).props.onReroll();
+            latest(id).props.unReroll();
+        };
+        for (const id of ["m0", "m1", "m2"]) press(id);
+        expect(onReroll).not.toHaveBeenCalled();
+        expect(unReroll).not.toHaveBeenCalled();
+        press("m3");
+        expect(onReroll).toHaveBeenCalledOnce();
+        expect(unReroll).toHaveBeenCalledOnce();
+    });
+
+    // Every step leaves the rows as the same chat shows them when it is opened anew.
+    it.each([1, 2, 3])("shows what a new mount shows after each random change (seed %i)", (seed) => {
+        let random = seed;
+        const below = (limit: number) => {
+            random = (Math.imul(random ^ (random >>> 15), 0x2c1b3c6d) + 0x9e3779b9) >>> 0;
+            return ((random ^ (random >>> 13)) >>> 0) % limit;
+        };
+        const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value));
+        let made = 0;
+        const message = (role: Message["role"], data = `text ${++made}`): Message => ({
+            chatId: `n${++made}`,
+            data,
+            role,
+        });
+        const ref = { chaId: "c", chatId: "chat" };
+        const { props, scroller } = render(messages(8));
+        let removed: Message[] = [];
+        let otherChat = messages(5).map((entry) => ({ ...entry, chatId: `other-${entry.chatId}` }));
+        const any = () => props.messages[below(props.messages.length)];
+        const steps: Record<string, () => void> = {
+            "send and stream a reply": () => {
+                props.messages.push(message("user"));
+                flushSync();
+                const reply = message("char", "");
+                props.messages.push(reply);
+                setLockedMessages(ref, [reply.chatId], [reply.chatId]);
+                setStreamingState(ref, { messageId: reply.chatId, mode: below(2) ? "off" : "balanced" });
+                flushSync();
+                props.messages.at(-1)!.data = "streamed";
+                flushSync();
+                setStreamingState(ref, null);
+                flushSync();
+                setLockedMessages(ref, []);
+            },
+            "delete the newest": () => (removed = props.messages.splice(-1, 1)),
+            "delete one": () => (removed = props.messages.splice(below(props.messages.length), 1)),
+            "delete from one on": () => (removed = props.messages.splice(-1 - below(3))),
+            undo: () => props.messages.push(...removed.splice(0)),
+            "add a comment": () => props.messages.push({ ...message("char"), isComment: true }),
+            "make a comment or a message": () => {
+                const entry = any();
+                entry.isComment = !entry.isComment;
+            },
+            "disable or enable": () => {
+                const entry = any();
+                entry.disabled = !entry.disabled;
+            },
+            "reroll in place": () => (props.messages.at(-1)!.data = `rerolled ${++made}`),
+            "reroll by removal": () => props.messages.splice(-1, 1, message("char")),
+            "edit on another device": () => {
+                const list = clone(props.messages);
+                list[below(list.length)].data = `edited ${++made}`;
+                list.splice(below(list.length), below(2), message("user"));
+                props.messages = list;
+            },
+            "switch the chat": () => {
+                const next = otherChat;
+                otherChat = clone(props.messages);
+                ref.chatId = currentChatRef()!.chatId = ref.chatId === "chat" ? "branch" : "chat";
+                props.messages = next;
+                removed = [];
+            },
+            "trim or grow the window": () => (props.loadPages = 2 + below(12)),
+            "rename and change pictures": () => {
+                props.currentCharacter.name = `Name ${++made}`;
+                props.userIcon = `user-${made}.png`;
+            },
+            "change the theme": () => (settings.ui.theme = settings.ui.theme === "standard" ? "cardboard" : "standard"),
+            "reload one row": () => ReloadChatPointer.set({ [`m:${any().chatId}`]: ++made }),
+        };
+        const names = Object.keys(steps);
+        for (let step = 0; step < 60; step++) {
+            if (props.messages.length < 4) props.messages.push(message("user"), message("char"));
+            const name = names[below(names.length)];
+            steps[name]();
+            flushSync();
+            // The reader's first wheel mounts the older rows of a chat that was just opened.
+            scroller.dispatchEvent(new Event("wheel"));
+            flushSync();
+            const shown = heldValues(scroller);
+            const anew = render(
+                clone(props.messages),
+                props.loadPages,
+                { suspendTrim: true, scrollTop: 0 },
+                { currentCharacter: clone(props.currentCharacter), userIcon: props.userIcon },
+            );
+            expect(shown, `step ${step}: ${name}`).toEqual(heldValues(anew.scroller));
+            const newest = props.messages.findLast((entry) => !entry.isComment)?.chatId;
+            const expected = shown.some((row) => row.messageId === newest) ? [newest] : [];
+            expect(withArrows(scroller), `step ${step}: ${name}`).toEqual(expected);
+            void unmount(instances.pop()!);
+            anew.scroller.remove();
+        }
     });
 });
 

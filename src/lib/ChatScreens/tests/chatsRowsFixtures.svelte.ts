@@ -22,6 +22,9 @@ type RowProps = {
     name: string;
     img: string | Promise<string>;
     largePortrait: boolean;
+    rerollIcon: boolean;
+    onReroll: () => void;
+    unReroll: () => void;
     onOpenInlineEditor?: (reveal?: boolean) => void;
     onCloseInlineEditor?: () => void;
     onEditing?: () => void;

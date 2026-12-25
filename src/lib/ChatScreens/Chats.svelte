@@ -1112,6 +1112,21 @@
         for (const other of keptRows) if (other.kept.scrollTop === offset) other.kept.scrollTop = knownOffset;
     }
 
+    /**
+     * An `$effect.root` for one row. Rows created in one run of the structural effect must not share a parent effect:
+     * Svelte before 5.61 keeps such roots linked as neighbours after that effect runs again, and a later flush of
+     * several rows then leaves most of them marked as queued, so that nothing reaches those rows any more. Here each
+     * root has a parent of its own, which its cleanup keeps Svelte from dropping.
+     */
+    function rowRoot(run: () => void): () => void {
+        let dispose: () => void;
+        $effect.pre(() => {
+            dispose = $effect.root(run);
+            return () => {};
+        });
+        return dispose;
+    }
+
     function createRow(input: RowInput, initiallyArmed: boolean, held: boolean, ref: ChatRef | null): Row {
         const element = document.createElement("div");
         element.classList.add("chat-message-container");
@@ -1139,7 +1154,7 @@
         nearRows.add(row);
         rowSizes?.observe(element, { box: "border-box" });
         if (held) holdRow(row);
-        row.dispose = $effect.root(() => {
+        row.dispose = rowRoot(() => {
             let mountKey: MountKey | undefined;
             let mountedCharacter: AnyClientCharacter;
             let imageSource: string | undefined;
@@ -1219,8 +1234,9 @@
                             props: {
                                 ...next,
                                 chatRef: ref,
-                                onReroll,
-                                unReroll,
+                                // Another reply can cost money: only the row that has the arrows now may ask for one.
+                                onReroll: () => row.input.messageId === rerollRowId && onReroll(),
+                                unReroll: () => row.input.messageId === rerollRowId && unReroll(),
                                 onOpenInlineEditor: (reveal) => void openInlineEditor(row, reveal),
                                 onCloseInlineEditor: () => closeInlineEditor(row),
                                 onEditing: () => unlockRow(row),

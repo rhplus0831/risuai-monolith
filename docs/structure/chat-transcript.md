@@ -116,7 +116,7 @@
 - The branch marker opens its active source at the cut. `openBranchSource` loads a window around that message if
   necessary, rechecks the selection after each read, and folds only the opened source with the cut in view.
 - While the held window lacks the newest rows (`chatWindow(...).hasNewer`), `Chats` gives no row the reroll controls
-  (`rerollRowId`), since the tail is not loaded.
+  (`rerollRowId`), since the tail is not loaded. A press counts only on the row that has them.
 - Adding a bookmark pins the target chat across the name prompt. Before writing, `Chat.svelte` rechecks the chat owner
   and message. It sends only the message ID it adds or removes (`patchChatList`) and merges the name by that ID.
 
@@ -169,7 +169,8 @@
 
 - Keep the structural effect independent of per-chunk text. Only the active row processes a stream chunk, and only the
   mounted window subscribes to row identity. See `updateChatBody` for chat and message identity, including missing and
-  repeated message IDs, and `createRow` for remounts and in-place `Chat.updateRow` calls.
+  repeated message IDs, `createRow` for remounts and in-place `Chat.updateRow` calls, and `rowRoot` for why no two rows
+  share a parent effect.
 - The reader lock preserves the last measured row height through a scroll. The observer skips the locked size for both
   `rowHeights` and containment estimates. See `lockRowsAboveView` and the containment observer for the reads and
   [the CSS rule](#transcript-rows-and-the-mount-hold) for bottom alignment.
