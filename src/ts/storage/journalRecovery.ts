@@ -1250,11 +1250,29 @@ function draftOrder(entry: Extract<DraftEntry, { scope: "order" }>) {
     return ids;
 }
 
+/** The character of a chat's or order's draft. One made offline can still be a draft itself, which has to go first. */
+function draftOwner(chaId: string): { name: string; reason?: string } {
+    const { missingCharacter, applyCharacterFirst } = language.recoveryDrafts;
+    const character = findCharacter(chaId);
+    if (character)
+        return {
+            name: character.name || language.unnamedCharacter,
+            reason: isArchivedGroup(character) ? missingCharacter : undefined,
+        };
+    const draft = recoveryDrafts.entries
+        .filter((entry) => entry.scope === "record" && entry.target === `characters\u0000${chaId}`)
+        .map(recoveryDraftDetails)
+        .find(({ canApply, deletion }) => canApply && !deletion);
+    if (!draft) return { name: language.unnamedCharacter, reason: missingCharacter };
+    return { name: draft.name, reason: applyCharacterFirst(draft.name) };
+}
+
 /**
  * Names drafts and reports Apply restrictions; this does not validate every chat operation.
  * Rows that draftRecord/draftChat/draftOrder cannot read, and ineligible records, cannot Apply.
- * An archived group cannot receive a draft. Chat/order drafts need a live parent; a missing chat needs a snapshot
- * unless a prior Apply destination exists. Non-delete character-record intent can recreate an absent character.
+ * An archived group cannot receive a draft. Chat/order drafts need a live parent, and name the draft that can bring it
+ * back (`draftOwner`); a missing chat needs a snapshot unless a prior Apply destination exists. Non-delete
+ * character-record intent can recreate an absent character.
  * Generation blocks character-record writes and edits of an existing source chat, not order
  * drafts or the flush-only destination retry. Other epochs and saved-but-not-removed drafts
  * cannot Apply. Reporting these restrictions leaves drafts available for Export and Discard.
@@ -1312,20 +1330,21 @@ export function recoveryDraftDetails(entry: DraftEntry): {
             }
         } else if (entry.scope === "chat") {
             const { ref, snapshot } = draftChat(entry);
-            const character = findCharacter(ref.chaId);
+            const owner = draftOwner(ref.chaId);
             const destination = chatEntry({ chaId: ref.chaId, chatId: entry.id });
             const chat = destination ?? chatEntry(ref);
-            name = `${chat?.name || snapshot?.name || language.unnamedCharacter} · ${character?.name || language.unnamedCharacter}`;
-            if (!character || isArchivedGroup(character)) reason = language.recoveryDrafts.missingCharacter;
+            name = `${chat?.name || snapshot?.name || language.unnamedCharacter} · ${owner.name}`;
+            // Without its copy the chat stays gone, also once its character is back.
+            if (owner.reason) reason = snapshot ? owner.reason : language.recoveryDrafts.missingCharacter;
             else if (!destination && !recoveryApplyAttempts.get(entry.id)?.confirm && chat?.trashedAt != null)
                 reason = language.recoveryDrafts.chatTrashed;
             else if (!destination && chat && isChatGenerating(ref)) reason = language.chatGenerating;
             else if (!chat && !snapshot) reason = language.recoveryDrafts.noSnapshot;
         } else {
-            const character = findCharacter(entry.target);
-            name = `${character?.name || language.unnamedCharacter} · ${language.recoveryDrafts.chatOrder}`;
+            const owner = draftOwner(entry.target);
+            name = `${owner.name} · ${language.recoveryDrafts.chatOrder}`;
             draftOrder(entry);
-            if (!character || isArchivedGroup(character)) reason = language.recoveryDrafts.missingCharacter;
+            reason = owner.reason;
         }
     } catch {
         reason = language.recoveryDrafts.invalid;

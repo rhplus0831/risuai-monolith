@@ -2713,6 +2713,8 @@ export const languageKorean = {
         expired: "이 복구 초안은 만료되었습니다.",
         otherEpoch: "이 초안 이후에 백업 복원이나 데이터 가져오기가 진행되었습니다. 내보내거나 버려 주세요.",
         missingCharacter: "대상 캐릭터가 더 이상 없습니다. 이 초안을 내보내거나 버려 주세요.",
+        applyCharacterFirst: (name: string) =>
+            `대상 캐릭터가 “${name}” 초안에만 남아 있습니다. 해당 초안을 먼저 적용해 주세요.`,
         chatTrashed: "초안을 적용하려면 먼저 휴지통에서 이 채팅을 복원해 주세요.",
         noSnapshot: "대상 채팅이 삭제되었으며 복원할 스냅샷이 없습니다. 이 초안을 내보내거나 버려 주세요.",
         invalid: "이 초안은 적용할 수 없습니다. 내보내거나 버려 주세요.",

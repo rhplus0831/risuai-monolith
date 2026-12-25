@@ -232,7 +232,8 @@
 
 - The dialog calls `applyRecoveryDraft` to apply explicit intent through normal writers in a mutation scope. Its comment
   defines admission, expiry, layer priority and the stable id for a recreated chat. `recoveryDraftDetails` blocks edits
-  to [archived groups](characters-modules.md#archived-groups), leaving Export and Discard available.
+  to [archived groups](characters-modules.md#archived-groups), leaving Export and Discard available. A chat made offline
+  in a character made offline names that character's draft, which has to be applied first.
 - Apply does not check character trash for record, chat and order drafts. A composer snapshot needs a character the tab
   can open (`canSelectCharacter` in `restoreRecovered`), so a [trashed one](characters-modules.md#character-trash)
   refuses it and the draft stays.

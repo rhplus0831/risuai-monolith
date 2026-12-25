@@ -2201,6 +2201,8 @@ export const languageEnglish = {
         expired: "This recovery draft has expired.",
         otherEpoch: "Data was restored or imported after this draft was saved. Export or discard it.",
         missingCharacter: "This character no longer exists. Export or discard this draft.",
+        applyCharacterFirst: (name: string) =>
+            `This character exists only in the draft “${name}”. Apply that draft first.`,
         chatTrashed: "Restore this chat from Trash before applying the draft.",
         noSnapshot: "This chat was deleted and has no snapshot to restore. Export or discard this draft.",
         invalid: "This draft cannot be applied. Export or discard it.",

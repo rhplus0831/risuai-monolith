@@ -481,6 +481,52 @@ describe("recovery drafts", () => {
         expect(actions).toContain(language.recoveryDrafts.discard);
     });
 
+    it("names the draft of a missing character that has to be applied before those of its chats", async () => {
+        const input = chatInput([], "gone");
+        input.target = "new\0gone";
+        input.layers.pending!.createSnapshot = snapshot();
+        const chat = await put(input);
+        const order = await put({ ...(inputFor("order") as DraftInput & { scope: "order" }), target: "new" });
+        // Without its copy this chat cannot come back with its character.
+        await put({ ...chatInput([{ op: "setText", id: "a", text: "Edited" }]), target: "new\0old" });
+        await render();
+        const shown = () =>
+            [...target.querySelectorAll("li")].map((item) => ({
+                name: item.querySelector("h3")!.textContent,
+                missing: item.textContent!.includes(language.recoveryDrafts.missingCharacter),
+                first: item.textContent!.includes(language.recoveryDrafts.applyCharacterFirst("Alice")),
+            }));
+        const named = (name: string, missing: boolean, first: boolean) => [
+            { name: `Lost story · ${name}`, missing, first },
+            { name: `${language.unnamedCharacter} · ${name}`, missing: true, first: false },
+            { name: `${name} · ${language.recoveryDrafts.chatOrder}`, missing, first },
+        ];
+        expect(shown()).toEqual(expect.arrayContaining(named(language.unnamedCharacter, true, false)));
+
+        const intent = {
+            op: "create" as const,
+            baseRevision: null,
+            text: JSON.stringify({ chaId: "new", name: "Alice" }),
+        };
+        const character = { epoch: epoch(), scope: "record" as const, target: "characters\0new" };
+        const deletion = await put({ ...character, layers: { latest: { ...intent, op: "delete", text: null } } });
+        await settle();
+        expect(shown()).toEqual(expect.arrayContaining(named(language.unnamedCharacter, true, false)));
+        await drafts.recoveryDrafts.remove(deletion.id);
+
+        const entry = await put({ ...character, layers: { latest: intent } });
+        await settle();
+        expect(shown()).toEqual(expect.arrayContaining(named("Alice", false, true)));
+        for (const waiting of [chat, order])
+            await expect(recovery.applyRecoveryDraft(waiting)).rejects.toThrow("Alice");
+
+        expect(await applyConfirmed(entry)).toEqual({ skipped: [] });
+        for (const waiting of [chat, order]) expect(recovery.recoveryDraftDetails(waiting).canApply).toBe(true);
+        expect(await applyConfirmed(chat)).toEqual({ skipped: [] });
+        expect(h.fake.record("characters", "new")!.data).toMatchObject({ name: "Alice" });
+        expect(h.fake.texts("new", chat.id)).toEqual(["Saved snapshot text"]);
+    });
+
     it("requires restoring a trashed source chat before applying its draft", async () => {
         const entry = await put(chatInput([{ op: "setText", id: "a", text: "Keep this edit" }]));
         h.chat.installChatTrashState(refK, h.fake.chat("c", "k")!.revision, Date.now());
