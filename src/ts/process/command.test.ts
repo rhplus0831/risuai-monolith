@@ -476,6 +476,9 @@ describe("a line sent before the tab heard of a change on another device", () =>
         ["/cut 1", remove("a"), ["B", "D", "E"]],
         ["/cut 4", remove("a"), ["B", "C", "D", "E"]],
         ["/cut a | /cut 1", remove("b"), ["C", "E"]],
+        // The last message was not on screen, and the one that is now the last was not the last then.
+        ["/cut -1", remove("e"), ["A", "B", "C"]],
+        ["/del 1", remove("e"), ["D"]],
         ["/trigger go | /cut 2", remove("a"), ["B", "C", "E"]],
     ])(
         "stops %s, whose number means another message after %j, until it is sent again",

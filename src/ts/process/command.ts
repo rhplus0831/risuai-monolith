@@ -383,11 +383,11 @@ async function characterOf(ref: ChatRef, before: ResolvedEffectiveCharacter["cha
 
 /**
  * Whether a line means the messages in the loaded chat (`now`) that it meant where it was sent. One that works from
- * the end (`worksFromEnd`) must find the message there that the tab held last, and each number of a `/cut` must name
- * the same message. Those before and behind the held ones count as the same while there are as many.
+ * the end (`worksFromEnd`) must find the message there that the tab held as the chat's last, and each number of a
+ * `/cut` must name the same message. Those before and behind the held ones count as the same while there are as many.
  */
 function meansTheSame({ commands, held, start, total }: SentLine, now: string[]): boolean {
-    if (commands.some(worksFromEnd) && now.at(-1) !== held.at(-1)) return false;
+    if (commands.some(worksFromEnd) && (now.at(-1) !== held.at(-1) || total > start + held.length)) return false;
     const known = new Set(held);
     const older = now.findIndex((id) => known.has(id)) === start ? now.slice(0, start) : Array(start).fill(null);
     const newer = now.slice(now.findLastIndex((id) => known.has(id)) + 1);
