@@ -254,9 +254,14 @@ function isScoped(selectors: CssToken[]): boolean {
     }
 }
 
+/** The at-rules with a block that css-tools knows. It takes any other for a selector, and the scope makes it void. */
+const cssAtRule =
+    /^(?:media|supports|container|layer|starting-style|page|font-face|host|[-\w]*(?:keyframes|document))$/;
+
 /**
  * Throws unless every rule a browser finds in scoped CSS stays inside the messages. css-tools ends names and blocks
- * elsewhere in `@page a;button{...}` or `.a{body:has(&) button{...}}`, and those selectors never got the scope.
+ * elsewhere in `@page a;button{...}` or `.a{body:has(&) button{...}}`, and those selectors never got the scope. There
+ * it also overlooks at-rules it does not know, like `@property`, which can change a variable of the app.
  * Takes the name off each `@font-face` that uses one of `fonts`, the font list of the app's own text. A font counts for
  * the whole page, so it could draw other words into the app's buttons and dialogs.
  */
@@ -291,8 +296,8 @@ export function confineCss(text: string, fonts: string): string {
             }
         }
         if (mark === "{") {
-            if (block === "rule" ? parent : block === "group" && at === undefined && !isScoped(statement))
-                throw new Error("CSS rule outside the message");
+            const inScope = at === undefined ? block !== "group" || isScoped(statement) : cssAtRule.test(at);
+            if (!inScope || (block === "rule" && parent)) throw new Error("CSS rule outside the message");
             if (at?.endsWith("keyframes")) blocks.push("keyframes");
             else if (at === "font-face") blocks.push(at);
             else blocks.push(at !== undefined || block !== "group" ? block : "rule");

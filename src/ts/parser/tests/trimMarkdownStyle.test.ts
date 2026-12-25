@@ -394,6 +394,25 @@ describe("trimMarkdown style handling", () => {
         expect(parse(trimMarkdown(`<style>${css}</style>`)).textContent).toBe(expected);
     });
 
+    // By their name they count for the whole page. The first one would give the app another font.
+    it.each([
+        "@property --risu-font-family",
+        "@\\70roperty --a",
+        "@counter-style decimal",
+        "@function --a()",
+        "@scope (body)",
+    ])("drops a style that hides %s from css-tools, and keeps one that shows it", (rule) => {
+        const style = (css: string) => parse(trimMarkdown(`<style>.b{color:red}${css}</style>`)).textContent;
+        for (const [before, after] of [
+            ["@page a;", ""],
+            ["@media all{@page a;", "}"],
+            ['.a{--x:"\n;', '"}'],
+        ]) {
+            expect(style(`${before}${rule}{initial-value:x}${after}`)).toBe("");
+        }
+        expect(style(`${rule}{initial-value:x}`)).toMatch(/^\.chattext \.x-risu-b\{color:red;\}\.chattext @/);
+    });
+
     // A font counts for the whole page, so it could draw other words into the app's buttons and dialogs.
     describe("fonts under a name that the app's own text uses", () => {
         const face = (family: string) => `@font-face{font-family:${family};src:url(data:font/ttf;base64,AA)}`;

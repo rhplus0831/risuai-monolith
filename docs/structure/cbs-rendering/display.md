@@ -92,8 +92,9 @@ edits.
   sheets. See [Bilingual rendering](../translation.md#bilingual-rendering) for pruning order.
 - Equal CSS after CBS shares a [scoping cache](#caches). Sharing the sheet also requires equal sanitized attributes.
 - `scopeCss` keeps every rule below `.chattext`. `confineCss` reads the finished text as a browser does and drops the
-  whole style if css-tools cut it elsewhere and left a rule without the scope. It also takes the name off a `@font-face`
-  that uses one of the app's own font names (`--risu-font-family`), as such a font would redraw the app's words.
+  whole style if css-tools cut it elsewhere and left a rule without the scope or overlooked an at-rule it does not know,
+  such as `@property`. It also takes the name off a `@font-face` that uses one of the app's own font names
+  (`--risu-font-family`), as such a font would redraw the app's words.
 - `scopeCss` removes denied and unapproved `@import` nodes, including inside grouping rules. Built-in font hosts and
   selected Korean font paths on jsDelivr remain allowed. Other HTTPS hosts require approval through the chat banner or
   Display → Theme → Custom CSS. `ui.allowedCssImportHosts` stores exact host grants; Ignore only hides the prompt for
