@@ -239,6 +239,8 @@ export function createEditorDraftScope() {
         let id: number | undefined;
         let previous: DraftInput<T> | null = null;
         let ignored: DraftInput<T> | null = null;
+        // No editor shows the text (`show`).
+        let hidden = false;
         function sync() {
             const input = read();
             if (input && ignored && sameDraft(input, ignored)) return;
@@ -305,6 +307,22 @@ export function createEditorDraftScope() {
                 if (!own || !kept || own === kept || !sameDraft(own.value, kept.value)) return;
                 own.state = kept.state;
                 discardEditorDraft(other);
+            },
+            /** A text that no editor shows is listed until one shows it again. */
+            show(visible: boolean) {
+                sync();
+                const record = id === undefined ? undefined : retained.get(id);
+                // One that an editor shows can be listed all the same: the popup editor kept it (`adopt`).
+                if (!record || (visible && !hidden)) return;
+                hidden = !visible;
+                if (record.state !== (visible ? "preserved" : "editing")) return;
+                record.state = visible ? "editing" : "preserved";
+                publish();
+            },
+            /** Such a text was discarded in the list (reactive). */
+            discarded() {
+                void editorDrafts.records;
+                return hidden && id !== undefined && !retained.has(id);
             },
             submit(): DraftSubmission<T> | undefined {
                 sync();

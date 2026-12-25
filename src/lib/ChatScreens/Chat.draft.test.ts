@@ -656,6 +656,8 @@ describe("original message draft", () => {
             expect(ui.textarea()?.value).toBe("Typed text");
         });
 
+        /** What "Unsaved editor drafts" offers. */
+        const listed = () => editorDrafts.records.filter(({ state }) => state !== "editing").map(({ value }) => value);
         const reroll = { generationId: "reroll" };
         /** The first write of a reroll: it empties the reply under its lock, before the new text has an id of its own. */
         const startReroll = () => serverWrites((reply) => Object.assign(reply, { data: "" }), reroll.generationId);
@@ -712,10 +714,12 @@ describe("original message draft", () => {
                 reroll();
                 finishReroll(text);
                 expect(ui.textarea()).toBeNull();
+                expect(listed()).toEqual(["Typed text"]);
                 selectCandidate(ref, "a", firstReply.id);
                 flushSync();
                 expect(ui.textarea()?.value).toBe("Typed text");
                 expect(ui.target.textContent).not.toContain(language.messageEditorChangedElsewhere);
+                expect(listed()).toEqual([]);
             });
         });
 
@@ -752,6 +756,26 @@ describe("original message draft", () => {
             run();
             finishReroll("Third", false);
             expect(ui.textarea()).toBeNull();
+            expect(listed()).toEqual(["Typed text"]);
+        });
+
+        it("leaves the editor of the old reply closed once its text was discarded in the list", () => {
+            const ui = editReply(standalone);
+            startReroll();
+            finishReroll("Third");
+            discardEditorDraft(editorDrafts.records[0].id);
+            flushSync();
+            selectCandidate(ref, "a", firstReply.id);
+            flushSync();
+            expect(ui.textarea()).toBeNull();
+            expect(unsavedEditorDrafts()).toEqual([]);
+        });
+
+        it("lists the typed text when the reply was continued and rewritten while this device slept", () => {
+            const ui = editReply(standalone);
+            finishContinue("[Rewritten]");
+            expect(ui.textarea()).toBeNull();
+            expect(listed()).toEqual(["Typed text"]);
         });
 
         it("keeps the typed text open through a failed reroll and the continue after it", () => {
@@ -1128,6 +1152,8 @@ describe("Chat message editor auto popup", () => {
             await closePopupWith("Typed before the lock");
             expect(setMessageText).not.toHaveBeenCalled();
             expect(ui.textarea().value).toBe("Typed before the lock");
+            // The popup listed the text when it closed, and that stays so while the inline editor shows it.
+            expect(editorDrafts.records).toMatchObject([{ value: "Typed before the lock", state: "preserved" }]);
             expect(ui.textarea().readOnly).toBe(true);
             expect(ui.save().disabled).toBe(true);
         } finally {
@@ -1224,6 +1250,30 @@ describe("Chat message editor auto popup", () => {
         selectCandidate(ref, "a", firstReply.id);
         flushSync();
         expect(ui.textarea()?.value).toBe("Expanded first candidate draft");
+    });
+
+    it("discards expanded popup text in the list also for the reply it was typed on", async () => {
+        bootDraftChat();
+        settings.ui.disableAutoPopupMessageEditor = true;
+        const { generationInfo } = firstReply;
+        patchMessage(ref, "a", { candidates: [firstReply, secondReply], selected: 0, generationInfo });
+        const ui = mountRow();
+        ui.toggle();
+        ui.target.querySelector<HTMLButtonElement>(`button[aria-label="${language.hotkeyDesc.popupEditor}"]`)!.click();
+        flushSync();
+        popUpEditorStore.value = "Typed in the expanded popup";
+        selectCandidate(ref, "a", secondReply.id);
+        flushSync();
+        await vi.advanceTimersByTimeAsync(100);
+        flushSync();
+        expect(editorDrafts.records).toMatchObject([{ value: "Typed in the expanded popup", state: "conflicted" }]);
+
+        discardEditorDraft(editorDrafts.records[0].id);
+        flushSync();
+        selectCandidate(ref, "a", firstReply.id);
+        flushSync();
+        expect(ui.textarea()).toBeNull();
+        expect(editorDrafts.records).toEqual([]);
     });
 
     it("opens no popup while the setting turns the auto popup off, and the inline editor still works", async () => {

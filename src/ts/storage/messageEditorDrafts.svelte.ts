@@ -152,6 +152,13 @@ function followContinue(entry: DraftEntry) {
     assignReply(entry, reply);
 }
 
+/** Whether an editor shows the text or opens with it by itself; undefined when that cannot be told. */
+function isShown({ ref, messageId, kind, draft, retention }: DraftEntry) {
+    if (retention) return retention.holders > 0;
+    if (!messageId || !kind.startsWith("message") || !heldMessageById(ref, messageId)) return undefined;
+    return drafts.get(keyOf(ref, messageId, resolveEditorKind(ref, messageId, "message")))?.draft === draft;
+}
+
 /** With `keep`, nobody saved or cancelled the text: what was typed goes to the list of unsaved drafts. */
 function dropDraft(entry: DraftEntry, keep = false) {
     if (!keep) entry.unsaved.discard();
@@ -214,9 +221,13 @@ export function openMessageEditorDraft(
     const dispose = $effect.root(() => {
         $effect(() => {
             void [draft.open, draft.text];
-            untrack(() => unsaved.sync());
+            const shown = isShown(entry);
+            untrack(() => (shown === undefined ? unsaved.sync() : unsaved.show(shown)));
         });
         $effect(() => followContinue(entry));
+        $effect(() => {
+            if (unsaved.discarded()) untrack(() => dropDraft(entry));
+        });
         $effect(() => {
             // Eviction and partial window shifts are not deletions: keep drafts until a full read or removal drops them.
             const coordinates = chatCoordinates(ref);
@@ -310,6 +321,7 @@ function holdEditorDraft(
     const entry = drafts.get(keyOf(ref, messageId, kind))!;
     const retention = (entry.retention ??= { holders: 0, lastWrite: ++writeSequence });
     retention.holders++;
+    entry.unsaved.show(true);
     assignReply(entry, reply);
     // An untouched reopen keeps matching against the source where the user last typed.
     if (entry.selection) draft.base = entry.selection.text;
@@ -326,7 +338,9 @@ function holdEditorDraft(
         release() {
             if (!held) return;
             held = false;
-            if (--retention.holders === 0 && draft.open) trimInactiveDrafts(ref, messageId);
+            if (--retention.holders > 0 || !draft.open) return;
+            entry.unsaved.show(false);
+            trimInactiveDrafts(ref, messageId);
         },
         close: () => closeMessageEditorDraft(ref, messageId, entry.kind, draft),
     };

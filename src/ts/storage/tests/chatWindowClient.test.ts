@@ -757,6 +757,7 @@ describe("recovery of held chat windows", () => {
     it("preserves message, stored-translation, cached-translation, and partial drafts across window jumps, tail loads, and eviction reopen", async () => {
         const { chat, ref } = await windowed(100, 180, {}, 10);
         const drafts = await import("../messageEditorDrafts.svelte");
+        const { editorDrafts } = await import("../../gui/editorDrafts.svelte");
         const { message, translation, partial } = openDrafts(drafts, ref, "m150");
         flushSync();
 
@@ -769,6 +770,11 @@ describe("recovery of held chat windows", () => {
                 "Cached translation draft m150",
             );
             expect(partial).toMatchObject({ open: true, text: "Partial draft m150" });
+            // Only the texts that were left are listed, also while the message is not loaded.
+            expect(editorDrafts.records.filter(({ state }) => state !== "editing").map(({ value }) => value)).toEqual([
+                "Cached translation draft m150",
+                "Partial draft m150",
+            ]);
         };
 
         // Jump to another non-overlapping window that excludes m150.
@@ -808,6 +814,31 @@ describe("recovery of held chat windows", () => {
         expect(chat.chatWindow(ref)?.hasOlder).toBe(true);
         expect(chat.heldMessageById(ref, "m150")).toBeUndefined();
         expectIntact();
+    });
+
+    it("keeps text typed for an earlier reroll in the list while its message is not loaded", async () => {
+        const { chat, ref, server } = await windowed(260, 300);
+        const drafts = await import("../messageEditorDrafts.svelte");
+        const { editorDrafts } = await import("../../gui/editorDrafts.svelte");
+        const listed = () => editorDrafts.records.filter(({ state }) => state !== "editing").map(({ value }) => value);
+        const initial = { text: "row 299", base: "row 299" };
+        drafts.openMessageEditorDraft(ref, "m299", "message", initial).text = "Typed text";
+        const candidates = [
+            { id: "old", data: "row 299" },
+            { id: "new", data: "New reply" },
+        ];
+        const set = { data: "New reply", candidates, selected: 1 };
+        const { revision } = server.chat("c", "k")!;
+        const ops = [{ op: "patchMessage" as const, id: "m299", set }];
+        server.chatBatch([{ characterId: "c", chatId: "k", baseRevision: revision, ops }]);
+        expect(await chat.loadChatWindow(ref, { startIndex: 260, limit: 40 })).toBe(true);
+        flushSync();
+        expect(listed()).toEqual(["Typed text"]);
+
+        expect(await chat.loadChatWindow(ref, { startIndex: 100, limit: 40 })).toBe(true);
+        flushSync();
+        expect(chat.heldMessageById(ref, "m299")).toBeUndefined();
+        expect(listed()).toEqual(["Typed text"]);
     });
 
     it("drops drafts for deleted messages on local removal, remote patch, full-copy projection, and ensureFullChatLoaded while keeping survivors", async () => {

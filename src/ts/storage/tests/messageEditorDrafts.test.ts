@@ -130,17 +130,60 @@ describe("text typed into an editor inside the chat", () => {
         expect(editorDrafts.records).toEqual([]);
     });
 
+    it.each(["cached translation", "paragraph"] as const)(
+        "is in the list once the %s was left with it, until it is opened again",
+        async (kind) => {
+            const { editors } = await boot();
+            const { editorDrafts } = await import("../../gui/editorDrafts.svelte");
+            const listed = () =>
+                editorDrafts.records.filter(({ state }) => state !== "editing").map(({ value }) => value);
+            const left = open[kind](editors);
+            left.setText("Typed text");
+            left.release();
+            expect(listed()).toEqual(["Typed text"]);
+            expect(warns()).toBe(true);
+            const again = open[kind](editors);
+            expect(warns()).toBe(true);
+            expect(again.draft.text).toBe("Typed text");
+            expect(listed()).toEqual([]);
+            again.setText("Typed text, longer");
+            again.release();
+            expect(listed()).toEqual(["Typed text, longer"]);
+        },
+    );
+
+    it.each(["cached translation", "paragraph"] as const)(
+        "does not come back into the %s after it was discarded in the list",
+        async (kind) => {
+            const { editors } = await boot();
+            const { discardEditorDraft, editorDrafts } = await import("../../gui/editorDrafts.svelte");
+            const left = open[kind](editors);
+            const saved = left.draft.text;
+            left.setText("Typed text");
+            left.release();
+            flushSync();
+            discardEditorDraft(editorDrafts.records[0].id);
+            flushSync();
+            expect(open[kind](editors).draft.text).toBe(saved);
+            expect(warns()).toBe(false);
+        },
+    );
+
     it("stays in the list when newer unsaved texts of the same message take its place", async () => {
         const { editors } = await boot();
         const { editorDrafts } = await import("../../gui/editorDrafts.svelte");
-        for (let index = 0; index < 9; index++) {
-            const editor = editors.openCachedTranslationDraft(refK, "a", `key-${index}`, null, "Cached");
-            editor.setText(`Typed ${index}`);
+        const listed = () => editorDrafts.records.filter(({ state }) => state !== "editing").map(({ value }) => value);
+        const cached = (index: number) => editors.openCachedTranslationDraft(refK, "a", `key-${index}`, null, "Cached");
+        const typed = Array.from({ length: 9 }, (_, index) => `Typed ${index}`);
+        for (const [index, text] of typed.entries()) {
+            const editor = cached(index);
+            editor.setText(text);
             editor.release();
         }
         flushSync();
-        expect(editorDrafts.records.filter(({ state }) => state !== "editing")).toMatchObject([{ value: "Typed 0" }]);
-        expect(editorDrafts.records).toHaveLength(9);
+        expect(listed()).toEqual(typed);
+        expect([cached(0).draft.text, cached(8).draft.text]).toEqual(["Cached", "Typed 8"]);
+        expect(listed()).toEqual(typed.slice(0, 8));
     });
 
     it("is listed after the next start when the phone dropped the page, unless it was saved or cancelled", async () => {

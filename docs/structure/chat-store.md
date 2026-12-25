@@ -323,8 +323,10 @@
 - `messageEditorDrafts.svelte.ts` keeps tab drafts through remounts, eviction and partial window shifts. Only a complete
   transcript (`chatCoordinates` with `partial: false`) proves a missing row deleted. A changed base warns the message or
   stored-translation editor. Message drafts capture `textExpectation` for [save](#by-id-ops). A draft that moves to the
-  first reroll, when its reply gains them, expects that one (`assignReply`). While its editor is open, a changed text is
-  also an unsaved [editor draft](ui-theming.md#editor-drafts).
+  first reroll, when its reply gains them, expects that one (`assignReply`).
+- Until it is saved or cancelled, a changed text is also an unsaved [editor draft](ui-theming.md#editor-drafts). It is
+  listed there while no editor shows it (`isShown`): a paragraph or rendered translation that was left, or a reply in
+  whose place another one stands. Discarding it in the list drops the draft too.
 - Owner changes, `onChatRemoved`, `onMessagesRemoved` and the eviction of inactive drafts drop a draft. Text a person
   had changed then stays in the list of unsaved editor drafts. `onMessagesRemoved` takes explicit `ids` from
   `applyRemoval` or `installChatPatch`, or `survivingIds` from whole copies projected to tails by `applyChatHydration`

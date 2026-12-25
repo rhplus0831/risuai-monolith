@@ -122,7 +122,7 @@ Look for component contracts in their `<script>` headers and module contracts in
   [recovery draft](draft-recovery.md#recovery-drafts).
 - A panel owns a scope (`useEditorDraftScope` or `createEditorDraftScope`). Fields register through `useEditorDraft` and
   share the nearest scope by context. A dirty scope's `leave` asks Stay, Keep and leave, or Discard
-  (`chooseDraftLeave`). A kept or unmounted field becomes `preserved`.
+  (`chooseDraftLeave`). A kept or unmounted field becomes `preserved`, as does a text while no editor shows it (`show`).
 - `restoreEditorDraft` returns a kept draft only for the same identity and saved base. A changed base marks it
   `conflicted`. `savedEditorDraft` clears a draft only when its submitted version is still current.
 - `src/lib/Others/UnsavedEditorDrafts.svelte`, which `App` mounts, lists preserved and conflicted drafts for copying or
