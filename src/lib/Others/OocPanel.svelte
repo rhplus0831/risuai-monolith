@@ -16,6 +16,7 @@
         oocToggleMap,
         oocToggleOfferHandled,
         oocToggleSuggestion,
+        ownOocTexts,
         presetOocToggles,
         useOwnOocToggles,
     } from "src/ts/ooc/oocToggleSettings.svelte";
@@ -224,7 +225,21 @@
         settingsFor = settingsOpen ? null : chatStatusKey(target);
     }
 
+    /** Switching the chat's own toggles off deletes them, so texts typed there are named and asked about first. */
+    async function switchOwnToggles(target: ChatRef, enabled: boolean) {
+        const release = pinChat(target);
+        try {
+            const lost = enabled ? [] : ownOocTexts(target, toggleDefinitions);
+            if (lost.length > 0 && !(await alertConfirm(language.oocToggles.ownOffConfirm(lost)))) return;
+            useOwnOocToggles(target, enabled);
+        } finally {
+            release();
+        }
+    }
+
     function closeSettingsOutside(event: PointerEvent) {
+        // A press in the dialog that the settings opened answers it and leaves them open.
+        if (doingAlert()) return;
         if (settingsOpen && event.target instanceof Node && !settingsContainer?.contains(event.target)) {
             // A field saves its text when it is left. Safari and Firefox report no change for one that is removed.
             const field = document.activeElement;
@@ -312,8 +327,7 @@
                             >
                                 <CheckInput
                                     name={language.oocToggles.own}
-                                    check={ownToggles}
-                                    onChange={(enabled) => useOwnOocToggles(target, enabled)}
+                                    bind:check={() => ownToggles, (enabled) => void switchOwnToggles(target, enabled)}
                                 />
                                 {#if ownToggles}
                                     <div class="mt-3">

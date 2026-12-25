@@ -50,6 +50,7 @@ const mocks = vi.hoisted(() => ({
     mergeChatMeta: vi.fn<typeof import("src/ts/storage/chatStore.svelte").mergeChatMeta>(),
     alertConfirm: vi.fn<typeof import("src/ts/alert").alertConfirm>(),
     alertError: vi.fn<typeof import("src/ts/alert").alertError>(),
+    doingAlert: vi.fn<typeof import("src/ts/alert").doingAlert>(() => false),
 }));
 
 vi.mock(
@@ -97,6 +98,7 @@ vi.mock("src/ts/alert", async () =>
     (await import("src/ts/tests/alertMock")).createAlertMock({
         alertConfirm: mocks.alertConfirm,
         alertError: mocks.alertError,
+        doingAlert: mocks.doingAlert,
     }),
 );
 vi.mock("src/ts/stores.svelte", async () => (await import("src/ts/tests/storesMock")).createStoresMock());
@@ -700,6 +702,75 @@ it.each([
         expect(popover.querySelector("[data-ooc-toggle-editor]")).toBeNull();
     },
 );
+
+/** Opens the settings of a chat with these toggles of its own and answers the question, if one comes, after `then`. */
+async function untickOwnToggles(oocToggles: Record<string, string>, answer: boolean, then = () => {}) {
+    fixture.definitionsText =
+        "mood=Mood=text\nscene=Scene=textarea\nage=Age=text\nstyle=Style=select=Brief,Long\nooc=OOC mode";
+    fixture.chat.oocToggles = oocToggles;
+    if (!instance) render();
+    if (!document.querySelector("#ooc-toggle-settings")) settingsButton()!.click();
+    flushSync();
+    mocks.alertConfirm.mockImplementation(async () => {
+        mocks.doingAlert.mockReturnValue(true);
+        then();
+        await tick();
+        mocks.doingAlert.mockReturnValue(false);
+        return answer;
+    });
+    const own = element<HTMLInputElement>('#ooc-toggle-settings input[type="checkbox"]');
+    expect(own.checked).toBe(true);
+    own.click();
+    await vi.waitFor(() => expect(mocks.doingAlert()).toBe(false));
+    await tick();
+    flushSync();
+    return own;
+}
+
+it("asks before the texts typed in the chat's own toggles go, names their toggles and changes nothing on No", async () => {
+    const own = {
+        mood: "calm",
+        scene: "A long\nscene",
+        age: "17",
+        style: "1",
+        ooc: "1",
+        retired: "1",
+        oldNotes: "saved",
+    };
+    writePresetField(displayScope, "oocToggles", { mood: "calm", scene: "Another scene" });
+    const release = vi.fn();
+    mocks.pinChat.mockReturnValue(release);
+    let pinned = false;
+    const box = await untickOwnToggles({ ...own }, false, () => {
+        pinned = mocks.pinChat.mock.calls.length === 1 && release.mock.calls.length === 0;
+        // The press on No lands outside the settings.
+        document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    });
+    expect(mocks.alertConfirm).toHaveBeenCalledExactlyOnceWith(
+        language.oocToggles.ownOffConfirm(["Scene", "Age", "oldNotes"]),
+    );
+    expect(pinned).toBe(true);
+    expect(release).toHaveBeenCalledOnce();
+    expect(box.isConnected && box.checked).toBe(true);
+    expect(fixture.chat.oocToggles).toEqual(own);
+    expect(mocks.setChatMeta).not.toHaveBeenCalled();
+
+    expect((await untickOwnToggles({ ...own }, true)).checked).toBe(false);
+    expect(mocks.setChatMeta).toHaveBeenCalledExactlyOnceWith(ref, {}, ["oocToggles"]);
+    expect(Object.hasOwn(fixture.chat, "oocToggles")).toBe(false);
+});
+
+it.each([
+    ["only choices", { style: "1", ooc: "0", retired: "1" }],
+    ["blank texts", { mood: "", scene: " \n", retired: "" }],
+    ["the preset's own texts", { mood: "calm", oldNotes: "saved" }],
+    ["nothing", {}],
+])("switches the chat's own toggles off without a question when they hold %s", async (_, own) => {
+    writePresetField(displayScope, "oocToggles", { mood: "calm", oldNotes: "saved" });
+    expect((await untickOwnToggles(own, false)).checked).toBe(false);
+    expect(mocks.alertConfirm).not.toHaveBeenCalled();
+    expect(mocks.setChatMeta).toHaveBeenCalledExactlyOnceWith(ref, {}, ["oocToggles"]);
+});
 
 it.each(["input[type=text]", "textarea"])(
     "saves the text typed into %s when a press outside closes the settings",

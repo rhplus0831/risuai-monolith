@@ -100,8 +100,9 @@ Look for component contracts in their `<script>` headers and module contracts in
   defer translation of a streamed answer until it settles. See [Escape order](app-shell.md#escape-order) for bookmark
   and search priority and [OOC actions](ooc-session.md#panel-actions).
 - `OocPanel`'s header gear opens an anchored settings popover: "use this chat's own OOC toggles" and, while on,
-  `OocToggleEditor` over the chat's `oocToggles`. Outside press or Escape inside the popover dismisses that layer. Below
-  the header buttons the panel may show the one-time offer to force an OOC toggle on in the preset.
+  `OocToggleEditor` over the chat's `oocToggles`. A press outside, unless a dialog is open, or Escape inside the popover
+  dismisses that layer. Below the header buttons the panel may show the one-time offer to force an OOC toggle on in the
+  preset.
 - `src/lib/Others/PopupEditor.svelte`, `src/ts/popupEditorSession.svelte.ts` (`startPopupEditorSession`,
   `closePopupEditorSession`, `isPopupEditorSessionCurrent`, `popUpEditorStore`), `src/ts/gui/popupEditorMode.ts`
   (per-device Monaco/textarea).

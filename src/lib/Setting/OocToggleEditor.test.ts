@@ -187,6 +187,13 @@ it("lists removed definitions as stale and removes each key without changing the
     flushSync();
     const stale = target.querySelector("[data-ooc-stale-toggles]")!;
     expect([...stale.querySelectorAll("span")].map((node) => node.textContent)).toEqual(["ooc", "retired", "oldNotes"]);
+    // What Remove deletes stands beside its key.
+    const values = [...stale.querySelectorAll("[data-ooc-stale-value]")];
+    expect(values.map((node) => [node.parentElement!.querySelector("span")!.textContent, node.textContent])).toEqual([
+        ["ooc", "0"],
+        ["retired", "1"],
+        ["oldNotes", "saved"],
+    ]);
     expect(onchange).not.toHaveBeenCalled();
     for (const key of ["ooc", "retired", "oldNotes"]) {
         stale.querySelector<HTMLButtonElement>(`button[aria-label="Remove stale OOC toggle: ${key}"]`)!.click();

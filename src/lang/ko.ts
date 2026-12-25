@@ -111,6 +111,8 @@ export const languageKorean = {
         help: "OOC 세션 질문을 보낼 때 토글에 이 값을 강제로 적용합니다.",
         settings: "OOC 세션 설정",
         own: "이 채팅의 자체 OOC 토글 사용",
+        ownOffConfirm: (names: string[]) =>
+            `이 채팅의 자체 OOC 토글을 끄면 다음 토글에 입력한 내용이 삭제됩니다.\n- ${names.join("\n- ")}\n\n이 작업은 되돌릴 수 없습니다. 끌까요?`,
         presetApplies: (count: number) => `프리셋의 OOC 토글이 적용됩니다 (강제 적용 키 ${count}개).`,
         asInChat: "채팅 설정대로",
         on: "켜기",

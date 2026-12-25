@@ -131,7 +131,16 @@
             <p class="mb-2">{language.oocToggles.stale}</p>
             {#each staleKeys as key (key)}
                 <div class="mb-2 flex items-center justify-between gap-2">
-                    <span class="min-w-0 break-words">{key}</span>
+                    <!-- A short value stands beside its key, a long one below it. -->
+                    <div class="flex min-w-0 flex-wrap items-baseline gap-x-2">
+                        <span class="min-w-0 break-words">{key}</span>
+                        <p
+                            class="max-h-24 min-w-0 overflow-y-auto whitespace-pre-wrap break-words text-textcolor"
+                            data-ooc-stale-value
+                        >
+                            {value[key]}
+                        </p>
+                    </div>
                     <button
                         type="button"
                         class="shrink-0 rounded-md border border-darkborderc px-2 py-1 hover:bg-selected"

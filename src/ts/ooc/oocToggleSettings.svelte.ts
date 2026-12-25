@@ -21,6 +21,21 @@ export function presetOocToggles(ref: ChatRef) {
     return { scope, map: oocToggleMap(readPresetFieldOf(scope, "oocToggles")) };
 }
 
+/**
+ * Names the toggles whose typed text is lost with the chat's own map: a text the preset holds too comes back with the
+ * next copy. Outside a text toggle a number is a choice. A toggle that is no longer defined goes by its key.
+ */
+export function ownOocTexts(ref: ChatRef, definitionsText: string): string[] {
+    const { map: preset } = presetOocToggles(ref);
+    const toggles = new Map(valueToggles(parseToggleSyntax(definitionsText)).map((toggle) => [toggle.key, toggle]));
+    return Object.entries(oocToggleMap(findChat(ref)?.oocToggles)).flatMap(([key, value]) => {
+        const toggle = toggles.get(key);
+        const isText = toggle?.type === "text" || toggle?.type === "textarea";
+        const typed = value.trim() !== "" && (isText || !/^\d+$/.test(value));
+        return typed && value !== preset[key] ? [toggle?.value ?? key] : [];
+    });
+}
+
 /** An own map replaces the preset whole, including when the copied map is empty. */
 export function useOwnOocToggles(ref: ChatRef, enabled: boolean): void {
     if (!findChat(ref)) return;

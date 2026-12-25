@@ -130,6 +130,8 @@ export const languageEnglish = {
         help: "These values are forced on the toggles for an OOC session question.",
         settings: "OOC session settings",
         own: "Use this chat's own OOC toggles",
+        ownOffConfirm: (names: string[]) =>
+            `Switching off this chat's own OOC toggles deletes the text typed for:\n- ${names.join("\n- ")}\n\nThis cannot be undone. Switch them off anyway?`,
         presetApplies: (count: number) =>
             `The preset's OOC toggles apply (${count} forced ${count === 1 ? "key" : "keys"}).`,
         asInChat: "As in the chat",
