@@ -1296,6 +1296,85 @@ describe("durable composers", () => {
                 },
             );
 
+            it("files the text typed here before the box takes one of the other window's own", async () => {
+                const refreshed = vi.spyOn(recoveryDrafts, "refresh").mockResolvedValue();
+                const { value: other } = await closeBesideAnother();
+                const visit = async (text: string) => {
+                    now += HOUR;
+                    other.input = text;
+                    await drive(other.flush());
+                    const { value: next } = screen();
+                    await open(next, a);
+                    expect(next.input).toBe(text);
+                    next.destroy();
+                    await settle();
+                };
+                await visit("Written there");
+                expect(refreshed).toHaveBeenCalled();
+                const filed = [{ createdAt: T0, value: { input: first } }];
+                expect(await drive(journal.listDrafts())).toMatchObject(filed);
+                // The box now holds text that was not typed here.
+                await visit("Rewritten there");
+                expect(await drive(journal.listDrafts())).toMatchObject(filed);
+            });
+
+            it("files the text typed here also when it was typed over two days ago", async () => {
+                vi.spyOn(recoveryDrafts, "refresh").mockResolvedValue();
+                const { value: other } = await closeBesideAnother();
+                now += 49 * HOUR;
+                other.input = "Written there";
+                await drive(other.flush());
+                await open(screen().value, a);
+                expect(await drive(journal.listDrafts())).toMatchObject([{ createdAt: now, value: { input: first } }]);
+            });
+
+            it.each(["was only shown here", "is the same there"])("files nothing when the text %s", async (reason) => {
+                const closed = screen();
+                if (reason === "was only shown here") {
+                    await drive(journal.putComposer(a, { input: first, translate: "", files: [] }));
+                    await open(closed.value, a);
+                }
+                const type = () => void (reason === "is the same there" && (closed.value.input = first));
+                const { value: other } = await closeBesideAnother(closed, type);
+                other.input = "Written there";
+                await drive(other.flush());
+                if (reason === "is the same there") other.input = first;
+                await drive(other.flush());
+                const { value: next } = screen();
+                await open(next, a);
+                expect(next.input).toBe(other.input);
+                expect(await drive(journal.listDrafts())).toEqual([]);
+            });
+
+            it.each(["the journal has no room for it", "more is typed at that moment"])(
+                "keeps the text typed here in the box while the other window has its own and %s",
+                async (reason) => {
+                    vi.spyOn(recoveryDrafts, "refresh").mockResolvedValue();
+                    const { value: other } = await closeBesideAnother();
+                    other.input = "Written there";
+                    await drive(other.flush());
+                    const full = reason === "the journal has no room for it";
+                    if (full) await drive(fillJournal(factory));
+                    const held = countHolds();
+                    const { value: next } = screen();
+                    const file = journal.fileComposer;
+                    vi.spyOn(journal, "fileComposer").mockImplementation(async (...text) => {
+                        const id = await file(...text);
+                        if (!full) next.input += " Typed at once.";
+                        return id;
+                    });
+                    await open(next, a);
+                    await drive(next.flush());
+                    expect(next.input).toBe(full ? first : `${first} Typed at once.`);
+                    // Only this page has the text while it cannot be stored.
+                    expect(held()).toBe(full ? 1 : 0);
+                    const drafts = await drive(journal.listDrafts());
+                    expect(drafts).toMatchObject(full ? [] : [{ value: { input: "Written there" } }]);
+                    const stored = await drive(journal.readComposer(a));
+                    expect(stored).toMatchObject({ input: full ? "Written there" : next.input });
+                },
+            );
+
             it.each([
                 ["cleared it", "", undefined],
                 ["put a failed send of its own back", "Another text", "other-window"],

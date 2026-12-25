@@ -62,6 +62,9 @@
 - Text typed before `restore` has shown the stored draft moves that draft to a recovery draft too (`putComposer` with
   `unseen`), and the notice offers it. The app's own writes (a failed send put back, a closed screen's text, the rest of
   a landed send) do the same to another tab's newer draft. Otherwise the later write of two open tabs wins.
+- Back from Settings, the box takes what another window wrote over its stored text. If the text was typed here and that
+  window did not go on with it, `fileTyped` files it as a recovery draft first. A row that is gone no longer tells whose
+  text it held, so the box empties without one.
 - When `restore` finds a failed send landed, only what it sent goes (`besideSent`). `state` on an editable row marks a
   send put back whole and unchanged since, so an unchanged original does not come back.
 - `putComposer` with `takeOver` clears the page's own copies of that hand-off (`handoffs`, a displaced one in

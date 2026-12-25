@@ -43,7 +43,8 @@ import {
  * of the journal, and writes it if the journal lacks it. While the journal does, the text holds the unload
  * warning without a screen, and so does a send whose hand-off was never stored. If the journal held the text
  * when the screen closed, `restore` then reads that row again: what another window left there replaces the kept
- * copy, also when it sent or cleared the text.
+ * copy, also when it sent or cleared the text. Text typed here that the other window wrote over, and did not go
+ * on with, becomes a recovery draft first (`fileTyped`).
  *
  * A chat has a draft row and a send's hand-off row:
  * Editable writes carry an instance writer id and increasing per-chat version. Clear/send consumes
@@ -122,6 +123,12 @@ const snapshot = (draft?: Omit<ComposerDraft, "draft"> & { draft?: string }): Co
     translate: draft?.translate ?? "",
     files: [...(draft?.files ?? [])],
 });
+/** Whether another window went on with this text, so that taking its version loses nothing. */
+const goesOnWith = (later: ComposerValue, text: ComposerValue) =>
+    later.input.startsWith(text.input) &&
+    (later.draft ?? "").startsWith(text.draft ?? "") &&
+    later.translate.startsWith(text.translate) &&
+    text.files.every((id) => later.files.includes(id));
 const composers = new Set<{
     journal?: DraftJournal;
     flush(): Promise<void>;
@@ -684,10 +691,11 @@ export function createComposer({
             const row = await journal.recheckComposer(key, left.stored);
             if (!current()) return;
             if (row === "same") unshown.delete(key);
-            else if (row !== undefined) {
+            else if (row !== undefined && (row === "gone" || (await fileTyped(key, left, row, current)))) {
                 taken = row === "gone" ? undefined : row;
                 replaceTaken(key, taken);
             }
+            if (!current()) return;
         }
         if (!taken) unshown.add(key);
         const draft = taken ? null : await journal.readComposer(key);
@@ -782,6 +790,28 @@ export function createComposer({
             lastWritten.delete(key);
             schedule(key);
         }
+    }
+
+    /**
+     * Files the text a closed screen left as a recovery draft before another window's `row` takes its place in the
+     * box, if it was typed here and that window did not go on with it. False if the box has to keep it, unsaved:
+     * it could not be filed, or the user has typed on meanwhile.
+     */
+    async function fileTyped(
+        key: string,
+        left: KeptDraft,
+        row: ComposerValue,
+        current: () => boolean,
+    ): Promise<boolean> {
+        if (left.untouched || goesOnWith(row, left.value)) return true;
+        const filed = await journal!.fileComposer(key, left.value, left.stored!.createdAt);
+        if (filed !== null && current()) {
+            noticeRecovery();
+            return true;
+        }
+        if (filed !== null) void journal!.removeDraft(filed);
+        schedule(key);
+        return false;
     }
 
     /** Shows what another window left of a closed screen's text, with that row's ids: its later version, or nothing. */

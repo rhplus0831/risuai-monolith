@@ -22,7 +22,8 @@ import { isJournalEligible } from "./journalEligibility";
  * the draft's text. An editable row that has `state` too is a failed send put back and not changed since,
  * so it goes whole; without it, other boxes may hold later text (`besideSent`). A draft typed before the
  * composer has shown the stored one moves that one to a recovery draft, in the form of a displaced send,
- * which every version lists and applies.
+ * which every version lists and applies. Text that another window's draft has replaced is filed so too
+ * (`fileComposer`).
  * A new hand-off records the sending tab. Other tabs leave it alone during automatic restore until
  * the attempt settles or its owner lock becomes available. A page reclaiming a tab id releases
  * that tab's old send markers during startup. Older hand-offs have no owner.
@@ -689,6 +690,11 @@ export interface DraftJournal {
      * it has expired, or when it cannot be read.
      */
     recheckComposer(chatKey: string, stored: StoredComposer): Promise<ComposerValue | "same" | "gone" | undefined>;
+    /**
+     * Files text that no row holds any more as a recovery draft of the time it was typed, or of now if that has
+     * expired; its id, or null when not stored.
+     */
+    fileComposer(chatKey: string, value: ComposerValue, typedAt: number): Promise<string | null>;
     /** All unexpired composer-related values, including memory fallbacks; null means the read failed. */
     listComposerValues(): Promise<ComposerValue[] | null>;
     /** Omits another live tab's in-flight send. The sending page also checks its own active sends. */
@@ -2374,12 +2380,14 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
                     (row.writerVersion ?? 0) < observed.writerVersion);
             const stored = unseen ? await composerRowIf(store, editable, (row) => !seen(row)) : null;
             if (stored && !isExpired(stored.createdAt, now())) {
-                const key = await moveUnseen(store, stored);
-                if (key === null) {
+                store.delete(editable);
+                const id = await fileDraft(store, stored);
+                if (id === null) {
+                    store.put(stored, editable);
                     skip("budget");
                     return "skipped";
                 }
-                moved = { row: stored, key };
+                moved = { row: stored, key: draftKey(id) };
             }
             const outcome = await putComposerRow(
                 store,
@@ -2423,28 +2431,33 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
     }
 
     /**
-     * Files a draft no composer has shown as a displaced send, the form every version lists, applies and
-     * expires; answers its key, or null when it does not fit. A failed send's ids stay only while nothing
+     * Files a draft that no composer shows as a displaced send, the form every version lists, applies and
+     * expires; answers its id, or null when it does not fit. A failed send's ids stay only while nothing
      * else is in the row: the landing of that send removes a displaced one whole.
      */
-    async function moveUnseen(store: IDBObjectStore, row: ComposerEntry): Promise<string | null> {
+    async function fileDraft(store: IDBObjectStore, row: ComposerEntry): Promise<string | null> {
         const { writerId, writerVersion, ...value } = row.value;
         const { userMessageId, requestId, requestEpoch, sent, ...boxes } = value;
-        const keyFor = (id: string) => draftKey(composerRecoveryId(row.chatKey, id));
+        const idFor = (id: string) => composerRecoveryId(row.chatKey, id);
         const onlySent =
             userMessageId !== undefined &&
             Object.values(besideSent(value)).every((part) => part.length === 0) &&
-            (await requestValue(store.getKey(keyFor(userMessageId)))) === undefined;
+            (await requestValue(store.getKey(draftKey(idFor(userMessageId))))) === undefined;
         const id = onlySent ? userMessageId : mintId();
         const draft: ComposerSend = { ...(onlySent ? value : boxes), state: "sending", userMessageId: id };
         const recovery = composerRow(row.chatKey, draft, row.createdAt, row.updatedAt);
-        store.delete(composerKey(row.chatKey));
-        if (recovery.size > MAX_JOURNAL_ENTRY_BYTES || !(await fitsNewDraft(store, recovery.size))) {
-            store.put(row, composerKey(row.chatKey));
-            return null;
-        }
-        store.put(recovery, keyFor(id));
-        return keyFor(id);
+        if (recovery.size > MAX_JOURNAL_ENTRY_BYTES || !(await fitsNewDraft(store, recovery.size))) return null;
+        store.put(recovery, draftKey(idFor(id)));
+        return idFor(id);
+    }
+
+    function fileComposer(chatKey: string, value: ComposerValue, typedAt: number): Promise<string | null> {
+        return composerTransaction<string | null>(null, null, async (store, skip) => {
+            const time = isExpired(typedAt, now()) ? now() : typedAt;
+            const id = await fileDraft(store, composerRow(chatKey, value, time, time));
+            if (id === null) skip("budget");
+            return id;
+        });
     }
 
     async function putComposerSend(
@@ -2864,6 +2877,7 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
         readComposer,
         storedComposer,
         recheckComposer,
+        fileComposer,
         listComposerValues,
         readComposerSend,
         putComposer,
