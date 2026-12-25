@@ -4,7 +4,7 @@ import { FakeResourceServer } from "../../storage/tests/fakeResourceServer";
 import { holdPermissionRequest } from "./tests/permissionRequests";
 
 // The server-owned `pluginPermissions` record: append-only merges, conflict re-read and retry,
-// serialized calls, and plugin names that collide with `Object.prototype` keys.
+// serialized calls, kept refusals, and plugin names that collide with `Object.prototype` keys.
 
 const { server } = vi.hoisted(() => ({ server: { current: null as Pick<FakeResourceServer, "fetch"> | null } }));
 
@@ -19,9 +19,11 @@ import {
     allowPluginPrivateNetwork,
     getLastGrantTime,
     hasPermissionGrant,
+    hasPermissionRefusal,
     loadPluginPermissions,
     onPluginPrivateNetworkChange,
     recordPermissionGrants,
+    recordPermissionRefusal,
     refreshPluginPermissions,
     getPermissionResetCount,
     hasStandingGrant,
@@ -497,6 +499,86 @@ describe("setStandingPermissionGrants", () => {
         await loadPluginPermissions();
         expect(hasStandingGrant("h_db")).toBe(false);
         expect(hasPermissionGrant("h_db")).toBe(false);
+    });
+});
+
+describe("recordPermissionRefusal", () => {
+    const main = () => fake.data("pluginPermissions", "main");
+
+    it("replaces the grant with its standing mark and time, keeps everything else and survives a conflict", async () => {
+        // The record as it is stored today: no `refused` map.
+        fake.set("pluginPermissions", "main", {
+            grants: { "hash-foo_db": true, "hash-foo_inlay": true, "hash-bar_db": true },
+            lastGrantTime: { foo_db_lastGrantTime: 1, bar_db_lastGrantTime: 2 },
+            standing: { "hash-foo_db": true, "hash-bar_db": true },
+            resets: { foo: 3 },
+        });
+        await loadPluginPermissions();
+        const held = holdPermissionRequest(server, fake, "PUT");
+        const refusing = recordPermissionRefusal("hash-foo_db", "foo_db_lastGrantTime");
+        await held.entered(refusing);
+        fake.set("pluginPermissions", "main", { ...main(), allowPrivateNetwork: true });
+        held.release();
+        await refusing;
+
+        expect(held.statuses).toEqual([409, 200]);
+        expect(main()).toEqual({
+            grants: { "hash-foo_inlay": true, "hash-bar_db": true },
+            lastGrantTime: { bar_db_lastGrantTime: 2 },
+            standing: { "hash-bar_db": true },
+            resets: { foo: 3 },
+            allowPrivateNetwork: true,
+            refused: { "hash-foo_db": true },
+        });
+        expect(hasPermissionGrant("hash-foo_db")).toBe(false);
+        expect(hasPermissionRefusal("hash-foo_db")).toBe(true);
+        expect(hasPermissionRefusal("hash-bar_db")).toBe(false);
+    });
+
+    it("writes nothing for an answer that a reset made void, and nothing twice", async () => {
+        await recordPermissionRefusal("hash_db", "p_db_lastGrantTime", () => false);
+        expect(fake.get("pluginPermissions", "main")).toBeNull();
+        await recordPermissionRefusal("hash_db", "p_db_lastGrantTime");
+        await recordPermissionRefusal("hash_db", "p_db_lastGrantTime");
+        expect(fake.requests.filter(({ method }) => method === "PUT")).toHaveLength(1);
+    });
+
+    it("ends with a later Yes, a reset of the script, or a saved permission list", async () => {
+        const refused = { "hash-foo_db": true, "hash-foo_fetch_example.com": true, "hash-bar_db": true };
+        fake.set("pluginPermissions", "main", { grants: {}, lastGrantTime: {}, refused });
+        await loadPluginPermissions();
+        await recordPermissionGrants({ grants: ["hash-foo_db"] });
+        expect(main().grants).toEqual({ "hash-foo_db": true });
+        expect(main().refused).toEqual({ "hash-foo_fetch_example.com": true, "hash-bar_db": true });
+
+        await revokePermissionGrants(
+            (key) => key.startsWith("hash-foo_"),
+            () => false,
+            "foo",
+        );
+        expect(main()).toMatchObject({ grants: {}, refused: { "hash-bar_db": true } });
+
+        await setStandingPermissionGrants(
+            "bar",
+            ["hash-bar_inlay"],
+            () => false,
+            () => false,
+            0,
+            undefined,
+            (key) => key.startsWith("hash-bar_"),
+        );
+        expect(main()).toMatchObject({ grants: { "hash-bar_inlay": true }, refused: {} });
+    });
+
+    it("ignores a refusal of a permission that is granted, and any value other than true", async () => {
+        fake.set("pluginPermissions", "main", {
+            grants: { hash_db: true },
+            lastGrantTime: {},
+            refused: { hash_db: true, hash_inlay: "no", hash_sendChat: true },
+        });
+        await loadPluginPermissions();
+        expect(["hash_db", "hash_inlay", "hash_sendChat"].map(hasPermissionRefusal)).toEqual([false, false, true]);
+        expect(hasPermissionRefusal("constructor")).toBe(false);
     });
 });
 

@@ -135,6 +135,11 @@ export type PluginPermissionGrants = {
      * grant is not asked again periodically. A key here always has its `grants` key.
      */
     standing?: Record<string, true>;
+    /**
+     * `<sha256 of the plugin script>_<permission>` → answered No, so the plugin does not ask again. Never beside
+     * its `grants` key. A client that does not know this map drops it on its next write: the plugin then asks again.
+     */
+    refused?: Record<string, true>;
     /** Opt-in allowing plugin fetch calls to reach loopback/private/metadata targets. Kept server-owned so plugins cannot toggle it via DB APIs. */
     allowPrivateNetwork?: boolean;
 };

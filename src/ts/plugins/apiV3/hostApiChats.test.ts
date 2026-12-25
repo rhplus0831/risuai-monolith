@@ -1286,6 +1286,7 @@ describe("setter targets across dbWrite consent", () => {
         vi.spyOn(permissionStore, "hasPermissionGrant").mockReturnValue(false);
         vi.spyOn(permissionStore, "getLastGrantTime").mockReturnValue(undefined);
         vi.spyOn(permissionStore, "recordPermissionGrants").mockResolvedValue(undefined);
+        vi.spyOn(permissionStore, "recordPermissionRefusal").mockResolvedValue(undefined);
         vi.spyOn(permissionStore, "revokePermissionGrants").mockResolvedValue(undefined);
     });
 

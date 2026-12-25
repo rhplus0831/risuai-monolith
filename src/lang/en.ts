@@ -1238,6 +1238,9 @@ export const languageEnglish = {
         'Permissions for "{name}"\n\nChecked permissions are allowed until the script changes; unchecked ones ask on first use. Saving restarts the plugin.\n\nSave these permissions?',
     pluginPermissionsCarriedOver: "The permissions the previous version was allowed are checked.",
     pluginPermissionsInstallNote: "The plugin is installed whichever you answer.",
+    // Behind the name of a permission in the list, and under every permission question.
+    pluginPermissionRefused: "(you answered No)",
+    pluginConsentNote: "No is remembered. You can change it in Settings > Plugins > Permissions.",
     pluginPermissionSaveError: "Could not save plugin permissions: {error}",
     pluginAllowPrivateNetwork: "Allow plugins to access local and private networks",
     pluginAllowPrivateNetworkWarning:

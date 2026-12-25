@@ -392,11 +392,15 @@ export function alertClear(expected?: alertData) {
     alertStoreImported.clearStatus(expected);
 }
 
-/** Queues a yes/no confirmation; resolves true only for the answer "yes", false for any other close. */
-export async function alertConfirm(msg: string) {
+/**
+ * Queues a yes/no confirmation, with `note` in small text under the question; resolves true only for the
+ * answer "yes", false for any other close.
+ */
+export async function alertConfirm(msg: string, note?: string) {
     const result = await openDialog({
         type: "ask",
         msg: msg,
+        submsg: note,
     });
 
     return result === "yes";

@@ -1238,6 +1238,8 @@ export const languageKorean = {
         '"{name}" 플러그인의 권한\n\n체크한 권한은 스크립트가 바뀔 때까지 묻지 않고 허용하며, 체크하지 않은 권한은 처음 필요할 때 묻습니다. 저장하면 플러그인을 다시 시작합니다.\n\n이 권한으로 저장할까요?',
     pluginPermissionsCarriedOver: "이전 버전에 허용했던 권한이 체크되어 있습니다.",
     pluginPermissionsInstallNote: "어느 쪽을 선택해도 플러그인은 설치됩니다.",
+    pluginPermissionRefused: "(거부함)",
+    pluginConsentNote: "NO를 누르면 다시 묻지 않습니다. 설정 > 플러그인 > 권한에서 바꿀 수 있습니다.",
     pluginPermissionSaveError: "플러그인 권한을 저장하지 못했습니다: {error}",
     pluginAllowPrivateNetwork: "플러그인의 로컬 및 사설 네트워크 접근 허용",
     pluginAllowPrivateNetworkWarning:

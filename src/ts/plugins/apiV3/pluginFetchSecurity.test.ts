@@ -44,7 +44,8 @@ vi.mock("src/ts/globalApi.svelte", async () =>
 
 vi.mock("src/ts/alert", async () =>
     (await import("src/ts/tests/alertMock")).createAlertMock({
-        alertConfirm: confirm,
+        // The question alone: the note under it is the same for all of them.
+        alertConfirm: (msg) => confirm(msg),
         openAlertDialog: vi.fn((open: () => unknown) => {
             const cancel = vi.fn();
             cancels.push(cancel);
@@ -193,6 +194,23 @@ describe.each(["risuFetch", "nativeFetch"] as const)("plugin %s destination & pe
         confirm.mockResolvedValueOnce(false);
         await expect(invoke(api, allowedUrl)).rejects.toThrow(/denied/i);
         expect(confirm).toHaveBeenCalledTimes(4);
+    });
+
+    it("keeps a No for a server across a reload of the plugin and saves it", async () => {
+        const { api, plugin } = await startPlugin("script-refused-host");
+        confirm.mockResolvedValue(false);
+        await expect(invoke(api, "https://denied.example.com/data")).rejects.toThrow(/denied/i);
+        await loadV3Plugins([]);
+        await executePluginV3(plugin as any);
+        await expect(invoke(captured.api!, "https://denied.example.com/other")).rejects.toThrow(/denied/i);
+        expect(confirm).toHaveBeenCalledTimes(1);
+        await vi.waitFor(() =>
+            expect(fake.data("pluginPermissions", "main")).toEqual({
+                grants: {},
+                lastGrantTime: {},
+                refused: { "h(script-refused-host)_fetch_denied.example.com": true },
+            }),
+        );
     });
 
     it("enforces silent host permission checks on chat plugin instances", async () => {

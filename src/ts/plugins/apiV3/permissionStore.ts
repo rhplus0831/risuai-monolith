@@ -14,6 +14,7 @@ import { ensureAuth } from "../../storage/serverAuth";
  * outside the settings records, so no plugin database API, snapshot, or `pluginCustomStorage` write reaches
  * it; only the host's consent flow and the legacy browser-permission import (`browserLocalImport.ts`) call
  * `recordPermissionGrants`, and only the settings permission list calls `setStandingPermissionGrants`.
+ * A No is kept in `refused` until a Yes, a reset or a saved permission list replaces it.
  * Host resets persist per-plugin counts even without existing grants.
  * Record installs synchronously report removed grant keys and changed reset counts, invalidating
  * cached answers and pending consent across tabs. Queued writes check consent's optional validity
@@ -102,6 +103,14 @@ function copyGrants(source: PluginPermissionGrants | null | undefined): PluginPe
             }
         }
     }
+    if (source?.refused !== undefined) {
+        copy.refused = Object.create(null) as Record<string, true>;
+        for (const [key, value] of Object.entries(source.refused)) {
+            if (value === true && copy.grants[key] !== true) {
+                copy.refused[key] = true;
+            }
+        }
+    }
     if (typeof source?.allowPrivateNetwork === "boolean") {
         copy.allowPrivateNetwork = source.allowPrivateNetwork;
     }
@@ -164,6 +173,16 @@ export function hasStandingGrant(key: string): boolean {
     );
 }
 
+/** Whether the question for this key was answered No, on this or another device. */
+export function hasPermissionRefusal(key: string): boolean {
+    return current.data.refused !== undefined && Object.hasOwn(current.data.refused, key);
+}
+
+/** Whether a No is kept for any permission or server under this key prefix (a script's hash). */
+export function hasPermissionRefusals(prefix: string): boolean {
+    return Object.keys(current.data.refused ?? {}).some((key) => key.startsWith(prefix));
+}
+
 /** The plugin's persisted reset count as this tab last read it; 0 when it was never reset. */
 export function getPermissionResetCount(plugin: string): number {
     return resetCount(current.data, plugin);
@@ -217,6 +236,7 @@ export function recordPermissionGrants(
                 }
                 if (next.grants[key] !== true) {
                     next.grants[key] = true;
+                    delete next.refused?.[key];
                     changed = true;
                 }
             }
@@ -287,13 +307,20 @@ function rewriteGrants(change: (next: PluginPermissionGrants) => boolean, failur
     return run;
 }
 
-/** Deletes the matching grants (with their standing marks) and times from `next`; answers whether any matched. */
+/** Deletes the matching grants (with their standing marks), times and refusals; answers whether any matched. */
 function removeGrants(
     next: PluginPermissionGrants,
     grants: (key: string) => boolean,
     lastGrantTime: (key: string) => boolean,
+    refusals = grants,
 ): boolean {
     let changed = false;
+    for (const key of Object.keys(next.refused ?? {})) {
+        if (refusals(key)) {
+            delete next.refused![key];
+            changed = true;
+        }
+    }
     for (const key of Object.keys(next.grants)) {
         if (grants(key)) {
             delete next.grants[key];
@@ -316,7 +343,24 @@ function countReset(next: PluginPermissionGrants, plugin: string): void {
 }
 
 /**
- * Revokes matching grants and times against a fresh server read, including keys learned on a
+ * Keeps a No: `key` is refused from now on, and a grant it had goes with its standing mark and time.
+ * `isCurrent` is checked before each write, like `recordPermissionGrants` does.
+ */
+export function recordPermissionRefusal(key: string, timeKey: string, isCurrent?: () => boolean): Promise<void> {
+    return rewriteGrants((next) => {
+        if (isCurrent?.() === false || (next.refused && Object.hasOwn(next.refused, key))) return false;
+        removeGrants(
+            next,
+            (each) => each === key,
+            (each) => each === timeKey,
+        );
+        (next.refused ??= Object.create(null) as Record<string, true>)[key] = true;
+        return true;
+    }, "Could not save the refused plugin permission");
+}
+
+/**
+ * Revokes matching grants, refusals and times against a fresh server read, including keys learned on a
  * conflict retry. Naming a reset plugin increments its persisted reset count against each
  * attempt's fresh state and always writes, even with no matching keys. Without a reset plugin,
  * empty matches write nothing and reset counts remain untouched.
@@ -339,7 +383,7 @@ export function revokePermissionGrants(
  * reloads it with the new set. `expectedResets` is the plugin's reset count when the list was opened:
  * a different count on the fresh read or a conflict read (a reset, a removal, or another list saved
  * meanwhile), or a target that `stillCurrent` says was replaced, rejects with `StalePermissionListError`
- * and writes nothing. Otherwise it always writes.
+ * and writes nothing. Otherwise it always writes. The matching `refusals` end, so what is unchecked asks again.
  */
 export function setStandingPermissionGrants(
     plugin: string,
@@ -348,16 +392,18 @@ export function setStandingPermissionGrants(
     removedTimes: (key: string) => boolean,
     expectedResets: number,
     stillCurrent?: () => boolean,
+    refusals?: (key: string) => boolean,
 ): Promise<void> {
     return rewriteGrants((next) => {
         if (resetCount(next, plugin) !== expectedResets || (stillCurrent && !stillCurrent())) {
             throw new StalePermissionListError();
         }
-        removeGrants(next, removedGrants, removedTimes);
+        removeGrants(next, removedGrants, removedTimes, refusals);
         const standing = (next.standing ??= Object.create(null) as Record<string, true>);
         for (const key of granted) {
             next.grants[key] = true;
             standing[key] = true;
+            delete next.refused?.[key];
         }
         countReset(next, plugin);
         return true;

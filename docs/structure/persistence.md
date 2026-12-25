@@ -343,8 +343,8 @@ The browser keeps both rebuildable caches and original device data. Server snaps
   self-contained block saves. It refuses live block saves with external data.
 - No migration is owed for version-1 and version-2 resource stores, fields and records marked "alpha, no migration", or
   removed browser stores outside the [browser-local import](#browser-local-import). Explain visible refusals.
-- `RESOURCE_KIND.pluginPermissions` requires `grants` and `lastGrantTime`. `resets`, `standing` and the boolean
-  `allowPrivateNetwork` are optional. See `shared/resources.ts` and `server/src/data/kinds.ts`.
+- `RESOURCE_KIND.pluginPermissions` requires `grants` and `lastGrantTime`. `resets`, `standing`, `refused` and the
+  boolean `allowPrivateNetwork` are optional. See `shared/resources.ts` and `server/src/data/kinds.ts`.
 
 ## Recipes
 

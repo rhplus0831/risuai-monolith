@@ -212,9 +212,12 @@ import {
     getLastGrantTime,
     getPermissionResetCount,
     hasPermissionGrant,
+    hasPermissionRefusal,
+    hasPermissionRefusals,
     hasStandingGrant,
     onPermissionGrantsRemoved,
     recordPermissionGrants,
+    recordPermissionRefusal,
     revokePermissionGrants,
     setStandingPermissionGrants,
     StalePermissionListError,
@@ -957,7 +960,7 @@ const removeChatPanel = (id: string) => {
  * terminated.
  */
 const unloadV3Plugin = async (pluginName: string) => {
-    forgetPluginPermissions(pluginName);
+    forgetPluginPermissions(pluginName, true);
     bumpPermissionGeneration(pluginName);
     const index = v3PluginInstances.findIndex((p) => p.name === pluginName);
     const instance = index === -1 ? undefined : v3PluginInstances.splice(index, 1)[0];
@@ -1131,6 +1134,11 @@ type StorageDiscardedEvent = {
 
 /** Answers given this page load, cleared on unload, reset, or removal of their persisted grant. */
 const permissionAnswers = new Map<string, { granted: boolean; grantKey: string }>();
+/**
+ * Questions of this page load answered No or closed without an answer, by plugin and grant key. An unload keeps
+ * them, so a plugin cannot bring a question back by reloading itself; a reset or a saved permission list ends them.
+ */
+const declinedQuestions = new Set<string>();
 const permissionResetGenerations = new Map<string, number>();
 const activePermissionCancels = new Map<string, Set<() => void>>();
 const permissionAnswerKey = (pluginName: string, permission: string) => `${pluginName}\u0000${permission}`;
@@ -1152,13 +1160,18 @@ onPermissionGrantsRemoved((removed, resetPlugins) => {
     }
 });
 
-const forgetPluginPermissions = (pluginName: string) => {
-    for (const key of [...permissionAnswers.keys()]) {
-        if (key.startsWith(`${pluginName}\u0000`)) {
-            permissionAnswers.delete(key);
+const forgetPluginPermissions = (pluginName: string, unloading = false) => {
+    for (const answers of unloading ? [permissionAnswers] : [permissionAnswers, declinedQuestions]) {
+        for (const key of [...answers.keys()]) {
+            if (key.startsWith(`${pluginName}\u0000`)) {
+                answers.delete(key);
+            }
         }
     }
 };
+
+const questionDeclined = (pluginName: string, grantKey: string) =>
+    declinedQuestions.has(permissionAnswerKey(pluginName, grantKey)) || hasPermissionRefusal(grantKey);
 
 const scriptHash = (script: string) => hasher(new TextEncoder().encode(script));
 
@@ -1245,7 +1258,8 @@ const permissionConsentTexts: Record<PluginPermission, () => string> = {
  * grants of `script`, revokes the unchecked ones (for the scripts of this name still running too), and
  * counts a reset, so every tab reloads the plugin; the caller reloads this tab's plugins. Answers whether
  * the permissions were saved: declining changes nothing, and neither does confirming a list that is
- * already saved while no running script of the name and no cached answer holds an unchecked permission.
+ * already saved while no running script of the name and no cached answer holds an unchecked permission,
+ * and no question was answered No (what is unchecked asks again once the list is saved).
  * A list that a reset of the plugin (from any tab, a removal included) made stale while it was open is
  * not saved and throws; so is a confirmed list whose `stillCurrent` answers false (the caller's target,
  * replaced meanwhile without a reset). `installing` tells the user that declining does not cancel the
@@ -1274,7 +1288,9 @@ export async function reviewPluginPermissions(
         message,
         pluginPermissions.map((permission) => ({
             id: permission,
-            label: language.pluginPermissionNames[permission],
+            label:
+                language.pluginPermissionNames[permission] +
+                (hasPermissionRefusal(`${hash}_${permission}`) ? ` ${language.pluginPermissionRefused}` : ""),
             checked: hasPermissionGrant(`${hash}_${permission}`) || carriedOver(permission),
         })),
     );
@@ -1291,7 +1307,10 @@ export async function reviewPluginPermissions(
             : ![...hashes].some((each) => hasPermissionGrant(`${each}_${permission}`)) &&
               permissionAnswers.get(permissionAnswerKey(name, permission))?.granted !== true,
     );
-    if (saved) return false;
+    const declined =
+        [...hashes].some((each) => hasPermissionRefusals(`${each}_`)) ||
+        [...declinedQuestions].some((key) => key.startsWith(`${name}\u0000`));
+    if (saved && !declined) return false;
 
     bumpPermissionGeneration(name);
     forgetPluginPermissions(name);
@@ -1306,6 +1325,7 @@ export async function reviewPluginPermissions(
             (key) => revokedTimes.has(key),
             openedAtResets,
             stillCurrent,
+            (key) => hashes.has(key.split("_", 1)[0]),
         );
     } catch (error) {
         if (error instanceof StalePermissionListError) throw new Error(language.pluginPermissionsStale);
@@ -1320,19 +1340,41 @@ export async function reviewPluginPermissions(
 const pendingPermissionChecks = new Map<string, Promise<boolean>>();
 
 /**
- * Rejects unknown permission names before consulting grants or prompting. Known permissions use
- * page-cached answers until unload, reset, or revocation. On an uncached check, a grant in the
+ * Whether the plugin holds a permission, or may reach a server (`fetch_<host>`), asking when that is open.
+ * Uses page-cached answers until unload, reset, or revocation. On an uncached check, a grant in the
  * server-owned `pluginPermissions` resource avoids a prompt unless reconfirmation is required;
  * `"periodically"` asks again when the last grant is older than three days, except for a standing
- * grant (given from the settings permission list). A reset learned locally, through a live update,
- * or on a write conflict invalidates pending consent; unload does too. Invalidated answers neither
+ * grant (given from the settings permission list). A No is kept in the same resource and not asked again;
+ * a question closed with Escape counts as refused for this page load. A reset learned locally, through a
+ * live update, or on a write conflict invalidates pending consent; unload does too. Invalidated grants neither
  * persist nor remain cached, including while the consent write waits in the permission store's queue.
  * Calls of one plugin for the same permission and reconfirm mode share one check while it decides,
  * so a plugin that repeats a call behind an open prompt opens no second prompt.
  *
- * A `silent` check (every check of a chat instance) asks nobody and changes nothing:
- * `silentPluginPermission` answers it after the unknown-name rejection.
+ * A `silent` check (every check of a chat instance) asks nobody and changes nothing (`silentPluginConsent`).
  */
+const checkPluginConsent = (
+    plugin: PluginIdentity,
+    permission: string,
+    prompt: () => string,
+    reconfirm: boolean | "periodically",
+    silent: boolean,
+): Promise<boolean> => {
+    if (silent) return silentPluginConsent(plugin, permission);
+    const answered = permissionAnswers.get(permissionAnswerKey(plugin.name, permission));
+    if (answered !== undefined) return Promise.resolve(answered.granted);
+    const generation = permissionResetGenerations.get(plugin.name) ?? 0;
+    const pendingKey = [plugin.name, permission, generation, reconfirm].join("\u0000");
+    const pending = pendingPermissionChecks.get(pendingKey);
+    if (pending) return pending;
+    const check = decidePluginConsent(plugin, permission, prompt, reconfirm, generation).finally(() => {
+        if (pendingPermissionChecks.get(pendingKey) === check) pendingPermissionChecks.delete(pendingKey);
+    });
+    pendingPermissionChecks.set(pendingKey, check);
+    return check;
+};
+
+/** A named permission. Rejects unknown names before consulting grants or prompting. */
 const getPluginPermission = (
     plugin: PluginIdentity,
     permissionDesc: PluginPermission,
@@ -1340,19 +1382,12 @@ const getPluginPermission = (
     silent = false,
 ): Promise<boolean> => {
     if (!Object.hasOwn(permissionConsentTexts, permissionDesc)) return Promise.resolve(false);
-    if (silent) return silentPluginPermission(plugin, permissionDesc);
-    const answered = permissionAnswers.get(permissionAnswerKey(plugin.name, permissionDesc));
-    if (answered !== undefined) return Promise.resolve(answered.granted);
-    const generation = permissionResetGenerations.get(plugin.name) ?? 0;
-    const pendingKey = [plugin.name, permissionDesc, generation, reconfirm].join("\u0000");
-    const pending = pendingPermissionChecks.get(pendingKey);
-    if (pending) return pending;
-    const check = decidePluginPermission(plugin, permissionDesc, reconfirm, generation).finally(() => {
-        if (pendingPermissionChecks.get(pendingKey) === check) pendingPermissionChecks.delete(pendingKey);
-    });
-    pendingPermissionChecks.set(pendingKey, check);
-    return check;
+    const prompt = () => permissionConsentTexts[permissionDesc]().replace("{}", plugin.name);
+    return checkPluginConsent(plugin, permissionDesc, prompt, reconfirm, silent);
 };
+
+const getPluginFetchPermission = (plugin: PluginIdentity, host: string, silent = false): Promise<boolean> =>
+    checkPluginConsent(plugin, `fetch_${host}`, () => language.pluginFetchConsent(plugin.name, host), false, silent);
 
 /**
  * A check that opens no prompt: the page's answer when there is one, else whether the script holds a
@@ -1361,33 +1396,45 @@ const getPluginPermission = (
  * store, so a prompt another instance has open is decided by its own answer alone. Hashing awaits:
  * an answer given meanwhile wins, and a reset or unload meanwhile answers false.
  */
-const silentPluginPermission = async (plugin: PluginIdentity, permissionDesc: PluginPermission): Promise<boolean> => {
-    const answerKey = permissionAnswerKey(plugin.name, permissionDesc);
+const silentPluginConsent = async (plugin: PluginIdentity, permission: string): Promise<boolean> => {
+    const answerKey = permissionAnswerKey(plugin.name, permission);
     const answered = permissionAnswers.get(answerKey);
     if (answered !== undefined) return answered.granted;
     const generation = permissionResetGenerations.get(plugin.name) ?? 0;
-    const grantKey = (await plugin.permissionHash()) + `_${permissionDesc}`;
+    const grantKey = (await plugin.permissionHash()) + `_${permission}`;
     const answeredMeanwhile = permissionAnswers.get(answerKey);
     if (answeredMeanwhile !== undefined) return answeredMeanwhile.granted;
     if (generation !== (permissionResetGenerations.get(plugin.name) ?? 0)) return false;
-    return hasPermissionGrant(grantKey);
+    return !questionDeclined(plugin.name, grantKey) && hasPermissionGrant(grantKey);
 };
 
-async function confirmPluginConsent(pluginName: string, prompt: string, isCurrent: () => boolean): Promise<boolean> {
-    const { value: confirmed, dialog } = openAlertDialog(() => alertConfirm(prompt));
+/** `closed`: Escape, or a question cancelled by a reset or unload. */
+type ConsentAnswer = "yes" | "no" | "closed";
+
+async function confirmPluginConsent(
+    pluginName: string,
+    prompt: string,
+    isCurrent: () => boolean,
+): Promise<ConsentAnswer> {
+    const { value: confirmed, dialog } = openAlertDialog(() => alertConfirm(prompt, language.pluginConsentNote));
     let cancel!: () => void;
-    const cancelled = new Promise<false>((resolve) => {
+    const cancelled = new Promise<ConsentAnswer>((resolve) => {
         cancel = () => {
             dialog?.cancel();
-            resolve(false);
+            resolve("closed");
         };
     });
     const cancels = activePermissionCancels.get(pluginName) ?? new Set<() => void>();
     activePermissionCancels.set(pluginName, cancels);
     cancels.add(cancel);
+    const answer = async (): Promise<ConsentAnswer> => {
+        if (await confirmed) return "yes";
+        // Only the No button closes the dialog with "no": Escape must not decide for later pages and devices.
+        return (await dialog?.closed) === "" ? "closed" : "no";
+    };
     try {
         if (!isCurrent()) cancel();
-        return await Promise.race([confirmed, cancelled]);
+        return await Promise.race([answer(), cancelled]);
     } finally {
         cancels.delete(cancel);
         if (cancels.size === 0 && activePermissionCancels.get(pluginName) === cancels)
@@ -1395,25 +1442,30 @@ async function confirmPluginConsent(pluginName: string, prompt: string, isCurren
     }
 }
 
-/** One uncached check of `getPluginPermission`, begun at reset generation `generation`. */
-const decidePluginPermission = async (
+/** One uncached check of `checkPluginConsent`, begun at reset generation `generation`. */
+const decidePluginConsent = async (
     plugin: PluginIdentity,
-    permissionDesc: PluginPermission,
+    permission: string,
+    prompt: () => string,
     reconfirm: boolean | "periodically",
     generation: number,
 ) => {
     const isCurrent = () => generation === (permissionResetGenerations.get(plugin.name) ?? 0);
-    const answerKey = permissionAnswerKey(plugin.name, permissionDesc);
-    const lastGrantTimeKey = plugin.name + "_" + permissionDesc + "_lastGrantTime";
+    const answerKey = permissionAnswerKey(plugin.name, permission);
+    const lastGrantTimeKey = plugin.name + "_" + permission + "_lastGrantTime";
 
-    const pluginHash = (await plugin.permissionHash()) + `_${permissionDesc}`;
+    const grantKey = (await plugin.permissionHash()) + `_${permission}`;
     if (!isCurrent()) return false;
+    if (questionDeclined(plugin.name, grantKey)) {
+        permissionAnswers.set(answerKey, { granted: false, grantKey });
+        return false;
+    }
 
     let requiresReconfirm = false;
     if (reconfirm === "periodically") {
         const lastGrantTime = getLastGrantTime(lastGrantTimeKey);
         const now = Date.now();
-        if (!hasStandingGrant(pluginHash) && (!lastGrantTime || now - lastGrantTime > 3 * 24 * 60 * 60 * 1000)) {
+        if (!hasStandingGrant(grantKey) && (!lastGrantTime || now - lastGrantTime > 3 * 24 * 60 * 60 * 1000)) {
             //3 days
             requiresReconfirm = true;
         }
@@ -1421,104 +1473,43 @@ const decidePluginPermission = async (
         requiresReconfirm = true;
     }
 
-    if (!requiresReconfirm && hasPermissionGrant(pluginHash)) {
-        permissionAnswers.set(answerKey, { granted: true, grantKey: pluginHash });
+    if (!requiresReconfirm && hasPermissionGrant(grantKey)) {
+        permissionAnswers.set(answerKey, { granted: true, grantKey });
         return true;
     }
 
-    const pluginName = plugin.name;
-    const conf = await confirmPluginConsent(
-        pluginName,
-        permissionConsentTexts[permissionDesc]().replace("{}", pluginName),
-        isCurrent,
-    );
+    const reply = await confirmPluginConsent(plugin.name, prompt(), isCurrent);
     if (!isCurrent()) return false;
-    if (conf) {
-        const answer = { granted: true, grantKey: pluginHash };
+    if (reply === "yes") {
+        const answer = { granted: true, grantKey };
         permissionAnswers.set(answerKey, answer);
         try {
             await recordPermissionGrants(
                 {
-                    grants: [pluginHash],
+                    grants: [grantKey],
                     lastGrantTime: reconfirm === "periodically" ? { [lastGrantTimeKey]: Date.now() } : undefined,
                 },
                 isCurrent,
             );
         } catch (error) {
             // Unless reset or unloaded, the grant holds for this page load and is asked again after reload.
-            console.error(`[RisuAI Plugin: ${pluginName}] Could not save the permission grant:`, error);
-        }
-        const stillCurrent = isCurrent();
-        if (!stillCurrent && permissionAnswers.get(answerKey) === answer) permissionAnswers.delete(answerKey);
-        return stillCurrent;
-    }
-    permissionAnswers.set(answerKey, { granted: false, grantKey: pluginHash });
-    return false;
-};
-
-const fetchPermissionName = (host: string) => `fetch_${host}`;
-
-const silentPluginFetchPermission = async (plugin: PluginIdentity, host: string): Promise<boolean> => {
-    const permissionName = fetchPermissionName(host);
-    const answerKey = permissionAnswerKey(plugin.name, permissionName);
-    const answered = permissionAnswers.get(answerKey);
-    if (answered !== undefined) return answered.granted;
-    const generation = permissionResetGenerations.get(plugin.name) ?? 0;
-    const grantKey = (await plugin.permissionHash()) + `_${permissionName}`;
-    const answeredMeanwhile = permissionAnswers.get(answerKey);
-    if (answeredMeanwhile !== undefined) return answeredMeanwhile.granted;
-    if (generation !== (permissionResetGenerations.get(plugin.name) ?? 0)) return false;
-    return hasPermissionGrant(grantKey);
-};
-
-const decidePluginFetchPermission = async (
-    plugin: PluginIdentity,
-    host: string,
-    generation: number,
-): Promise<boolean> => {
-    const isCurrent = () => generation === (permissionResetGenerations.get(plugin.name) ?? 0);
-    const permissionName = fetchPermissionName(host);
-    const answerKey = permissionAnswerKey(plugin.name, permissionName);
-    const grantKey = (await plugin.permissionHash()) + `_${permissionName}`;
-    if (!isCurrent()) return false;
-
-    if (hasPermissionGrant(grantKey)) {
-        permissionAnswers.set(answerKey, { granted: true, grantKey });
-        return true;
-    }
-
-    const conf = await confirmPluginConsent(plugin.name, language.pluginFetchConsent(plugin.name, host), isCurrent);
-    if (!isCurrent()) return false;
-    if (conf) {
-        const answer = { granted: true, grantKey };
-        permissionAnswers.set(answerKey, answer);
-        try {
-            await recordPermissionGrants({ grants: [grantKey] }, isCurrent);
-        } catch (error) {
-            console.error(`[RisuAI Plugin: ${plugin.name}] Could not save host permission grant:`, error);
+            console.error(`[RisuAI Plugin: ${plugin.name}] Could not save the permission grant:`, error);
         }
         const stillCurrent = isCurrent();
         if (!stillCurrent && permissionAnswers.get(answerKey) === answer) permissionAnswers.delete(answerKey);
         return stillCurrent;
     }
     permissionAnswers.set(answerKey, { granted: false, grantKey });
+    declinedQuestions.add(permissionAnswerKey(plugin.name, grantKey));
+    if (reply === "no") {
+        // The refused call does not wait for the save. Only a reset voids the No, not an unload of the plugin.
+        const resets = getPermissionResetCount(plugin.name);
+        const stands = () => getPermissionResetCount(plugin.name) === resets;
+        recordPermissionRefusal(grantKey, lastGrantTimeKey, stands).catch((error) => {
+            console.error(`[RisuAI Plugin: ${plugin.name}] Could not save the refused permission:`, error);
+        });
+    }
     return false;
-};
-
-const getPluginFetchPermission = (plugin: PluginIdentity, host: string, silent = false): Promise<boolean> => {
-    if (silent) return silentPluginFetchPermission(plugin, host);
-    const permissionName = fetchPermissionName(host);
-    const answered = permissionAnswers.get(permissionAnswerKey(plugin.name, permissionName));
-    if (answered !== undefined) return Promise.resolve(answered.granted);
-    const generation = permissionResetGenerations.get(plugin.name) ?? 0;
-    const pendingKey = [plugin.name, permissionName, generation].join("\u0000");
-    const pending = pendingPermissionChecks.get(pendingKey);
-    if (pending) return pending;
-    const check = decidePluginFetchPermission(plugin, host, generation).finally(() => {
-        if (pendingPermissionChecks.get(pendingKey) === check) pendingPermissionChecks.delete(pendingKey);
-    });
-    pendingPermissionChecks.set(pendingKey, check);
-    return check;
 };
 
 const urlBlacklist = ["risuai.xyz", "risuai.net", "sionyw.com"];

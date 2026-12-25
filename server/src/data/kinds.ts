@@ -215,10 +215,11 @@ export const DEFAULT_RESOURCE_KINDS: readonly ResourceKind[] = [
                     throw new ResourceValidationError("pluginPermissions.resets values must be numbers");
                 }
             }
-            if (record.standing !== undefined) {
-                const standing = requireObject(record.standing, "pluginPermissions.standing");
-                if (!Object.values(standing).every((value) => value === true)) {
-                    throw new ResourceValidationError("pluginPermissions.standing values must be true");
+            for (const field of ["standing", "refused"]) {
+                if (record[field] === undefined) continue;
+                const marks = requireObject(record[field], `pluginPermissions.${field}`);
+                if (!Object.values(marks).every((value) => value === true)) {
+                    throw new ResourceValidationError(`pluginPermissions.${field} values must be true`);
                 }
             }
             if (record.allowPrivateNetwork !== undefined && typeof record.allowPrivateNetwork !== "boolean") {

@@ -149,11 +149,15 @@ describe("default normalizers", () => {
         accepts("pluginPermissions", "main", { grants: {}, lastGrantTime: {} });
         accepts("pluginPermissions", "main", { grants: { h_db: true }, lastGrantTime: { p_db_lastGrantTime: 1 } });
         accepts("pluginPermissions", "main", { grants: { h_db: true }, lastGrantTime: {}, standing: { h_db: true } });
-        for (const standing of [{ h_db: false }, { h_db: 1 }, [], "h_db"]) {
-            expect(
-                () => kind("pluginPermissions").normalize({ grants: {}, lastGrantTime: {}, standing }, { id: "main" }),
-                JSON.stringify(standing),
-            ).toThrow(ResourceValidationError);
+        accepts("pluginPermissions", "main", { grants: {}, lastGrantTime: {}, refused: { h_db: true } });
+        for (const field of ["standing", "refused"]) {
+            for (const value of [{ h_db: false }, { h_db: 1 }, [], "h_db"]) {
+                const input = { grants: {}, lastGrantTime: {}, [field]: value };
+                expect(
+                    () => kind("pluginPermissions").normalize(input, { id: "main" }),
+                    `${field} ${JSON.stringify(value)}`,
+                ).toThrow(ResourceValidationError);
+            }
         }
         // `characters` returns a copy with the shared defaults (`normalizeCharacter`);
         // the input is not changed.

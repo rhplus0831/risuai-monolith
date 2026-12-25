@@ -31,7 +31,7 @@ const {
     times: new Map<string, number>(),
     resets: new Map<string, number>(),
     recorded: vi.fn(async () => undefined),
-    confirm: vi.fn(async () => true),
+    confirm: vi.fn(async (_question: string) => true),
     openDialogCancels: [] as ReturnType<typeof vi.fn>[],
     createInlay: vi.fn<typeof import("src/ts/process/files/inlays").createInlayFromData>(),
     checklist: vi.fn(
@@ -67,7 +67,8 @@ vi.mock("src/ts/globalApi.svelte", async () =>
 );
 vi.mock("src/ts/alert", async () =>
     (await import("src/ts/tests/alertMock")).createAlertMock({
-        alertConfirm: confirm,
+        // The question alone: the note under it is the same for all of them.
+        alertConfirm: (question) => confirm(question),
         alertConfirmWithChecklist: checklist,
         openAlertDialog: vi.fn((open: () => unknown) => {
             const cancel = vi.fn();

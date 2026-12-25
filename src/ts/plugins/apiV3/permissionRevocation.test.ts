@@ -35,6 +35,8 @@ vi.mock("./factory", async (importOriginal) => ({
     },
 }));
 
+import { alertConfirm, alertConfirmWithChecklist, openAlertDialog } from "src/ts/alert";
+import { language } from "src/lang";
 import { installFlatDatabase } from "../../storage/tests/installFlatDatabase";
 import { settings } from "../../storage/settingsViews.svelte";
 import { setResourceEpoch } from "../../storage/resourceClient";
@@ -44,6 +46,7 @@ import {
     loadV3Plugins,
     removeOrphanPluginPermissionGrants,
     resetPluginPermissions,
+    reviewPluginPermissions,
 } from "./v3.svelte";
 
 const hash = (script: string) => createHash("sha256").update(script, "utf8").digest("hex");
@@ -130,7 +133,9 @@ describe("permission revocation through the plugin API", () => {
         expect(await api.getDatabase([], { chats: "summaries" })).toBeNull();
         expect(confirm).toHaveBeenCalledTimes(2);
         expect(await api.requestPluginPermission("db")).toBe(false);
-        expect(fake.data("pluginPermissions", "main")).toEqual(reset);
+        await vi.waitFor(() =>
+            expect(fake.data("pluginPermissions", "main")).toEqual({ ...reset, refused: { [grantKey]: true } }),
+        );
     });
 
     it("rejects an open prompt after a live reset even when the plugin had no grants", async () => {
@@ -317,10 +322,13 @@ describe("permission revocation through the plugin API", () => {
         expect(confirm).toHaveBeenCalledTimes(2);
         expect(await api.requestPluginPermission("fetchLogs")).toBe(false);
         expect(confirm).toHaveBeenCalledTimes(3);
-        expect(fake.data("pluginPermissions", "main")).toEqual({
-            grants: { [`${hash(loaded.script)}_sendChat`]: true },
-            lastGrantTime: {},
-        });
+        await vi.waitFor(() =>
+            expect(fake.data("pluginPermissions", "main")).toEqual({
+                grants: { [`${hash(loaded.script)}_sendChat`]: true },
+                lastGrantTime: {},
+                refused: { [`${hash(loaded.script)}_fetchLogs`]: true },
+            }),
+        );
     });
 
     it("removes orphan grants and times while keeping installed and still-loaded scripts and names", async () => {
@@ -344,5 +352,106 @@ describe("permission revocation through the plugin API", () => {
         await removeOrphanPluginPermissionGrants();
 
         expect(fake.data("pluginPermissions", "main")).toEqual({ grants: keptGrants, lastGrantTime: keptTimes });
+    });
+});
+
+describe("a No to a permission question", () => {
+    const saved = () => fake.data("pluginPermissions", "main");
+    const dbKey = (script: string) => `${hash(script)}_db`;
+
+    it("stays across a reload of the plugin and is not asked on a page that reads the saved answer", async () => {
+        const loaded = plugin("foo", "refused script");
+        settings.plugins = [loaded];
+        confirm.mockResolvedValue(false);
+        expect(await (await load(loaded)).requestPluginPermission("db")).toBe(false);
+        await loadV3Plugins([]);
+        expect(await (await load(loaded)).getDatabase([], { chats: "summaries" })).toBeNull();
+        expect(confirm).toHaveBeenCalledTimes(1);
+        await vi.waitFor(() =>
+            expect(saved()).toEqual({ grants: {}, lastGrantTime: {}, refused: { [dbKey("refused script")]: true } }),
+        );
+
+        // This page never asked for this script: the answer comes from another page or device.
+        const other = plugin("bar", "refused elsewhere");
+        fake.set("pluginPermissions", "main", { ...saved(), refused: { [dbKey("refused elsewhere")]: true } });
+        await loadPluginPermissions();
+        expect(await (await load(other)).requestPluginPermission("db")).toBe(false);
+        expect(confirm).toHaveBeenCalledTimes(1);
+    });
+
+    it("ends when the script changes, after a reset, and when the permission list is saved unchanged", async () => {
+        const loaded = plugin("foo", "first version");
+        settings.plugins = [loaded];
+        confirm.mockResolvedValue(false);
+        expect(await (await load(loaded)).requestPluginPermission("db")).toBe(false);
+        await loadV3Plugins([]);
+        const updated = plugin("foo", "second version");
+        const api = await load(updated);
+        expect(await api.requestPluginPermission("db")).toBe(false);
+        expect(confirm).toHaveBeenCalledTimes(2);
+
+        await resetPluginPermissions(updated.name, updated.script);
+        expect(await api.requestPluginPermission("db")).toBe(false);
+        expect(confirm).toHaveBeenCalledTimes(3);
+        await vi.waitFor(() => expect(saved().refused).toHaveProperty(dbKey("second version")));
+
+        const checklist = vi.mocked(alertConfirmWithChecklist).mockResolvedValueOnce({ confirmed: true, checked: [] });
+        expect(await reviewPluginPermissions(updated)).toBe(true);
+        expect(checklist.mock.lastCall![1].find(({ id }) => id === "db")).toEqual({
+            id: "db",
+            label: `${language.pluginPermissionNames.db} ${language.pluginPermissionRefused}`,
+            checked: false,
+        });
+        expect(checklist.mock.lastCall![1].find(({ id }) => id === "inlay")!.label).toBe(
+            language.pluginPermissionNames.inlay,
+        );
+        confirm.mockResolvedValue(true);
+        expect(await api.requestPluginPermission("db")).toBe(true);
+        expect(confirm).toHaveBeenCalledTimes(4);
+    });
+
+    it("counts for this page load only when the question was closed with Escape", async () => {
+        const loaded = plugin("foo", "dismissed script");
+        settings.plugins = [loaded];
+        vi.mocked(openAlertDialog).mockImplementationOnce((open) => ({
+            value: open(),
+            dialog: { cancel: vi.fn(), closed: Promise.resolve("") },
+        }));
+        confirm.mockResolvedValue(false);
+        expect(await (await load(loaded)).requestPluginPermission("db")).toBe(false);
+        // The plugin cannot bring the question back by having itself loaded again.
+        await loadV3Plugins([]);
+        expect(await (await load(loaded)).requestPluginPermission("db")).toBe(false);
+        expect(confirm).toHaveBeenCalledTimes(1);
+        // Nothing saved: another page load, or another device, asks.
+        expect(fake.requests.filter(({ method }) => method === "PUT")).toEqual([]);
+    });
+
+    it("takes back a Yes that was asked for again after three days", async () => {
+        const loaded = plugin("foo", "expired script");
+        settings.plugins = [loaded];
+        fake.set("pluginPermissions", "main", {
+            grants: { [dbKey("expired script")]: true },
+            lastGrantTime: { foo_db_lastGrantTime: Date.now() - 4 * 24 * 60 * 60 * 1000 },
+        });
+        await loadPluginPermissions();
+        const api = await load(loaded);
+        confirm.mockResolvedValue(false);
+        await api.getDatabase([], { chats: "summaries" });
+        await vi.waitFor(() =>
+            expect(saved()).toEqual({ grants: {}, lastGrantTime: {}, refused: { [dbKey("expired script")]: true } }),
+        );
+        expect(await api.getDatabase([], { chats: "summaries" })).toBeNull();
+        expect(confirm).toHaveBeenCalledTimes(1);
+    });
+
+    it("says under the question that the answer is kept", async () => {
+        const loaded = plugin("foo", "noted script");
+        settings.plugins = [loaded];
+        await (await load(loaded)).requestPluginPermission("db");
+        expect(vi.mocked(alertConfirm)).toHaveBeenCalledExactlyOnceWith(
+            language.getFullDatabaseConsent.replace("{}", "foo"),
+            language.pluginConsentNote,
+        );
     });
 });

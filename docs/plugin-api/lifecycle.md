@@ -137,6 +137,10 @@ a call that needs consent may resolve without any prompt.
 The database and character/chat setters request `dbWrite` automatically. The host captures their targets at API
 entry, before consent. Denial logs a warning and resolves to `undefined` without writing.
 
+A No is remembered on every device. The plugin does not ask again until its script changes, or until the user resets
+its permissions or saves its permission list. A question closed with Escape counts as refused until the page is loaded
+again.
+
 Permission answers are cached until unload, reset, or revocation. When there is no cached answer, the APIs that use
 periodic reconfirmation can prompt again after three days for a non-standing grant. This includes the database read
 and write APIs, replacer and chat listener registration, provider invocation, and `readInlay` and `createInlay`.

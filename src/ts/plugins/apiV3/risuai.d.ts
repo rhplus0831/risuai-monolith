@@ -2366,7 +2366,8 @@ interface RisuaiPluginAPI {
      * Requests permission for a specific action
      * @param permission - 'fetchLogs' | 'db' | 'dbWrite' | 'mainDom' | 'replacer' | 'provider' |
      * 'sendChat' | 'inlay' | 'globalStyle'; any other name answers false without a prompt
-     * @returns True if permission granted, false otherwise
+     * @returns True if permission granted, false otherwise. A No is remembered: later calls answer false without a
+     * prompt until the script changes, or the user resets the permissions or saves the permission list
      */
     requestPluginPermission(permission: string): Promise<boolean>;
 

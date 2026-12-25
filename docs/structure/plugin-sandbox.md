@@ -217,8 +217,9 @@ replacers, script modes, body interceptors, `chatOutput`, providers and plugin M
 
 - `reviewPluginPermissions` opens `alertConfirmWithChecklist` from settings or import (except hot reload or
   `skipPermissionReview`). Updates preselect prior grants. Declining changes nothing and allows import.
-- `setStandingPermissionGrants` writes changes and bumps the reset count. `PluginSettings.svelte` calls `loadPlugins`
-  after a change or save error. Import reports save errors but can install on an unchanged target.
+- `setStandingPermissionGrants` writes changes, ends the plugin's kept refusals and bumps the reset count.
+  `PluginSettings.svelte` calls `loadPlugins` after a change or save error. Import reports save errors but can install
+  on an unchanged target.
 - `stillCurrent` checks replacement at confirmation. Each write attempt, including after conflict, rechecks target and
   reset count (`StalePermissionListError`). `importPlugin` rechecks the installed script after review.
 - Live `pluginPermissions` changes queue `refreshPluginPermissions` with grant writes. Its 30 s read deadline begins
@@ -253,6 +254,8 @@ replacers, script modes, body interceptors, `chatOutput`, providers and plugin M
   [plugin storage](plugin-storage.md#plugin-storage). See `PluginPermissionGrants` in `shared/resources.ts` for
   persisted keys, `permissionStore.ts` for invalidation and `getPluginPermission` for script identity, per-page answers
   and pending checks.
+- A No is kept in `PluginPermissionGrants.refused` until a new script, a reset or a saved permission list. Escape is not
+  saved: `declinedQuestions` in `v3.svelte.ts` keeps it for the page load, across plugin reloads.
 - `PluginPermissionGrants.allowPrivateNetwork` defaults to false. Plugin Settings exposes its switch outside plugin
   database APIs. Plugin reset and `cleanPluginPermissionGrants` revoke per-host grants (`${scriptHash}_fetch_${host}`).
 - `resetPluginPermissions` covers installed and loaded scripts. Settings reloads even on failure. Other tabs running
