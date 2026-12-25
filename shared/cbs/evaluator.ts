@@ -1,4 +1,5 @@
 import type { groupChat } from "../database.ts";
+import { withoutHiddenCalls } from "./comments.ts";
 import {
     CbsLimitError,
     checkCbsClock,
@@ -651,7 +652,8 @@ function blockEndMatcher(
         case "newif-falsy": {
             const lines = p1.split("\n");
 
-            if (lines.length === 1) {
+            // A comment or hidden key kept for storage brings its own line breaks into a block written in one line.
+            if (lines.length === 1 || (matcherArg.storing && !withoutHiddenCalls(p1).includes("\n"))) {
                 const elseIndex = p1.indexOf("{{:else}}");
                 if (elseIndex !== -1) {
                     if (type.type === "newif") {

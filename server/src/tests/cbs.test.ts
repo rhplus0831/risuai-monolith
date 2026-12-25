@@ -383,11 +383,19 @@ describe("evaluators", () => {
 describe("comments and hidden keys", () => {
     const parse = (text: string, arg?: CbsParseArg, db: Database = parity.database) =>
         createNodeCbsEvaluator(db, { selectedCharID: 0 }).risuChatParser(text, arg);
+    const twoLines = "{{comment::x\ny}}{{hidden_key::k\nl}}";
 
     it.each([
         ["a note with colons", "Hi {{comment::see {{user}}::now}}!", "Hi {{comment::see User::now}}!"],
         ["other spellings", "{{ Comment :x}}{{hidden-key::{{user}}}}", "{{ Comment :x}}{{hidden-key::User}}"],
         ["one in a block", "{{#when::1}}{{comment::x}}{{/when}}", "{{comment::x}}"],
+        ["two-line ones in a one-line block", `{{#when::1}}a${twoLines}{{:else}}b{{/when}}`, `a${twoLines}`],
+        [
+            "two-line ones in the Else of a one-line block",
+            `{{#when::0}}a{{:else}}b${twoLines}{{/when}}`,
+            `b${twoLines}`,
+        ],
+        ["none of the branch that does not apply", `{{#when::0}}a${twoLines}{{:else}}b{{/when}}`, "b"],
         ["one a function returns", "{{#func f}}a{{comment::b::c}}{{/func}}{{call::f}}", "a{{comment::b::c}}"],
         ["none without a text", "{{comment}}{{hidden_key}}.", "."],
         ["none in another call", "{{upper::a{{comment::b::c}}{{hidden_key::d}}e}}", "AE"],
