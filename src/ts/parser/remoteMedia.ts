@@ -84,7 +84,7 @@ function readAddress(value: string, { imported = false, part, playable }: Place)
     if (url.protocol !== "https:" && url.protocol !== "http:") return "never";
     // In CSS a quote (servers' names may hold one) would end the address early, and a backslash hide its end.
     const href = url.href.replaceAll("\\", "%5C").replaceAll('"', "%22");
-    if (url.origin === location.origin) {
+    if (url.origin === new URL(document.baseURI).origin) {
         // `https:name` is a path here, but names a server in a file or another program that gets the HTML.
         if (/^https?:(?![\\/]{2})/i.test(value.replace(/^[\0- ]+|[\t\n\r]/g, ""))) return "never";
         let path = url.pathname;

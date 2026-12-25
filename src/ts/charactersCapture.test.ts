@@ -108,7 +108,7 @@ beforeEach(() => {
     localStorage.clear();
     sessionStorage.clear();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
-    vi.stubGlobal("location", { origin: location.origin, reload: vi.fn() });
+    vi.stubGlobal("location", { reload: vi.fn() });
     vi.spyOn(console, "warn").mockImplementation(() => {});
     vi.spyOn(console, "error").mockImplementation(() => {});
 });
