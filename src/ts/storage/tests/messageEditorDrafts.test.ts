@@ -122,3 +122,56 @@ describe("text typed into an editor inside the chat", () => {
         ]);
     });
 });
+
+describe("a restore elsewhere that reloads this page", () => {
+    /** Another device restored a backup: the notice covers the page. Returns its OK. */
+    async function restore() {
+        const { alertTerminal } = await import("../../alert");
+        const { epochMismatch } = await import("../resourceClient");
+        let acknowledge!: () => void;
+        vi.mocked(alertTerminal).mockImplementationOnce(() => new Promise<void>((resolve) => (acknowledge = resolve)));
+        epochMismatch("restored-epoch");
+        expect(alertTerminal).toHaveBeenCalledOnce();
+        return acknowledge;
+    }
+
+    it("offers the text of the open editors after the reload, with what the IME commits as the notice opens", async () => {
+        const page = await boot();
+        const { popUpEditorStore, startPopupEditorSession } = await import("../../popupEditorSession.svelte");
+        const { draft } = open.message(page.editors);
+        draft.text = "안녕하세";
+        startPopupEditorSession("Saved note", undefined, undefined, undefined, { label: "Note" });
+        popUpEditorStore.value = "Typed note";
+        flushSync();
+        const reloaded = new Promise<void>((resolve) => vi.mocked(location.reload).mockImplementation(resolve));
+
+        const acknowledge = await restore();
+        draft.text = "안녕하세요";
+        flushSync();
+        acknowledge();
+        await reloaded;
+        await page.close();
+
+        expect(await (await boot()).listed()).toEqual([
+            ["Message · K", "안녕하세요"],
+            ["Note", "Typed note"],
+        ]);
+    });
+
+    it("reloads one second after OK when the text cannot be stored", async () => {
+        const page = await boot();
+        open.message(page.editors).draft.text = "Typed message";
+        flushSync();
+        vi.spyOn(page.journal, "putEditorText").mockReturnValue(new Promise(() => {}));
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        try {
+            (await restore())();
+            await vi.advanceTimersByTimeAsync(999);
+            expect(location.reload).not.toHaveBeenCalled();
+            await vi.advanceTimersByTimeAsync(1);
+            expect(location.reload).toHaveBeenCalledOnce();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+});

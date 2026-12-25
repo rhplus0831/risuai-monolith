@@ -42,8 +42,11 @@ function removeSettledTexts() {
     }
 }
 
-/** Files every unsaved text, also an unchanged one: its row lives on from here. Resolves once all writes are done. */
-export async function storeEditorDrafts(): Promise<void> {
+/**
+ * Files every unsaved text, also an unchanged one: its row lives on from here. Resolves once all writes are done; null
+ * when there is nothing to write.
+ */
+export function storeEditorDrafts(): Promise<unknown> | null {
     removeSettledTexts();
     for (const { id, label, value, mayHoldKey } of unsavedEditorDrafts()) {
         const text = draftText(value);
@@ -51,7 +54,7 @@ export async function storeEditorDrafts(): Promise<void> {
         filed.add(id);
         start(file(id, label, text));
     }
-    await Promise.all(writes);
+    return writes.size > 0 ? Promise.all(writes) : null;
 }
 
 function storeIfHidden() {

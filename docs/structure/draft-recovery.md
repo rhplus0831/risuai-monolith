@@ -98,7 +98,8 @@
 - On [restore halt](live-updates.md#restore-halt), `haltForRestore` takes the record, chat and order views through
   `captureRestoreJournal` and copies pending conflict drafts separately, all before any write settles.
   `writeRestoreJournal` writes them under their old epochs outside the normal queue. Late answers and lifecycle handlers
-  cannot replace them. The next boot drafts surviving old-epoch rows.
+  cannot replace them. The next boot drafts surviving old-epoch rows. Unsaved editor text goes along through
+  `storeEditorDrafts`, before the notice and again after its OK.
 
 ### Chat journal
 

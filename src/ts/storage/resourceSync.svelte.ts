@@ -30,7 +30,7 @@ import {
     type MutationEntry,
 } from "./draftJournal";
 import { isJournalEligible } from "./journalEligibility";
-import { guardEditorDrafts } from "./editorDraftGuard.svelte";
+import { guardEditorDrafts, storeEditorDrafts } from "./editorDraftGuard.svelte";
 import { tick, untrack } from "svelte";
 import { get } from "svelte/store";
 import type { ChatOrderRecord, ChatSummary } from "../../../shared/chats.ts";
@@ -1439,11 +1439,11 @@ async function writeRestoreJournal(snapshot: RestoreJournalItem[], drafts: Confl
     await journal.write(writes, [], drafts);
 }
 
-async function waitForRestoreJournal(snapshot: RestoreJournalItem[], drafts: ConflictDraft[]) {
+async function waitForRestoreJournal(write: Promise<unknown>) {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
         await Promise.race([
-            writeRestoreJournal(snapshot, drafts).catch((error) => {
+            write.catch((error) => {
                 console.warn("[Save journal]", error);
                 recordClientEvent({ kind: "sync", phase: "journalFailed", reason: "write" });
             }),
@@ -4201,7 +4201,8 @@ export function beforeRestoreReload(fn: () => void): () => void {
  * 1 s wait bound starts before the synchronous hook and terminal notice (`alertTerminal` in
  * `src/ts/alert.ts`), so acknowledgement adds only any remaining journal wait. Reload follows
  * acknowledgement and the existing wait, even if the journal fails or times out. Acknowledgement
- * has no timeout; an off or empty journal adds no wait.
+ * has no timeout; an off or empty journal adds no wait. The text of unsaved editor drafts is stored
+ * before the notice and again after its acknowledgement, which can add 1 s when that write stalls.
  */
 async function haltForRestore() {
     if (halted) {
@@ -4237,7 +4238,10 @@ async function haltForRestore() {
         timer = null;
     }
     const journalSnapshot =
-        !journalOff && (snapshot.length > 0 || drafts.length > 0) ? waitForRestoreJournal(snapshot, drafts) : null;
+        !journalOff && (snapshot.length > 0 || drafts.length > 0)
+            ? waitForRestoreJournal(writeRestoreJournal(snapshot, drafts))
+            : null;
+    void storeEditorDrafts();
     try {
         restoreReloadHook?.();
     } catch (error) {
@@ -4248,6 +4252,9 @@ async function haltForRestore() {
     // Any snapshot's bound starts above; an off or empty journal adds no wait after acknowledgement.
     await alertTerminal(language.resourceRestored);
     if (journalSnapshot) await journalSnapshot;
+    // An IME commits its last syllable only when the notice takes the focus from the editor.
+    const editorTexts = storeEditorDrafts();
+    if (editorTexts) await waitForRestoreJournal(editorTexts);
     if (stopped) return;
     recordClientEvent({ kind: "sync", phase: "reload", reason: "restore" });
     flushClientDiagnostics();
