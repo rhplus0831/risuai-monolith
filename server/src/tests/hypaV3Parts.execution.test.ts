@@ -645,6 +645,29 @@ describe("execution with hooks: experimental concurrency, aborts, and hook excep
         expect(store.checkpoints).toHaveLength(0);
     });
 
+    it.each([
+        { mode: "standard", algorithm: "v3", preset: HOOKED_PRESET },
+        { mode: "experimental", algorithm: "v3exp", preset: EXPERIMENTAL_HOOKED },
+    ] as const)("$mode: refuses a summary cut off at a token limit and names the setting", async (row) => {
+        // The Responses API and an answer without room for text fail by themselves, with a text of their own.
+        for (const type of ["success", "fail"] as const) {
+            const { host, prepared, plan } = await setUp(flatScenario("cut-summary", 170, row));
+            expect(plan.llmCalls).toBeGreaterThan(0);
+            host.request = async () => ({ type, result: "Half a sen", endReason: "length" });
+            const { store, checkpoint } = fakeStore(prepared.snapshot);
+
+            const execution = await executeHypaV3Plan(host, prepared, plan, { checkpoint });
+
+            expect(execution, type).toMatchObject({
+                endReason: "providerFailed",
+                failedWindow: 0,
+                cursor: prepared.startIdx,
+                error: expect.stringContaining('Raise "Max Response Size" in the prompt preset.'),
+            });
+            expect(store.checkpoints).toHaveLength(0);
+        }
+    });
+
     it("standard: an abort raised from a hook is thrown, never returned as complete, and the saved summaries stay", async () => {
         // One message per window, user messages left out: window 1 (an assistant message) is summarized,
         // window 2 (a user message) only moves the cursor; the progress hook aborts after the first save.

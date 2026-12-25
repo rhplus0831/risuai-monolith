@@ -333,6 +333,37 @@ describe("HypaV3", () => {
     );
 
     it(
+        "a summary cut off at the output limit is not stored: the send ends with the setting to raise, every message stays, and the next send goes on",
+        async () => {
+            await patchSettings({ hypaV3: true });
+            state.summaries = ["First landed.", { content: "Then the party wal", finish_reason: "length" }];
+            const chaId = await seedCharacter();
+            const history = (await readChat(chaId)).data.message.map((message: any) => message.data);
+
+            const cut = await job("send", chaId, { input: "Hello", userMessageId: "u1" });
+
+            expect(cut.terminal).toMatchObject({
+                type: "error",
+                message: expect.stringContaining('Raise "Max Response Size" in the prompt preset.'),
+            });
+            // Nothing is asked for a second time.
+            expect(summaries()).toHaveLength(2);
+            expect(mains()).toHaveLength(0);
+            const { data } = await readChat(chaId);
+            expect(data.hypaV3Data.summaries.map((s: any) => s.text)).toEqual(["First landed."]);
+            expect(data.message.map((message: any) => message.data)).toEqual([...history, "Hello"]);
+
+            // With room for the whole answer, the same messages are summarized.
+            const next = await job("send", chaId, { input: "Hello again", userMessageId: "u2" });
+            expect(next.terminal?.type, JSON.stringify(next.terminal)).toBe("done");
+            const [, refused, again] = summaries();
+            expect(again.body.messages).toEqual(refused.body.messages);
+            expect((await readChat(chaId)).data.hypaV3Data.summaries[1].text).toContain("Summary 3: events happened.");
+        },
+        SLOW,
+    );
+
+    it(
         "stores the summaries of a memory model that streams unasked (a plugin provider) and sends",
         async () => {
             await patchSettings({ hypaV3: true });

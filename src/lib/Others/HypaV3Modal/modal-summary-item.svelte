@@ -273,8 +273,10 @@
             if (signal.aborted) return;
             const summarizeResult = await summarize(toSummarize, false, summarizeContext);
             if (!signal.aborted) Object.assign(preview, { status: "ready", text: summarizeResult });
-        } catch {
-            if (!signal.aborted) Object.assign(preview, { status: "failed", text: "Reroll failed" });
+        } catch (error) {
+            // A summary that was cut off says which limit to raise.
+            const text = error?.cause === "length" ? error.message : "Reroll failed";
+            if (!signal.aborted) Object.assign(preview, { status: "failed", text });
         }
     }
 

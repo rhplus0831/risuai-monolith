@@ -783,6 +783,17 @@ afterEach(async () => {
     document.body.replaceChildren();
 });
 
+it("shows which limit to raise when a rerolled summary was cut off, and keeps the old one", async () => {
+    const row = summaryRow(open(withData).textarea());
+    const message = language.hypaV3Modal.summaryCutOff;
+    vi.mocked(summarize).mockRejectedValueOnce(new Error(message, { cause: "length" }));
+    buttonWithIcon(row, "refresh-cw").click();
+    for (let i = 0; i < 6; i++) await tick();
+    expect(row.querySelector<HTMLTextAreaElement>('textarea[tabindex="-1"]')!.value).toBe(message);
+    expect(buttonWithIcon(row, "check").disabled).toBe(true);
+    expect(storedSummaries(withData)).toEqual(["one", "two"]);
+});
+
 it("keeps reroll status text out of saved summaries and accepts a successful retry", async () => {
     const row = summaryRow(open(withData).textarea());
     let fail!: (error: Error) => void;

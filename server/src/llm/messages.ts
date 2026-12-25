@@ -45,6 +45,11 @@ export const messages = {
         pluginsWithheld:
             "This model request was not made because a plugin is turned off on the device that started it. Load the plugin there for now, then try again.",
     },
+    /** A text the app asked for that a token limit cut off. `maxResponseSize` in `src/lang/en.ts` names the setting. */
+    cutOff: {
+        summary:
+            'The summary was cut off at the output limit, so it was not saved. Raise "Max Response Size" in the prompt preset.',
+    },
     /** The RisuAccess consent prompt (`language.mcpAccessPrompt`). */
     mcpAccessPrompt: '{{tool}} is trying to "{{action}}". Do you want to allow this?',
     pluginProviderNotFound: "Unknown Plugin detected. Please change the model or enable the corresponding plugin.",

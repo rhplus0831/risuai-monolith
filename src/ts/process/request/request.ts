@@ -137,6 +137,8 @@ export type requestDataResponse =
     | {
           type: "success" | "fail";
           result: string;
+          /** Set only when a token limit cut the answer off. Without it an answer counts as complete. */
+          endReason?: "length";
           noRetry?: boolean;
           noFallback?: boolean;
           special?: {
@@ -156,6 +158,8 @@ export type requestDataResponse =
     | {
           type: "multiline";
           result: ["user" | "char", string][];
+          /** The first choice's. */
+          endReason?: "length";
           special?: {
               emotion?: string;
           };

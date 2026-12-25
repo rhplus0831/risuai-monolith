@@ -1,3 +1,4 @@
+import { language } from "src/lang";
 import { debugLog } from "../../diagnostics/debugLog";
 import { resolveModelSlot, settings as appSettings } from "../../storage/settingsViews.svelte";
 import { parseChatML } from "src/ts/parser/chatML";
@@ -38,9 +39,9 @@ function sanitizeSummaryContent(content: string): string {
  * - Any other value is a WebLLM model: `chatCompletion` with the system message first; `<think>`
  *   blocks are stripped.
  *
- * A failed or empty answer throws. The preset and connection are read before awaiting from the
- * context's chat list entry, or the current chat when no context was supplied. The modal passes the
- * chat captured when the action began.
+ * A failed or empty answer throws, and so does one that a token limit cut off (the error's `cause` is
+ * "length"). The preset and connection are read before awaiting from the context's chat list entry, or
+ * the current chat when no context was supplied. The modal passes the chat captured when the action began.
  */
 export async function summarize(
     oaiMessages: OpenAIChat[],
@@ -105,6 +106,11 @@ export async function summarizeWithSettings(
 
         if (response.type === "streaming" || response.type === "multiline") {
             throw new Error("Unexpected response type");
+        }
+
+        // Before a failure's own text: an answer without any room for text fails by itself.
+        if (response.endReason === "length") {
+            throw new Error(language.hypaV3Modal.summaryCutOff, { cause: "length" });
         }
 
         if (response.type === "fail") {

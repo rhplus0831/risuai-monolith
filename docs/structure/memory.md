@@ -138,8 +138,9 @@ chat exports and compatible database exports expand these prefixes into independ
 The server splits V3 into `prepareHypaV3`, `planHypaV3Summaries`, `executeHypaV3Plan`, `selectHypaV3`, `forecastHypaV3`,
 and `warmHypaV3Vectors` (`server/src/prompt/memory/hypav3.ts`). Their doc comments own the ledger, planning, checkpoint,
 selection, and task-vector contracts. Jobs and tasks supply a required checkpoint. Execution reports only the accepted
-prefix of windows, even when an experimental request finishes out of order. Source validation before a summary save is
-described under [summary writers](#summary-writers).
+prefix of windows, even when an experimental request finishes out of order. A summary that a token limit cut off fails
+its window like a provider failure. The modal refuses it too. Only the similarity correction query, which nothing
+stores, may be cut. Source validation before a summary save is described under [summary writers](#summary-writers).
 
 ### HypaV3 job modes
 

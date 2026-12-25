@@ -1,3 +1,4 @@
+import { language } from "src/lang";
 import { debugLog } from "../diagnostics/debugLog";
 import type { ChatCompletionMessageParam, ChatCompletionRequestNonStreaming, MLCEngine } from "@mlc-ai/web-llm";
 
@@ -54,7 +55,12 @@ export function chatCompletion(
             try {
                 const completion = await engine.chat.completions.create(request);
                 signal?.throwIfAborted();
-                return completion.choices[0].message.content;
+                const { finish_reason, message } = completion.choices[0];
+                // The caller keeps what it gets as a finished summary.
+                if (finish_reason === "length") {
+                    throw new Error(language.hypaV3Modal.localSummaryCutOff, { cause: "length" });
+                }
+                return message.content;
             } finally {
                 signal?.removeEventListener("abort", interrupt);
                 // WebLLM can retain the interrupt flag for the next request. Release only after generation settles.

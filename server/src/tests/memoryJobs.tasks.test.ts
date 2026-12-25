@@ -413,6 +413,21 @@ describe("HypaV3 with a memory task service", () => {
     );
 
     it(
+        "a correction query cut off at the output limit still searches, because nothing stores it",
+        async () => {
+            await withHypaV3(rankedPreset, async () => {
+                const chaId = await seedCharacter();
+                await setChatMeta(chaId, { hypaV3Data: { summaries: seededSummariesWithCandidate } });
+                state.summaries = [{ content: "The recent chats are ab", finish_reason: "length" }];
+                const { terminal } = await job("send", chaId, { input: "Hello", userMessageId: "u1" });
+                expect(terminal?.type, JSON.stringify(terminal)).toBe("done");
+                expect(embedCalls.flatMap((call) => call.input)).toContain("The recent chats are ab");
+            });
+        },
+        SLOW,
+    );
+
+    it(
         "a WebLLM preset searches stored summaries with recent messages even when similarity correction is saved",
         async () => {
             await withHypaV3(
@@ -1566,6 +1581,34 @@ describe("HypaV3 with the server's memory task service", () => {
             }
             if (tasks().status({ chaId, chatId: "k" })!.taskId !== before) {
                 expect((await next).state).toBe("done");
+            }
+        },
+        SLOW,
+    );
+
+    it(
+        "a background summary cut off at the output limit fails its task with the setting to raise and stores nothing, and the replies go on with the messages it was to replace",
+        async () => {
+            const chaId = await seedCharacter();
+            const cut = { content: "The party wal", finish_reason: "length" };
+            state.summaries = [cut, cut];
+            for (const [index, userMessageId] of ["u1", "u2"].entries()) {
+                const ended = nextTerminal(chaId);
+                const { terminal } = await job("send", chaId, { input: "Hello", userMessageId });
+                expect(terminal?.type, JSON.stringify(terminal)).toBe("done");
+                expect(await ended).toMatchObject({
+                    state: "failed",
+                    done: 0,
+                    error: expect.stringContaining('Raise "Max Response Size" in the prompt preset.'),
+                });
+                await tasks().drain();
+                expect(summaries()).toHaveLength(index + 1);
+                expect((await readChat(chaId)).data.hypaV3Data?.summaries ?? []).toEqual([]);
+            }
+            const [first, second] = mains().map((entry) => JSON.stringify(entry.body.messages));
+            for (const prompt of [first, second]) {
+                expect(prompt).not.toContain('The party wal"');
+                expect(prompt).toContain("Message number 23:");
             }
         },
         SLOW,

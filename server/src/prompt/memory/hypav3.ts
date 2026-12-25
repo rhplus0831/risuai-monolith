@@ -21,6 +21,7 @@ import {
 } from "../../../../shared/memory.ts";
 import type { OpenAIChat } from "../../../../shared/openai.ts";
 import { type TaskResult, TaskRateLimiter } from "../../../../shared/taskRateLimiter.ts";
+import { messages as llmMessages } from "../../llm/messages.ts";
 import { MAX_REGEX_MATCHES, MAX_REGEX_OUTPUT_CHARS } from "../../scripts/worker.ts";
 import { DEFAULT_REGEX_DEADLINE_MS, MAX_REGEX_INPUT_CHARS } from "../../scripts/workerPool.ts";
 import {
@@ -1775,7 +1776,8 @@ async function selectStandard(
                 correction = options.correction;
             } else if (correctSimilarity) {
                 try {
-                    const summarizeResult = await summarize(host, recentChats);
+                    // Only searched with, never stored, so half a text is better than no reply.
+                    const summarizeResult = await summarize(host, recentChats, { acceptCut: true });
 
                     queries.push(summarizeResult);
                     correction = summarizeResult;
@@ -2548,10 +2550,15 @@ function sanitizeSummaryContent(content: string): string {
  * One summary of `oaiMessages` (a window, or the recent chats of the similarity correction): inlay
  * tokens become `[Image]`, the preset's summarization prompt goes through `host.parseChatML`
  * before `{{slot}}` expands, and the job's `memory` request answers. `<Thoughts>` blocks are stripped. An
- * empty answer throws. A local summarization model (anything but `subModel`) throws
+ * empty answer throws, and so does one that a token limit cut off: it would replace its messages without what they
+ * end with. `acceptCut` keeps a cut one. A local summarization model (anything but `subModel`) throws
  * `LOCAL_SUMMARIZATION_UNSUPPORTED`.
  */
-async function summarize(host: MemoryHost, oaiMessages: readonly OpenAIChat[]): Promise<string> {
+async function summarize(
+    host: MemoryHost,
+    oaiMessages: readonly OpenAIChat[],
+    options: { acceptCut?: boolean } = {},
+): Promise<string> {
     const settings = getCurrentHypaV3Preset(host).settings;
 
     const strMessages = oaiMessages.map((chat) => `${chat.role}: ${sanitizeSummaryContent(chat.content)}`).join("\n");
@@ -2569,6 +2576,11 @@ async function summarize(host: MemoryHost, oaiMessages: readonly OpenAIChat[]): 
 
         if (response.type === "streaming" || response.type === "multiline") {
             throw new Error("Unexpected response type");
+        }
+
+        // Before a failure's own text: an answer without any room for text fails by itself.
+        if (response.endReason === "length" && !options.acceptCut) {
+            throw new Error(llmMessages.cutOff.summary);
         }
 
         if (response.type === "fail") {

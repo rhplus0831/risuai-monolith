@@ -36,7 +36,9 @@ export const EMBED_KEY = 'emb-KEY"quoted&url=1 x';
 type Upstream = { body: any; summary: boolean; chatAtRequest?: any };
 export const upstream: Upstream[] = [];
 export const state = {
-    summaries: [] as (string | { fail: string } | { content: string; reasoning_content: string })[],
+    summaries: [] as (
+        string | { fail: string } | { content: string; reasoning_content?: string; finish_reason?: string }
+    )[],
     summaryIndex: 0,
     /** Awaited before a summary is answered (a delayed summary). */
     holdSummary: null as null | (() => Promise<void>),
@@ -72,8 +74,9 @@ const provider = http.createServer(async (req, res) => {
             return;
         }
         res.writeHead(200, { "content-type": "application/json" });
-        const message = typeof answer === "string" ? { content: answer } : answer;
-        res.end(JSON.stringify({ choices: [{ message: { role: "assistant", ...message } }] }));
+        const { finish_reason, ...message }: { content: string; finish_reason?: string } =
+            typeof answer === "string" ? { content: answer } : answer;
+        res.end(JSON.stringify({ choices: [{ message: { role: "assistant", ...message }, finish_reason }] }));
         return;
     }
     if (state.onMain) {

@@ -1,5 +1,6 @@
 import { CreateMLCEngine, type ChatCompletionRequestNonStreaming } from "@mlc-ai/web-llm";
 import { afterEach, expect, it, vi } from "vitest";
+import { language } from "src/lang";
 import { chatCompletion, unloadEngine } from "./webllm";
 
 vi.mock("@mlc-ai/web-llm", () => ({
@@ -91,6 +92,23 @@ it("skips a cancelled summary and waits for interrupted generation and unload be
         { status: "fulfilled", value: "A text" },
     ]);
     expect(vi.mocked(CreateMLCEngine).mock.calls.map(([model]) => model)).toEqual(["A", "A"]);
+});
+
+it("refuses a summary cut off at the model's limit and answers the next one", async () => {
+    const load = vi.mocked(CreateMLCEngine).getMockImplementation()!;
+    vi.mocked(CreateMLCEngine).mockImplementationOnce(async (model) => {
+        const engine = await load(model);
+        vi.spyOn(engine.chat.completions, "create").mockResolvedValueOnce({
+            choices: [{ finish_reason: "length", message: { content: "Half a sen" } }],
+        } as never);
+        return engine;
+    });
+    await expect(summarize("A")).rejects.toMatchObject({
+        message: language.hypaV3Modal.localSummaryCutOff,
+        cause: "length",
+    });
+    await expect(summarize("A")).resolves.toBe("A text");
+    expect(CreateMLCEngine).toHaveBeenCalledTimes(1);
 });
 
 it("loads the old model afresh after a failed switch", async () => {

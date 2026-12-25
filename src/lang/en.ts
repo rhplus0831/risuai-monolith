@@ -3282,6 +3282,10 @@ export const languageEnglish = {
         reSummarize: "Re-summarize",
         reSummarizing: "Re-summarizing...",
         reSummarizeResult: "Re-summarization result",
+        summaryCutOff:
+            'The summary was cut off at the output limit, so it was not used. Raise "Max Response Size" in the prompt preset.',
+        localSummaryCutOff:
+            "The summary was cut off at the local model's output limit, so it was not used. Choose another model in the HypaV3 settings.",
         bulkResummaryTargetsGone:
             "Selected summaries changed (or another chat opened) while re-summarizing. Nothing was merged—close this window and select them again.",
         retry: "Retry",

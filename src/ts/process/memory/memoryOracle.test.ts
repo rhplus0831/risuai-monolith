@@ -4,6 +4,7 @@ import path from "node:path";
 import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHypaV3Preset } from "../../../../shared/hypaV3Presets.ts";
+import { language } from "src/lang";
 import { installFlatDatabase, installFlatDatabaseWithChats } from "../../storage/tests/installFlatDatabase";
 import { llmSecretState, setMaskedSecrets } from "../../storage/llmSecrets.svelte";
 import { maskSecrets } from "../../../../shared/llmSecrets.ts";
@@ -393,6 +394,20 @@ describe("the summary requests carry the send's or the action's context", () => 
         await expect(summarize([{ role: "user", content: "Second" }], true, scoped)).rejects.toThrow();
         expect(requestArgs).toHaveLength(1);
     });
+
+    // An answer without any room for text fails by itself, with a text that names no setting.
+    it.each(["success", "fail"] as const)(
+        "refuses a modal summary cut off at the output limit and names the setting (%s)",
+        async (type) => {
+            await runV3(byName("v3-fits-empty"));
+            current.request = async () => ({ type, result: "Half a sen", endReason: "length" }) as never;
+            const { summarize } = await import("./hypav3");
+            await expect(summarize([{ role: "user", content: "x" }], true, context)).rejects.toMatchObject({
+                message: language.hypaV3Modal.summaryCutOff,
+                cause: "length",
+            });
+        },
+    );
 
     it.each([false, true])("fills the modal's ChatML slots literally (resummarize=%s)", async (resummarize) => {
         const prompt = "<|im_start|>user\n{{slot}}<|im_end|>";

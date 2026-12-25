@@ -3154,6 +3154,10 @@ export const languageKorean = {
         reSummarize: "재요약",
         reSummarizing: "재요약 중...",
         reSummarizeResult: "재요약 결과",
+        summaryCutOff:
+            '요약이 출력 한도에서 잘려 사용하지 않았습니다. 프롬프트 프리셋의 "최대 응답 크기"를 늘려 주세요.',
+        localSummaryCutOff:
+            "요약이 로컬 모델의 출력 한도에서 잘려 사용하지 않았습니다. HypaV3 설정에서 다른 모델을 선택해 주세요.",
         bulkResummaryTargetsGone:
             "재요약 도중 선택한 요약본이 바뀌었거나 다른 채팅으로 전환되어 병합하지 않았습니다. 창을 닫고 다시 선택해 주세요.",
         retry: "재시도",
