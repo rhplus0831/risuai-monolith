@@ -1759,7 +1759,12 @@ describe("recovery drafts", () => {
             );
             const filing = vi.spyOn(journal, "putDraft");
             if (outcome === "null") filing.mockResolvedValueOnce(null);
-            else filing.mockRejectedValueOnce(new Error("IndexedDB unavailable"));
+            else
+                filing.mockImplementationOnce(async () => {
+                    // The list cannot be read again either, which must not hide what the person has to know.
+                    vi.spyOn(journal, "listDrafts").mockRejectedValueOnce(new Error("IndexedDB unavailable"));
+                    throw new Error("IndexedDB unavailable");
+                });
             h.fake.holdNextBatchResponse = true;
             const reason = language.recoveryDrafts.appliedNotFiled("setText: missing");
             const applying = applyConfirmed(entry);
@@ -1808,7 +1813,9 @@ describe("recovery drafts", () => {
             createdAt: entry.createdAt,
             layers: { pending: { value: { ops: [{ op: missing }] } } },
         });
-        await drafts.recoveryDrafts.refresh();
+        // The new entry is listed at once, beside the old one.
+        expect(drafts.recoveryDrafts.entries).toHaveLength(2);
+        expect(drafts.recoveryDrafts.entries).toContainEqual(expect.objectContaining({ id: kept.id }));
         expect(recovery.recoveryDraftDetails(entry)).toMatchObject({
             canApply: false,
             reason: language.recoveryDrafts.appliedNotRemoved,

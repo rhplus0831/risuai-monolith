@@ -2446,6 +2446,8 @@ async function writeRecoveryDraft(
                 // The changes are saved; applying the kept draft again would repeat them.
                 recoveryDrafts.markApplied(entry.id, reason);
                 forgetRecoveryAttempt(entry.id);
+                // Filed items are a new entry beside the kept one. A failed read must not hide the reason.
+                await recoveryDrafts.refresh().catch(() => {});
                 throw new Error(reason);
             }
             if (skippedOps.length > 0) await recoveryDrafts.refresh();
