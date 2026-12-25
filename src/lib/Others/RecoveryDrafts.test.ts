@@ -653,11 +653,14 @@ describe("recovery drafts", () => {
             answer.resolve(false);
             await settle();
             expect(drafts.recoveryDrafts.entries.map((draft) => draft.id)).toEqual([entry.id]);
+            expect(target.textContent).toContain(language.resourceRecoveryDrafts);
             button(language.recoveryDrafts.discard, row()).click();
             await settle();
             expect(await journal.listDrafts()).toEqual([]);
             expect(drafts.recoveryDrafts.entries).toEqual([]);
             expect(target.querySelector("li")).toBeNull();
+            // An empty list has nothing to review.
+            expect(target.textContent).not.toContain(language.resourceRecoveryDrafts);
             expect(h.serverText()).toBe(before);
             expect(h.fake.batchCount()).toBe(0);
         },

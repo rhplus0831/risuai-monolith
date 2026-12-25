@@ -2189,8 +2189,7 @@ export const languageEnglish = {
         hypaV3Data: "HypaV3 memory",
         other: "Other changes",
     },
-    resourceRecoveryDrafts:
-        "Unsaved changes from an earlier session could not be applied automatically. Review them as recovery drafts.",
+    resourceRecoveryDrafts: "Some of your changes are not saved. Review them, then apply or discard each one.",
     recoveredChanges: "Recovered changes",
     recoveryDrafts: {
         waiting:

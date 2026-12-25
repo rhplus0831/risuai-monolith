@@ -2711,7 +2711,7 @@ export const languageKorean = {
         hypaV3Data: "HypaV3 메모리",
         other: "그 밖의 변경 사항",
     },
-    resourceRecoveryDrafts: "이전 세션의 저장되지 않은 변경 사항이 복구 초안으로 보관되어 있습니다.",
+    resourceRecoveryDrafts: "저장되지 않은 변경 사항이 있습니다. 확인한 뒤 하나씩 적용하거나 버려 주세요.",
     recoveredChanges: "복구된 변경 사항",
     recoveryDrafts: {
         waiting:

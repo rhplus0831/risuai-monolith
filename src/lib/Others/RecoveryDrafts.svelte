@@ -171,7 +171,9 @@
                 onclick={() => recoveryDrafts.close()}><XIcon size={24} /></button
             >
         </div>
-        <p class="text-xs text-textcolor2">{language.resourceRecoveryDrafts}</p>
+        {#if recoveryDrafts.entries.length > 0}
+            <p class="text-xs text-textcolor2">{language.resourceRecoveryDrafts}</p>
+        {/if}
         <button
             class="bg-darkbutton hover:bg-selected rounded px-3 py-2 self-start disabled:opacity-50"
             disabled={disabled || recoveryDrafts.entries.length === 0}
