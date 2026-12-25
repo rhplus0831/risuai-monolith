@@ -204,6 +204,8 @@ replacers, script modes, body interceptors, `chatOutput`, providers and plugin M
 - Remote `plugins` writes, patches and conflict reloads (`onRemoteRecordApplied`) and other tabs' device edits
   (`onDeviceListChangedElsewhere`) trigger `queueDeferredCheck` for a changed `loadSignature` or pending local load.
   Resetting a running plugin's permissions or requesting host reload forces replacement even for a matching signature.
+- A Yes that a plugin can use only from a new start (`restartForMore`, `makeNewFrames`) restarts plugins once no plugin
+  window is open, because a restart empties it. A No restarts them at once.
 - `onPluginWorkChange` retries the `pluginWorkIdle` check, repeated inside the reload chain. It includes chat instances
   through termination. Until the runtime loads, `plugins.svelte.ts` checks `anyLocalSend` and
   `generationPluginWorkActive`.

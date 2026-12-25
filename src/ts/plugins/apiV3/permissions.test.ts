@@ -912,20 +912,37 @@ describe("a question while a hook waits", () => {
         expect(restart).not.toHaveBeenCalled();
     });
 
-    it("starts the plugin again after a late Yes when its own start was refused as part of the hook", async () => {
-        const answers = openQuestions();
-        const { api, plugin, run } = await hooked(() => new Promise(() => {}));
-        const isStarting = vi.fn(() => true);
-        Object.assign(getV3PluginInstance(plugin.name)!.host, { isStarting });
-        run();
-        const start = watch(api.requestPluginPermission("db"));
-        await vi.advanceTimersByTimeAsync(20_000);
-        expect(start).toHaveBeenCalledExactlyOnceWith(false);
-        isStarting.mockReturnValue(false);
-        answers[0](true);
-        await vi.advanceTimersByTimeAsync(0);
-        expect(restart).toHaveBeenCalledTimes(1);
-    });
+    it.each(["never", "before it", "after it, while a hook still runs"])(
+        "starts the plugin again after a late Yes when its own start was refused as part of the hook (window opened: %s)",
+        async (opened) => {
+            const answers = openQuestions();
+            let endHook!: () => void;
+            const { api, plugin, run } = await hooked(() => new Promise<void>((resolve) => (endHook = resolve)));
+            const isStarting = vi.fn(() => true);
+            Object.assign(getV3PluginInstance(plugin.name)!.host, { isStarting });
+            run();
+            const start = watch(api.requestPluginPermission("db"));
+            await vi.advanceTimersByTimeAsync(20_000);
+            expect(start).toHaveBeenCalledExactlyOnceWith(false);
+            isStarting.mockReturnValue(false);
+            const late = opened.startsWith("after");
+            if (opened === "before it") api.showContainer();
+            if (!late) endHook();
+            answers[0](true);
+            await vi.advanceTimersByTimeAsync(0);
+            if (late) {
+                api.showContainer();
+                endHook();
+            }
+            if (opened !== "never") {
+                await vi.advanceTimersByTimeAsync(60_000);
+                expect(restart).not.toHaveBeenCalled();
+                api.hideContainer();
+                await vi.advanceTimersByTimeAsync(3_000);
+            }
+            expect(restart).toHaveBeenCalledTimes(1);
+        },
+    );
 
     it("lets a hook go on with an answer given in time", async () => {
         const answers = openQuestions();

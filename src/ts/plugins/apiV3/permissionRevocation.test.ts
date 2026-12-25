@@ -8,6 +8,8 @@ type CapturedApi = {
     requestPluginPermission: (permission: string) => Promise<boolean>;
     getDatabase: (includeOnly: string[], options: { chats: "summaries" }) => Promise<unknown>;
     setDatabaseLite: (db: object, options: object) => Promise<{ applied: boolean; conflicts: string[] }>;
+    showContainer: () => void;
+    hideContainer: () => void;
 };
 
 const { server, captured, confirm, restart } = vi.hoisted(() => ({
@@ -534,6 +536,14 @@ describe("an answer given on another device", () => {
         });
         return cancel;
     }
+    /** A host nobody sits at closes every dialog with Escape. */
+    function closeNextQuestion() {
+        vi.mocked(openAlertDialog).mockImplementationOnce((open) => ({
+            value: open(),
+            dialog: { cancel: vi.fn(), closed: Promise.resolve("") },
+        }));
+        confirm.mockResolvedValue(false);
+    }
     const writes = () => fake.requests.filter(({ method }) => method === "PUT");
 
     it.each([
@@ -605,12 +615,7 @@ describe("an answer given on another device", () => {
 
     it("counts here at once and restarts the plugins when this page had answered otherwise", async () => {
         const api = await load(plugin("foo", script));
-        // A host nobody sits at closes every dialog with Escape.
-        vi.mocked(openAlertDialog).mockImplementationOnce((open) => ({
-            value: open(),
-            dialog: { cancel: vi.fn(), closed: Promise.resolve("") },
-        }));
-        confirm.mockResolvedValue(false);
+        closeNextQuestion();
         expect(await api.requestPluginPermission("db")).toBe(false);
         await savedElsewhere({ grants: { [key]: true } });
         expect(restart).toHaveBeenCalledTimes(1);
@@ -620,5 +625,24 @@ describe("an answer given on another device", () => {
         expect(await api.requestPluginPermission("db")).toBe(false);
         expect(confirm).toHaveBeenCalledTimes(1);
         expect(writes()).toEqual([]);
+    });
+
+    it("keeps a plugin's open window until it is closed after a Yes, but not after a No", async () => {
+        const api = await load(plugin("foo", script));
+        const { showContainer, hideContainer } = await load(plugin("with window", "another script"));
+        closeNextQuestion();
+        expect(await api.requestPluginPermission("db")).toBe(false);
+        showContainer();
+        await savedElsewhere({ grants: { [key]: true } });
+        expect(await api.requestPluginPermission("db")).toBe(true);
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(restart).not.toHaveBeenCalled();
+        hideContainer();
+        await vi.advanceTimersByTimeAsync(3_000);
+        expect(restart).toHaveBeenCalledTimes(1);
+
+        showContainer();
+        await savedElsewhere({ refused: { [key]: true } });
+        expect(restart).toHaveBeenCalledTimes(2);
     });
 });

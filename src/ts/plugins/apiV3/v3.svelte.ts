@@ -1210,14 +1210,17 @@ onPermissionAnswersAdded((keys) => {
         const grantKey = key.slice(key.lastIndexOf("\u0000") + 1);
         if (keys.has(grantKey) && hasPermissionGrant(grantKey)) declinedQuestions.delete(key);
     }
-    let changed = false;
+    let given = false;
+    let taken = false;
     for (const [key, { granted, grantKey }] of permissionAnswers) {
         if (!keys.has(grantKey) || hasPermissionGrant(grantKey) === granted) continue;
         permissionAnswers.delete(key);
-        changed = true;
+        if (granted) taken = true;
+        else given = true;
     }
     // What the plugin could not register, or registered with the old answer, follows with a new start.
-    if (changed) void reloadPluginsWhenIdle();
+    if (taken) void reloadPluginsWhenIdle();
+    else if (given) restartForMore();
 });
 
 onPermissionGrantsRemoved((removed, resetPlugins) => {
@@ -1468,7 +1471,7 @@ const checkPluginConsent = (
         check.asked = new Promise((resolve) => (ask = resolve));
         check.answer = decidePluginConsent(plugin, permission, prompt, reconfirm, generation, ask)
             .then((granted) => {
-                if (granted && check.refusedStart) void reloadPluginsWhenIdle();
+                if (granted && check.refusedStart) restartForMore();
                 return granted;
             })
             .finally(() => {
@@ -1823,12 +1826,22 @@ async function askForFrameServer(plugin: PluginIdentity, host: string, frame: HT
 }
 
 const windowOpen = ({ iframe }: Pick<V3PluginInstance, "iframe">) => iframe.style.display !== "none";
-/** A server was allowed for files since the frames were made. */
+/** Something was allowed that a plugin can use only after a new start, such as a server for its frame's files. */
 let newFramesNeeded = false;
 let newFramesTimer: ReturnType<typeof setTimeout> | undefined;
 
 /**
- * Restarts the plugins for servers allowed meanwhile, once no plugin window and no question is open. The wait lets a
+ * Restarts the plugins for what they may do now. A restart empties a plugin window, so it waits for open ones, and for
+ * running work itself, during which another could be opened.
+ */
+function restartForMore() {
+    if (pluginWorkIdle() && !v3PluginInstances.some(windowOpen)) return void reloadPluginsWhenIdle();
+    newFramesNeeded = true;
+    makeNewFrames();
+}
+
+/**
+ * Restarts the plugins for what was allowed meanwhile, once no plugin window and no question is open. The wait lets a
  * plugin save what it saves as it closes its window.
  */
 function makeNewFrames() {

@@ -147,7 +147,7 @@ entry, before consent. Denial logs a warning and resolves to `undefined` without
 A No is remembered on every device. The plugin does not ask again until its script changes, or until the user resets
 its permissions or saves its permission list. A question closed with Escape counts as refused until the page is loaded
 again. An answer given on another device closes the question here too. If this page had answered otherwise, plugins
-restart once nothing runs.
+restart once nothing runs, and after a Yes only once no plugin window is open.
 
 A call from your own code or from a provider function waits until the user answers, also while your script starts. A
 call inside a hook (a script handler, replacer, chat listener, TTS processor, body interceptor or MCP function) waits
