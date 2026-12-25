@@ -35,7 +35,6 @@ import {
     runTranslatorPipeline,
     stripTranslatorReasoning,
     translateProtectingLines,
-    type TranslationGroup,
     translatorPipelineSignature,
     translatorStepsToRun,
 } from "../../../shared/translation/pipeline.ts";
@@ -396,19 +395,22 @@ export async function runTranslator(
     }
 
     const translateLines: typeof translateUnbatchedLines = llm
-        ? (lines, translateChunk) => translateProtectingLines(lines, translateChunk, undefined, excludeThoughts)
+        ? (lines, translateChunk) => {
+              const maxResponse = translatorStepsToRun(arg.preset.steps).at(-1)?.maxResponse;
+              return translateProtectingLines(lines, translateChunk, undefined, excludeThoughts, maxResponse);
+          }
         : translateUnbatchedLines;
     const stopped = Symbol("stopped");
     let batched = false;
     try {
-        const translated = await translateLines(source, async (chunk, group) => {
-            batched ||= group !== undefined;
+        const translated = await translateLines(source, async (chunk, groupTag) => {
+            batched ||= groupTag !== undefined;
             const chunkFailure: LLMTranslationFailure = { failed: false };
             const result = await translateMain(chunk, {
                 ...arg,
                 inputPrepared: excludeThoughts,
                 failure: chunkFailure,
-                group,
+                groupTag,
             });
             arg.signal?.throwIfAborted();
             if (chunkFailure.failed) {
@@ -417,7 +419,7 @@ export async function runTranslator(
                 if (batched && chunkFailure.cutOff) rememberCutOffTranslation(batchCutOffKey);
                 if (batched || excludeThoughts) throw stopped;
             }
-            if (!group && result.startsWith("ERR::")) {
+            if (!groupTag && result.startsWith("ERR::")) {
                 failure.failed = true;
                 alertError(result);
                 throw stopped;
@@ -439,7 +441,7 @@ export async function runTranslator(
 /** Non-LLM providers use the same protected-line layout without the LLM framing protocol. */
 async function translateUnbatchedLines(
     text: string,
-    translateChunk: (chunk: string, group?: TranslationGroup) => Promise<string>,
+    translateChunk: (chunk: string, groupTag?: string) => Promise<string>,
 ): Promise<string> {
     const parts: string[] = [];
     let chunk = "";
@@ -539,8 +541,8 @@ async function translateMain(
         inputPrepared?: boolean;
         /** Set when the LLM translator failed (it alerted and returned the text). */
         failure?: LLMTranslationFailure;
-        /** Set when `text` holds a framed batch of the LLM translator. */
-        group?: TranslationGroup;
+        /** The tag of its anchors when `text` is a framed batch of the LLM translator. */
+        groupTag?: string;
         automatic?: boolean;
     },
 ) {
@@ -566,7 +568,7 @@ async function translateMain(
             arg.failure,
             arg.signal,
             undefined,
-            arg.group,
+            arg.groupTag,
         );
     }
     if (provider.translatorType === "deepl") {
@@ -1395,11 +1397,11 @@ async function translateLLM(
     failure?: LLMTranslationFailure,
     signal?: AbortSignal,
     claim?: () => () => boolean,
-    group?: TranslationGroup,
+    groupTag?: string,
 ): Promise<string> {
     signal?.throwIfAborted();
     const cacheKey = llmCacheKeyPrefix(context) + text;
-    if (!regenerate && !group) {
+    if (!regenerate && !groupTag) {
         const cacheMatch = await readLLMCacheEntry(cacheKey);
         signal?.throwIfAborted();
         if (cacheMatch !== null) {
@@ -1457,7 +1459,7 @@ async function translateLLM(
                 to: context.to,
                 from: context.from,
                 translatorNote: context.translatorNote,
-                group,
+                groupTag,
             },
             async ({ messages, maxResponse, model, step }) => {
                 signal?.throwIfAborted();
@@ -1509,7 +1511,7 @@ async function translateLLM(
     } catch (error) {
         signal?.throwIfAborted();
         // A blank batch is invalid framing. The line pipeline retries its chunks individually.
-        if (group && error instanceof EmptyTranslationError) throw error;
+        if (groupTag && error instanceof EmptyTranslationError) throw error;
         const cutOff = error instanceof CutOffTranslationError;
         if (cutOff) rememberCutOffTranslation(cutOffKey);
         alertError(error instanceof Error ? error.message : String(error));
@@ -1519,7 +1521,7 @@ async function translateLLM(
         }
         return text;
     }
-    if (!group) {
+    if (!groupTag) {
         await publish(result);
         // Only rendered producers claim a generation. Notify once, even with multiple waiting rows.
         if (isNewest?.() && !signal?.aborted && settings.memoryTranslateMedia.playMessageOnTranslateEnd) {

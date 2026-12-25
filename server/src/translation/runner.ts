@@ -18,7 +18,6 @@ import {
     runTranslatorPipeline,
     stripTranslatorReasoning,
     translateProtectingLines,
-    type TranslationGroup,
     translatorHistorySlotCounts,
     translatorStepsToRun,
 } from "../../../shared/translation/pipeline.ts";
@@ -498,7 +497,7 @@ export function createTranslationRunner(deps: {
         };
         // One pipeline run over `sourceText`. Every run of this message shares the controller, the
         // deadline, the job id, the CBS budget, the history, and the single write below.
-        const translateText = async (sourceText: string, group?: TranslationGroup) => {
+        const translateText = async (sourceText: string, groupTag?: string) => {
             assertCurrentSource();
             const history = await historyOf();
             assertCurrentSource();
@@ -510,7 +509,7 @@ export function createTranslationRunner(deps: {
                     from,
                     translatorNote,
                     history,
-                    group,
+                    groupTag,
                 },
                 async ({ messages, maxResponse, model, step }) => {
                     assertCurrentSource();
@@ -586,7 +585,14 @@ export function createTranslationRunner(deps: {
                 sink.batch(1, 1);
                 text = await translateText(sourceText);
             } else {
-                text = await translateProtectingLines(sourceText, translateText, sink.batch, excludeThoughts);
+                const maxResponse = translatorStepsToRun(preset.steps).at(-1)?.maxResponse;
+                text = await translateProtectingLines(
+                    sourceText,
+                    translateText,
+                    sink.batch,
+                    excludeThoughts,
+                    maxResponse,
+                );
             }
         }
 

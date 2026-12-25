@@ -28,13 +28,6 @@ export interface CutOffAnswer {
     error: Error;
 }
 
-/** Paragraphs that share one request, each between its anchors `<<TAG_i>>` and `<</TAG_i>>`. */
-export interface TranslationGroup {
-    tag: string;
-    /** How many of them, from the first, the run still translates: an answer that was cut off lowers it. */
-    size: number;
-}
-
 /** What one step's prompt is filled with. */
 export interface TranslatorSlotValues {
     /** The text to translate: `{{slot::content}}` (and its `{{solt::content}}` misspelling). */
@@ -294,28 +287,20 @@ export function isProtectedTranslationLine(line: string): boolean {
     );
 }
 
-/** The complete paragraphs at the start of a group's text, in order up to its size, and where the last one ends. */
-function readGroup(text: string, { tag, size }: TranslationGroup): { segments: string[]; end: number } {
-    const anchors = [...text.matchAll(new RegExp(`^<<(/?)${tag}_(\\d+)>>[ \t]*\\r?$`, "gm"))];
-    const segments: string[] = [];
-    let end = 0;
-    for (let i = 0; i < size && anchors.length >= i * 2 + 2; i++) {
-        const open = anchors[i * 2];
-        const close = anchors[i * 2 + 1];
-        if (
-            open[1] !== "" ||
-            close[1] !== "/" ||
-            open[2] !== String(i) ||
-            close[2] !== String(i) ||
-            text.slice(end, open.index).trim()
-        )
-            break;
-        const segment = text.slice(open.index! + open[0].length, close.index).trim();
-        if (!segment || segment.includes(`<<${tag}_`) || segment.includes(`<</${tag}_`)) break;
-        segments.push(segment);
-        end = close.index! + close[0].length;
-    }
-    return { segments, end };
+/** The most source characters in one group, whatever the response size. */
+const MAX_GROUP_CHARACTERS = 6000;
+
+/**
+ * How many characters of a group (`groupCharacters`) one token of the response size lets in. Measured with the server's
+ * tokenizers, a framed translation (English and Korean into each other, Japanese and Chinese into Korean) takes a token
+ * for 1.2 to 3.3 of them. The smallest decides, since a group that is cut off is paid for twice.
+ */
+const GROUP_CHARACTERS_PER_TOKEN = 1.2;
+
+/** A paragraph's length with its anchors. A Chinese character or a kana counts as three: its translation is longer. */
+function groupCharacters(text: string): number {
+    const dense = text.match(/[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}]/gu)?.length ?? 0;
+    return text.length + dense * 2 + "<<SEG_10>>\n\n<</SEG_10>>\n\n".length;
 }
 
 /**
@@ -330,18 +315,21 @@ function readGroup(text: string, { tag, size }: TranslationGroup): { segments: s
  * when a model gives its tags back, the strip of the model's reasoning would take the chunk with it.
  * `stripped`: the caller removed the reasoning already (Exclude Chain-of-Thought), and that is done
  * once, so whatever still looks like it is text.
- * Bounded groups use indexed anchors to share a request. Invalid framing falls back to individual
- * chunks. An answer that a token limit cut off keeps the chunks before the cut (`group.size`), and only
- * the others are requested individually. Transport errors end the run, as does an individual chunk that
- * was cut off. The batches are planned before the first request, and `onBatch` hears each one's position
- * (`index` from 1) right before its first request; a batch's per-chunk fallback requests belong to that
- * batch.
+ * Bounded groups use indexed anchors to share a request, and they are planned to fit `maxResponse`, the
+ * response size of the step that writes the translation. Invalid framing falls back to individual chunks,
+ * and so does a group that a token limit cut off: a model can merge or renumber chunks, which only the
+ * number of anchors in a whole answer shows. Transport errors end the run, as does an individual chunk
+ * that was cut off. The batches are planned before the first request, and `onBatch` hears each one's
+ * position (`index` from 1) right before its first request; a batch's per-chunk fallback requests belong
+ * to that batch.
  */
 export async function translateProtectingLines(
     text: string,
-    translateChunk: (chunk: string, group?: TranslationGroup) => Promise<string>,
+    /** `groupTag`: the tag of its anchors when the chunk is a group. */
+    translateChunk: (chunk: string, groupTag?: string) => Promise<string>,
     onBatch?: (index: number, total: number) => void,
     stripped = false,
+    maxResponse = Infinity,
 ): Promise<string> {
     /** `joint`: what stands between the chunk and the one before it. */
     const chunks: { text: string; translatable: boolean; joint: "" | "\n" }[] = [];
@@ -375,7 +363,7 @@ export async function translateProtectingLines(
         return chunk.translatable && trimmed ? [{ index, trimmed }] : [];
     });
     const translateBatch = async (batch: typeof pending) => {
-        let segments: string[] = [];
+        let segments: string[] | undefined;
         if (batch.length >= 2) {
             let tag = "SEG";
             for (
@@ -386,36 +374,57 @@ export async function translateProtectingLines(
                 tag = `SEG${suffix}`;
             }
             const marked = batch.map(({ trimmed }, i) => `<<${tag}_${i}>>\n${trimmed}\n<</${tag}_${i}>>`).join("\n\n");
-            const group: TranslationGroup = { tag, size: batch.length };
             try {
-                const output = await translateChunk(marked, group);
-                const read = readGroup(output, group);
-                if (read.segments.length === group.size && !output.slice(read.end).trim()) segments = read.segments;
+                const output = await translateChunk(marked, tag);
+                const anchors = [...output.matchAll(new RegExp(`^<<(/?)${tag}_(\\d+)>>[ \t]*\\r?$`, "gm"))];
+                let end = 0;
+                const parsed: string[] = [];
+                if (anchors.length === batch.length * 2) {
+                    for (let i = 0; i < batch.length; i++) {
+                        const open = anchors[i * 2];
+                        const close = anchors[i * 2 + 1];
+                        if (
+                            open[1] !== "" ||
+                            close[1] !== "/" ||
+                            open[2] !== String(i) ||
+                            close[2] !== String(i) ||
+                            output.slice(end, open.index).trim()
+                        )
+                            break;
+                        const segment = output.slice(open.index! + open[0].length, close.index).trim();
+                        if (!segment || segment.includes(`<<${tag}_`) || segment.includes(`<</${tag}_`)) break;
+                        parsed.push(segment);
+                        end = close.index! + close[0].length;
+                    }
+                    if (parsed.length === batch.length && !output.slice(end).trim()) segments = parsed;
+                }
             } catch (error) {
                 if (!(error instanceof EmptyTranslationError)) throw error;
             }
         }
         for (let i = 0; i < batch.length; i++) {
-            translated[batch[i].index] = segments[i] ?? (await translateChunk(batch[i].trimmed)).trim();
+            translated[batch[i].index] = segments ? segments[i] : (await translateChunk(batch[i].trimmed)).trim();
         }
     };
-    // Chunks are grouped in order until the next one would take a group past 6000 characters; a
-    // chunk over 6000 characters is a batch of its own.
+    // Chunks are grouped in order until the next one would take a group past either bound; a chunk that
+    // is past one by itself is a batch of its own.
     const batches: (typeof pending)[] = [];
+    // Servers that take a size below one read it as no limit.
+    const maxFramed = maxResponse > 0 ? maxResponse * GROUP_CHARACTERS_PER_TOKEN : Infinity;
     let batch: typeof pending = [];
-    let size = 0;
+    let source = 0;
+    let framed = 0;
     for (const chunk of pending) {
-        if (size + chunk.trimmed.length > 6000 && batch.length) {
+        const characters = groupCharacters(chunk.trimmed);
+        const full = source + chunk.trimmed.length > MAX_GROUP_CHARACTERS || framed + characters > maxFramed;
+        if (full && batch.length) {
             batches.push(batch);
             batch = [];
-            size = 0;
+            source = framed = 0;
         }
-        if (chunk.trimmed.length > 6000) {
-            batches.push([chunk]);
-        } else {
-            batch.push(chunk);
-            size += chunk.trimmed.length;
-        }
+        batch.push(chunk);
+        source += chunk.trimmed.length;
+        framed += characters;
     }
     if (batch.length) batches.push(batch);
     for (const [index, planned] of batches.entries()) {
@@ -440,8 +449,8 @@ export function translatorPipelineSignature(steps: readonly TranslatorStep[]) {
 }
 
 /**
- * A nonblank source must not publish a translation emptied by output cleaning. Also a group that was cut off
- * before its first paragraph was complete.
+ * A nonblank source must not publish a translation emptied by output cleaning. Also a group that was cut off,
+ * of which nothing is used.
  */
 export class EmptyTranslationError extends Error {
     constructor() {
@@ -454,8 +463,8 @@ export class EmptyTranslationError extends Error {
  * Runs the steps that run (`translatorStepsToRun`) in order and returns the last step's output. Each
  * step's output has its reasoning stripped (`stripTranslatorReasoning`) before the next step or a
  * named output sees it. An error from `runStep` or a blank final translation of nonblank input ends the run.
- * So does an answer that a token limit cut off, except for a `group`: it goes on with the paragraphs that
- * came back complete, or with all of them after cut off notes of an earlier step.
+ * So does an answer that a token limit cut off, with `EmptyTranslationError` for a group. Only an earlier step's
+ * notes on a group may be cut off.
  */
 export async function runTranslatorPipeline(
     input: {
@@ -466,20 +475,19 @@ export async function runTranslatorPipeline(
         translatorNote: string;
         /** The history slots' text (the server runner); without it they fill in empty. */
         history?: TranslatorHistory;
-        /** Set when `sourceText` holds a group of `translateProtectingLines`. */
-        group?: TranslationGroup;
+        /** The tag of its anchors when `sourceText` is a group of `translateProtectingLines`. */
+        groupTag?: string;
     },
     runStep: (request: TranslatorStepRequest) => Promise<string | CutOffAnswer>,
 ): Promise<string> {
-    const { group } = input;
-    let sourceText = input.sourceText;
-    let prevOutput = sourceText;
+    const { groupTag } = input;
+    let prevOutput = input.sourceText;
     const outputsByKey = new Map<string, string>();
     const steps = translatorStepsToRun(input.steps);
 
     for (const [index, step] of steps.entries()) {
         const messages = buildTranslatorStepMessages(step, {
-            sourceText,
+            sourceText: input.sourceText,
             prevOutput,
             outputsByKey,
             to: input.to,
@@ -494,24 +502,10 @@ export async function runTranslatorPipeline(
             step: { index: index + 1, total: steps.length },
         });
         const cutOff = typeof answer !== "string";
-        let output = stripTranslatorReasoning(cutOff ? answer.text : answer);
+        const output = stripTranslatorReasoning(cutOff ? answer.text : answer);
         // An earlier step's notes on a group hold none of its paragraphs. What the last step gives back decides.
-        const notes = group && index < steps.length - 1 && output.trim() && !output.includes(`<<${group.tag}_`);
-        if (cutOff && !notes) {
-            if (!group) throw answer.error;
-            const { segments, end } = readGroup(output, group);
-            if (!segments.length) throw new EmptyTranslationError();
-            output = output.slice(0, end);
-            // The other paragraphs are requested alone. A later step must not see them: it would finish the
-            // one the cut went through.
-            group.size = segments.length;
-            const shorten = (text: string) => {
-                const read = readGroup(text, group);
-                return read.segments.length === group.size ? text.slice(0, read.end) : text;
-            };
-            sourceText = shorten(sourceText);
-            for (const [key, text] of outputsByKey) outputsByKey.set(key, shorten(text));
-        }
+        const notes = groupTag && index < steps.length - 1 && output.trim() && !output.includes(`<<${groupTag}_`);
+        if (cutOff && !notes) throw groupTag ? new EmptyTranslationError() : answer.error;
         prevOutput = output;
         if (step.outputKey !== undefined) {
             outputsByKey.set(step.outputKey, output);

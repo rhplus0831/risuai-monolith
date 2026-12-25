@@ -367,42 +367,56 @@ describe("createTranslationRunner over a fake request layer", () => {
         expect(message("p").translation).toBeUndefined();
     });
 
-    // A group's answer that a token limit cut off holds its first paragraphs whole.
+    it("puts only as many paragraphs into a group as the response size of the last step that runs lets in", async () => {
+        const { runner } = build();
+        const steps = [
+            { prompt: "A {{slot::content}}", maxResponse: 5000 },
+            { prompt: "B {{slot::prev}}", maxResponse: 100 },
+            { prompt: "C {{slot::prev}}", maxResponse: 5000, enabled: false },
+        ];
+        patch("translatorPresets", { items: [createTranslatorPreset("Sized", { id: "s", steps })], selectedId: "s" });
+        const [a, b, c] = ["a", "b", "c"].map((letter) => letter.repeat(35));
+        chatBatch([{ op: "append", messages: [m("q", [a, b, c].join("\n\n"), "char")], anchor: { end: true } }]);
+        fake.answer = async ({ arg }) => ({ type: "success", result: (arg.formated[0].content as string).slice(2) });
+        expect(await runner.translate(req("q"))).toMatchObject({
+            outcome: "applied",
+            translation: { text: [a, b, c].join("\n\n") },
+        });
+        expect(contents()).toEqual([`A ${marked([a, b])}`, `B ${marked([a, b])}`, `A ${c}`, `B ${c}`]);
+    });
+
     it.each([
-        ["first", 1, [`${marked(["d1", "d2"])}\n\n<<SEG_2>>\nd`, marked(["f1", "f2"])]],
-        ["last", 2, [marked(["d1", "d2", "d3", "d4", "d5"]), `${marked(["f1", "f2"])}\n\n<<SEG_2>>\nf`]],
-    ] as const)(
-        "completes a group whose third of five paragraphs was cut off in the %s step with requests for the missing ones only",
-        async (_label, cutStep, groupOutputs) => {
-            const { runner } = build();
-            usePartsPreset();
-            const source = ["one", "two", "three", "four", "five"];
-            const text = (parts: string[]) => parts.join("\n{{img::pic}}\n");
-            chatBatch([{ op: "append", messages: [m("q", text(source), "char")], anchor: { end: true } }]);
-            const outputs = [...groupOutputs, "d3", "f3", "d4", "f4", "d5", "f5"];
-            fake.answer = async () => ({
-                type: "success",
-                result: outputs[calls.length - 1],
-                ...(calls.length === cutStep ? { endReason: "length" } : {}),
-            });
-            expect(await runner.translate(req("q"))).toMatchObject({
-                outcome: "applied",
-                translation: { text: text(["f1", "f2", "f3", "f4", "f5"]) },
-            });
-            // The step after the cut gets the complete paragraphs only.
-            const draft = marked(cutStep === 1 ? ["d1", "d2"] : ["d1", "d2", "d3", "d4", "d5"]);
-            expect(contents()).toEqual([
-                `A ${marked(source)}`,
-                `B ${draft} [${draft}]`,
-                "A three",
-                "B d3 [d3]",
-                "A four",
-                "B d4 [d4]",
-                "A five",
-                "B d5 [d5]",
-            ]);
-        },
-    );
+        ["first", 1],
+        ["last", 2],
+    ])("uses nothing of a group that was cut off in its third paragraph in the %s step", async (_label, cutStep) => {
+        const { runner } = build();
+        usePartsPreset();
+        const source = ["one", "two", "three"];
+        const text = (parts: string[]) => parts.join("\n{{img::pic}}\n");
+        chatBatch([{ op: "append", messages: [m("q", text(source), "char")], anchor: { end: true } }]);
+        const draft = marked(["d1", "d2", "d3"]);
+        const whole = cutStep === 1 ? [] : [draft];
+        const outputs = [...whole, `${marked(["x1", "x2"])}\n\n<<SEG_2>>\nx`, "d1", "f1", "d2", "f2", "d3", "f3"];
+        fake.answer = async () => ({
+            type: "success",
+            result: outputs[calls.length - 1],
+            ...(calls.length === cutStep ? { endReason: "length" } : {}),
+        });
+        expect(await runner.translate(req("q"))).toMatchObject({
+            outcome: "applied",
+            translation: { text: text(["f1", "f2", "f3"]) },
+        });
+        expect(contents()).toEqual([
+            `A ${marked(source)}`,
+            ...whole.map(() => `B ${draft} [${draft}]`),
+            "A one",
+            "B d1 [d1]",
+            "A two",
+            "B d2 [d2]",
+            "A three",
+            "B d3 [d3]",
+        ]);
+    });
 
     it.each([
         ["in its first paragraph", { type: "success", result: "<<SEG_0>>\nd" }],
@@ -464,10 +478,10 @@ describe("createTranslationRunner over a fake request layer", () => {
         for (const failed of [{ type: "success" }, { type: "fail", noRetry: true }] as const) {
             for (const cutStep of [1, 2]) {
                 calls.length = 0;
-                // The group comes back with its first paragraph only, and the second is requested alone.
-                const outputs = [marked(["d1"]), marked(["f1"]), "d2", "f2"];
+                // The group is cut off, then its second paragraph alone.
+                const outputs = [marked(["d1"]), "d1", "f1", "d2", "f2"];
                 fake.answer = async () => {
-                    if (calls.length === 2 + cutStep) return { ...failed, result: "Half a sen", endReason: "length" };
+                    if (calls.length === 3 + cutStep) return { ...failed, result: "Half a sen", endReason: "length" };
                     const result = outputs[calls.length - 1];
                     return { type: "success", result, ...(calls.length === 1 ? { endReason: "length" } : {}) };
                 };
@@ -478,7 +492,7 @@ describe("createTranslationRunner over a fake request layer", () => {
                         `Raise "Translation Response Size" of the step "Step ${cutStep}" in the translator preset.`,
                     ),
                 });
-                expect(calls).toHaveLength(2 + cutStep);
+                expect(calls).toHaveLength(3 + cutStep);
                 expect(message("p").translation).toEqual(stored);
             }
         }

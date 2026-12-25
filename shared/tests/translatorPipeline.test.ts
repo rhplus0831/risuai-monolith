@@ -372,7 +372,7 @@ describe("translateProtectingLines", () => {
     const marked = (parts: string[], tag = "SEG") =>
         parts.map((text, i) => `<<${tag}_${i}>>\n${text}\n<</${tag}_${i}>>`).join("\n\n");
     /** What `translateChunk` is called with for a group. */
-    const grouped = (parts: string[], tag = "SEG") => [marked(parts, tag), { tag, size: parts.length }];
+    const grouped = (parts: string[], tag = "SEG") => [marked(parts, tag), tag];
 
     it("batches trimmed paragraphs with indexed anchors and keeps protected lines out of the request", async () => {
         upper.mockClear();
@@ -512,6 +512,39 @@ describe("translateProtectingLines", () => {
         ]);
     });
 
+    describe("with the response size of the step that writes the translation", () => {
+        /** The requests for `parts`, as the paragraphs that share one. */
+        async function plan(parts: string[], maxResponse: number) {
+            const translate = vi.fn(identity);
+            const source = parts.join("\n\n");
+            expect(await translateProtectingLines(source, translate, undefined, false, maxResponse)).toBe(source);
+            return translate.mock.calls.map(([text]) => parts.filter((part) => text.includes(part)));
+        }
+
+        it("groups as many paragraphs as a cautious estimate of their framed translation lets in", async () => {
+            // 35 characters and 25 of the anchors: two paragraphs are 120 characters, or 100 tokens.
+            const [a, b, c, d, e] = ["a", "b", "c", "d", "e"].map((letter) => letter.repeat(35));
+            expect(await plan([a, b, c, d, e], 100)).toEqual([[a, b], [c, d], [e]]);
+            expect(await plan([a, b, c, d, e], 99)).toEqual([[a], [b], [c], [d], [e]]);
+            // A paragraph that does not fit is requested all the same, and the ones around it still share.
+            const long = "l".repeat(200);
+            expect(await plan([a, b, long, d, e], 100)).toEqual([[a, b], [long], [d, e]]);
+            // Some servers read a size of -1 as no limit.
+            expect(await plan([a, b, c, d, e], -1)).toEqual([[a, b, c, d, e]]);
+        });
+
+        it("counts a Chinese character and a kana as three, since their translation is that much longer", async () => {
+            const latin = ["abcde", "fghij", "klmno", "pqrst"];
+            expect(await plan(latin, 100)).toEqual([latin]);
+            for (const [a, b, c, d] of [
+                ["夜色渐深了", "雨声时断续", "铜铃响一声", "他没有抬头"],
+                ["ひとつだけ", "ハルカたち", "ショウルム", "もういちど"],
+            ]) {
+                expect(await plan([a, b, c, d], 100)).toEqual([[a, b, c], [d]]);
+            }
+        });
+    });
+
     it("plans the batches first and tells each one's position right before its first request; a batch's fallback requests stay in it", async () => {
         const parts = ["a".repeat(3000), "b".repeat(3000), "c".repeat(3000), "e".repeat(6001), "tail"];
         const events: string[] = [];
@@ -552,9 +585,9 @@ describe("translateProtectingLines", () => {
             steps = [step({ prompt: "T {{slot::content}}" })],
         ) {
             const prompts: string[] = [];
-            const result = translateProtectingLines(source, (sourceText, group) =>
+            const result = translateProtectingLines(source, (sourceText, groupTag) =>
                 runTranslatorPipeline(
-                    { steps, sourceText, to: "ko", from: "en", translatorNote: "", group },
+                    { steps, sourceText, to: "ko", from: "en", translatorNote: "", groupTag },
                     async ({ messages }) => {
                         prompts.push(messages[0].content);
                         return answers[prompts.length - 1] ?? "an unexpected request";
@@ -564,36 +597,34 @@ describe("translateProtectingLines", () => {
             return { prompts, result };
         }
 
-        it("keeps a group's paragraphs before the cut and requests only the others, one by one", async () => {
-            const source = ["one", "two", "three", "four", "five"];
-            const answer = cutOff(`${marked(["ONE", "TWO"])}\n\n<<SEG_2>>\nTHR`);
-            const { prompts, result } = translate(source.join("\n{{img::pic}}\n"), [answer, "THREE", "FOUR", "FIVE"]);
-            await expect(result).resolves.toBe(["ONE", "TWO", "THREE", "FOUR", "FIVE"].join("\n{{img::pic}}\n"));
-            expect(prompts).toEqual([`T ${marked(source)}`, "T three", "T four", "T five"]);
-        });
-
+        // A model can merge, leave out or split paragraphs. Only the number of anchors in a whole answer shows it.
         it.each([
             ["inside the first paragraph", "<<SEG_0>>\nON"],
             ["inside the first closing anchor", "<<SEG_0>>\nONE\n<</SEG_0>"],
             ["inside the reasoning", `<think>${marked(["ONE"])}\n`],
             ["before any text", ""],
             ["after a paragraph out of order", "<<SEG_1>>\nTWO\n<</SEG_1>>\n\n<<SEG_0>>\nON"],
-        ])("requests every paragraph of a group cut off %s", async (_label, text) => {
-            const { prompts, result } = translate("one\n\ntwo", [cutOff(text), "ONE", "TWO"]);
-            await expect(result).resolves.toBe("ONE\n\nTWO");
-            expect(prompts).toEqual([`T ${marked(["one", "two"])}`, "T one", "T two"]);
-        });
-
-        it("needs no other request when every paragraph of the group came before the cut", async () => {
-            const { prompts, result } = translate("one\n\ntwo", [cutOff(`${marked(["ONE", "TWO"])}\n\nNote: I`)]);
-            await expect(result).resolves.toBe("ONE\n\nTWO");
-            expect(prompts).toHaveLength(1);
+            ["after two whole paragraphs", `${marked(["ONE", "TWO"])}\n\n<<SEG_2>>\nTHR`],
+            ["after two paragraphs in one", "<<SEG_0>>\nONE TWO\n<</SEG_0>>\n\n<<SEG_2>>\nTHR"],
+            ["after two in one and new numbers", `${marked(["ONE TWO", "THREE"])}\n\n<<SEG_2>>\nFO`],
+            ["after a missing one and new numbers", `${marked(["ONE", "THREE"])}\n\n<<SEG_2>>\nFO`],
+            ["after one in two and new numbers", `${marked(["O", "NE", "TWO", "THREE"])}\n\n`],
+            ["after its last paragraph", `${marked(["ONE", "TWO", "THREE", "FOUR"])}\n\nNote: I`],
+        ])("requests every paragraph of a group alone that was cut off %s", async (_label, text) => {
+            const source = ["one", "two", "three", "four"];
+            const { prompts, result } = translate(source.join("\n{{img::pic}}\n"), [
+                cutOff(text),
+                ...["ONE", "TWO", "THREE", "FOUR"],
+            ]);
+            await expect(result).resolves.toBe(["ONE", "TWO", "THREE", "FOUR"].join("\n{{img::pic}}\n"));
+            expect(prompts).toEqual([`T ${marked(source)}`, "T one", "T two", "T three", "T four"]);
         });
 
         it("ends the run at a paragraph that is cut off alone, with the error of its answer", async () => {
-            const { prompts, result } = translate("one\n\ntwo\n\nthree", [cutOff(marked(["ONE"])), cutOff("TW")]);
+            const answers = [cutOff(marked(["ONE"])), "ONE", cutOff("TW")];
+            const { prompts, result } = translate("one\n\ntwo\n\nthree", answers);
             await expect(result).rejects.toBe(limit);
-            expect(prompts).toEqual([`T ${marked(["one", "two", "three"])}`, "T two"]);
+            expect(prompts).toEqual([`T ${marked(["one", "two", "three"])}`, "T one", "T two"]);
         });
 
         describe("in a step that writes notes on the text", () => {
@@ -624,32 +655,27 @@ describe("translateProtectingLines", () => {
             });
         });
 
-        it("gives the later steps only the paragraphs of the group that are complete so far", async () => {
+        it("runs no later step for a group that was cut off, and every step for each of its paragraphs", async () => {
             const steps = [
                 step({ id: "a", prompt: "A {{slot::content}}", outputKey: "a" }),
                 step({ id: "b", prompt: "B {{slot::prev}}" }),
                 step({ id: "c", prompt: "C {{slot::prev}} | {{slot::content}} | {{slot::out::a}}" }),
             ];
             const { prompts, result } = translate(
-                "one\n\ntwo\n\nthree",
-                [
-                    marked(["a1", "a2", "a3"]),
-                    cutOff(`${marked(["b1", "b2"])}\n\n<<SEG_2>>\nb`),
-                    marked(["c1", "c2"]),
-                    "a3",
-                    "b3",
-                    "c3",
-                ],
+                "one\n\ntwo",
+                [marked(["a1", "a2"]), cutOff(`${marked(["b1"])}\n\n<<SEG_1>>\nb`), "a1", "b1", "c1", "a2", "b2", "c2"],
                 steps,
             );
-            await expect(result).resolves.toBe("c1\n\nc2\n\nc3");
+            await expect(result).resolves.toBe("c1\n\nc2");
             expect(prompts).toEqual([
-                `A ${marked(["one", "two", "three"])}`,
-                `B ${marked(["a1", "a2", "a3"])}`,
-                `C ${marked(["b1", "b2"])} | ${marked(["one", "two"])} | ${marked(["a1", "a2"])}`,
-                "A three",
-                "B a3",
-                "C b3 | three | a3",
+                `A ${marked(["one", "two"])}`,
+                `B ${marked(["a1", "a2"])}`,
+                "A one",
+                "B a1",
+                "C b1 | one | a1",
+                "A two",
+                "B a2",
+                "C b2 | two | a2",
             ]);
         });
     });

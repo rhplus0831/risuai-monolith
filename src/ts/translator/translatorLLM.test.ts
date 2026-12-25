@@ -120,18 +120,18 @@ const twoSteps = () =>
                 id: "s1",
                 name: "Draft",
                 prompt: "Draft {{slot::content}} into {{slot}} from {{slot::from}}",
-                maxResponse: 11,
+                maxResponse: 1100,
                 outputKey: "draft",
             },
             {
                 id: "s2",
                 name: "Polish",
                 prompt: "Polish {{slot::prev}} (draft {{slot::out::draft}}; note {{slot::tnote}})",
-                maxResponse: 22,
+                maxResponse: 2200,
             },
         ],
     });
-const oneStep = () => createTranslatorPreset("One", { id: "one", prompt: "Other {{slot::content}}", maxResponse: 5 });
+const oneStep = () => createTranslatorPreset("One", { id: "one", prompt: "Other {{slot::content}}", maxResponse: 500 });
 
 const frameSegments = (...segments: string[]) =>
     segments.map((segment, index) => `<<SEG_${index}>>\n${segment}\n<</SEG_${index}>>`).join("\n\n");
@@ -507,7 +507,7 @@ describe("the LLM translation", () => {
                 createTranslatorPreset("Notes", {
                     id: "notes",
                     prompt: "Translate {{slot::content}} (note {{slot::tnote}})",
-                    maxResponse: 5,
+                    maxResponse: 500,
                 }),
             ],
             translatorPresetId: "notes",
@@ -539,17 +539,17 @@ describe("the LLM translation", () => {
         expect(requests()).toEqual([
             {
                 mode: "translate",
-                maxTokens: 5,
+                maxTokens: 500,
                 messages: [{ role: "system", content: `Translate ${frameSegments("first", "second")} (note formal)` }],
             },
             {
                 mode: "translate",
-                maxTokens: 5,
+                maxTokens: 500,
                 messages: [{ role: "system", content: "Translate first (note formal)" }],
             },
             {
                 mode: "translate",
-                maxTokens: 5,
+                maxTokens: 500,
                 messages: [{ role: "system", content: "Translate second (note formal)" }],
             },
         ]);
@@ -562,7 +562,7 @@ describe("the LLM translation", () => {
         expect(requests()).toEqual([
             {
                 mode: "translate",
-                maxTokens: 5,
+                maxTokens: 500,
                 messages: [{ role: "system", content: "Translate Hello (note )" }],
             },
         ]);
@@ -574,12 +574,12 @@ describe("the LLM translation", () => {
         expect(requests()).toEqual([
             {
                 mode: "translate",
-                maxTokens: 11,
+                maxTokens: 1100,
                 messages: [{ role: "system", content: "Draft Hello into ko from en" }],
             },
             {
                 mode: "translate",
-                maxTokens: 22,
+                maxTokens: 2200,
                 messages: [{ role: "system", content: "Polish DRAFT (draft DRAFT; note formal)" }],
             },
         ]);
@@ -642,7 +642,7 @@ describe("the LLM translation", () => {
         expect(request.requestChatData).toHaveBeenCalledTimes(3);
         expect(requests()[2]).toEqual({
             mode: "translate",
-            maxTokens: 5,
+            maxTokens: 500,
             messages: [{ role: "system", content: "Other Hello" }],
         });
     });
@@ -885,7 +885,7 @@ describe("the preset per call", () => {
         succeed("ONE");
         await expect(runTranslator("Hello", false, "ko", "en")).resolves.toBe("ONE");
         expect(requests()).toEqual([
-            { mode: "translate", maxTokens: 5, messages: [{ role: "system", content: "Other Hello" }] },
+            { mode: "translate", maxTokens: 500, messages: [{ role: "system", content: "Other Hello" }] },
         ]);
         expect(await getLLMCache("Hello")).toBe("ONE");
 
@@ -895,10 +895,14 @@ describe("the preset per call", () => {
         expect(requests().slice(1)).toEqual([
             {
                 mode: "translate",
-                maxTokens: 11,
+                maxTokens: 1100,
                 messages: [{ role: "system", content: "Draft Hello into ko from en" }],
             },
-            { mode: "translate", maxTokens: 22, messages: [{ role: "system", content: "Polish D (draft D; note )" }] },
+            {
+                mode: "translate",
+                maxTokens: 2200,
+                messages: [{ role: "system", content: "Polish D (draft D; note )" }],
+            },
         ]);
 
         // Home: the global selection, whose key is the one from before.
@@ -941,11 +945,11 @@ describe("the preset per call", () => {
         expect(requests()).toEqual([
             {
                 mode: "translate",
-                maxTokens: 5,
+                maxTokens: 500,
                 messages: [{ role: "system", content: `Other ${frameSegments("first", "second")}` }],
             },
-            { mode: "translate", maxTokens: 5, messages: [{ role: "system", content: "Other first" }] },
-            { mode: "translate", maxTokens: 5, messages: [{ role: "system", content: "Other second" }] },
+            { mode: "translate", maxTokens: 500, messages: [{ role: "system", content: "Other first" }] },
+            { mode: "translate", maxTokens: 500, messages: [{ role: "system", content: "Other second" }] },
         ]);
         expect(alerts.alertError).not.toHaveBeenCalled();
         expect(settings.translatorPresets.items.map((preset) => preset.id)).toEqual(["two"]);
@@ -959,10 +963,14 @@ describe("the preset per call", () => {
         expect(requests().slice(3)).toEqual([
             {
                 mode: "translate",
-                maxTokens: 11,
+                maxTokens: 1100,
                 messages: [{ role: "system", content: "Draft first into ko from en" }],
             },
-            { mode: "translate", maxTokens: 22, messages: [{ role: "system", content: "Polish D (draft D; note )" }] },
+            {
+                mode: "translate",
+                maxTokens: 2200,
+                messages: [{ role: "system", content: "Polish D (draft D; note )" }],
+            },
         ]);
         // The deleted preset's entries stay in the cache under their own key, unread by the current context.
         expect(await exportLLMCacheAsJSON()).toEqual({
@@ -1089,36 +1097,27 @@ describe("protected-line LLM batches", () => {
         expect(store.size).toBe(0);
     });
 
-    it("completes a batch cut off in its third of five chunks with requests for the missing ones only", async () => {
-        const five = ["one", "two", "three", "four", "five"];
-        const text = five.join("\n\n");
-        const cut = `${frameSegments("One", "Two")}\n\n<<SEG_2>>\nThr`;
-        request.requestChatData.mockResolvedValueOnce({ type: "success", result: cut, endReason: "length" });
-        succeed("Three", "Four", "Five");
-        const whole = "One\n\nTwo\n\nThree\n\nFour\n\nFive";
-        await expect(runTranslator(text, false, "ko", "en")).resolves.toBe(whole);
-        expect(contents()).toEqual([`Other ${frameSegments(...five)}`, "Other three", "Other four", "Other five"]);
-        expect(alerts.alertError).not.toHaveBeenCalled();
-        expect(store.get(protectedBatchKey(text, oneStep().steps))).toBe(whole);
-    });
-
-    it("gives the second step only the chunks that the first one completed", async () => {
-        settings.translatorPresets.selectedId = "two";
-        const cut = `${frameSegments("D1")}\n\n<<SEG_1>>\nD`;
-        request.requestChatData.mockResolvedValueOnce({ type: "success", result: cut, endReason: "length" });
-        succeed(frameSegments("First"), "D2", "Second");
-        await expect(runTranslator(source, false, "ko", "en")).resolves.toBe(translated);
-        const draft = frameSegments("D1");
+    it("puts only as many chunks into a batch as the response size of the last step that runs lets in", async () => {
+        const steps = [
+            { prompt: "Draft {{slot::content}}", maxResponse: 5000 },
+            { prompt: "Polish {{slot::prev}}", maxResponse: 100 },
+        ];
+        settings.translatorPresets.items.push(createTranslatorPreset("Sized", { id: "sized", steps }));
+        settings.translatorPresets.selectedId = "sized";
+        const [a, b, c] = ["a", "b", "c"].map((letter) => letter.repeat(35));
+        succeed(frameSegments("A1", "B1"), frameSegments("A", "B"), "C1", "C");
+        await expect(runTranslator([a, b, c].join("\n\n"), false, "ko", "en")).resolves.toBe("A\n\nB\n\nC");
         expect(contents()).toEqual([
-            `Draft ${frameSegments("first", "second")} into ko from en`,
-            `Polish ${draft} (draft ${draft}; note )`,
-            "Draft second into ko from en",
-            "Polish D2 (draft D2; note )",
+            `Draft ${frameSegments(a, b)}`,
+            `Polish ${frameSegments("A1", "B1")}`,
+            `Draft ${c}`,
+            "Polish C1",
         ]);
     });
 
     it.each([
         ["in its first chunk", { type: "success", result: "<<SEG_0>>\nFir" }],
+        ["after its first chunk", { type: "success", result: `${frameSegments("Other")}\n\n<<SEG_1>>\nSec` }],
         ["in its reasoning", { type: "success", result: `<think>${frameSegments("First", "Second")}` }],
         ["before any text", { type: "fail", result: "max_output_tokens" }],
     ])("requests every chunk of a batch cut off %s", async (_label, cut) => {
@@ -1127,21 +1126,24 @@ describe("protected-line LLM batches", () => {
         await expect(runTranslator(source, false, "ko", "en")).resolves.toBe(translated);
         expect(contents()).toEqual([batchPrompt, "Other first", "Other second"]);
         expect(alerts.alertError).not.toHaveBeenCalled();
+        expect(store.get(protectedBatchKey(source, oneStep().steps))).toBe(translated);
     });
 
     it("alerts once for a single chunk that is cut off and returns the original text without caching a part of it", async () => {
         const cut = { type: "success", endReason: "length" };
         request.requestChatData
             .mockResolvedValueOnce({ ...cut, result: `${frameSegments("First")}\n\n<<SEG_1>>\nSec` })
+            .mockResolvedValueOnce({ type: "success", result: "First" })
             .mockResolvedValueOnce({ ...cut, result: "Sec" });
         await expect(runTranslator(source, false, "ko", "en")).resolves.toBe(source);
-        expect(contents()).toEqual([batchPrompt, "Other second"]);
+        expect(contents()).toEqual([batchPrompt, "Other first", "Other second"]);
         expect(alerts.alertError).toHaveBeenCalledExactlyOnceWith(language.translationCutOff("Step 1"));
-        expect(store.size).toBe(0);
+        // Only the chunk that came back whole, for the next try.
+        expect([...store.values()]).toEqual(["First"]);
     });
 
     it("requests a batch with a cut off chunk once, until someone asks again", async () => {
-        const text = "first\n\nonce";
+        const text = "once\n\nsecond";
         const cut = { type: "success", endReason: "length" };
         for (const [automatic, runs] of [
             [true, 1],
@@ -1151,7 +1153,7 @@ describe("protected-line LLM batches", () => {
         ] as const) {
             request.requestChatData
                 .mockReset()
-                .mockResolvedValueOnce({ ...cut, result: `${frameSegments("First")}\n\n<<SEG_1>>\nOn` })
+                .mockResolvedValueOnce({ ...cut, result: "<<SEG_0>>\nOn" })
                 .mockResolvedValueOnce({ ...cut, result: "On" });
             const before = alerts.alertError.mock.calls.length;
             await expect(translate(text, false, undefined, undefined, automatic)).resolves.toBe(text);
@@ -1232,10 +1234,14 @@ describe("Send Text As-Is", () => {
         expect(requests()).toEqual([
             {
                 mode: "translate",
-                maxTokens: 11,
+                maxTokens: 1100,
                 messages: [{ role: "system", content: `Draft ${SOURCE} into ko from en` }],
             },
-            { mode: "translate", maxTokens: 22, messages: [{ role: "system", content: "Polish D (draft D; note )" }] },
+            {
+                mode: "translate",
+                maxTokens: 2200,
+                messages: [{ role: "system", content: "Polish D (draft D; note )" }],
+            },
         ]);
         expect(alerts.alertError).not.toHaveBeenCalled();
         expect(await getLLMCache(SOURCE)).toBe(reply);
@@ -1345,9 +1351,9 @@ describe("the history slots in the tab", () => {
                     id: "h1",
                     name: "Draft",
                     prompt: "H[{{slot::history::3}}][{{slot::historytrans::2}}][{{slot::history::0}}] {{slot::content}}",
-                    maxResponse: 11,
+                    maxResponse: 1100,
                 },
-                { id: "h2", name: "Polish", prompt: "Only {{slot::history::1}} into {{slot}}", maxResponse: 22 },
+                { id: "h2", name: "Polish", prompt: "Only {{slot::history::1}} into {{slot}}", maxResponse: 2200 },
             ],
         });
 
@@ -1372,10 +1378,10 @@ describe("the history slots in the tab", () => {
         succeed("D", "NEW");
         await expect(translateHTML("Hello", false, "", -1, true)).resolves.toBe("NEW");
         expect(requests()).toEqual([
-            { mode: "translate", maxTokens: 11, messages: [{ role: "system", content: "H[][][] Hello" }] },
+            { mode: "translate", maxTokens: 1100, messages: [{ role: "system", content: "H[][][] Hello" }] },
             {
                 mode: "translate",
-                maxTokens: 22,
+                maxTokens: 2200,
                 messages: [
                     { role: "system", content: "Only  into ko" },
                     { role: "user", content: "D" },
