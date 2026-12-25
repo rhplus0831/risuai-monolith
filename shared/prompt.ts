@@ -151,6 +151,8 @@ export function insertDynamicSlotBeforeLastTurn(template: readonly PromptItem[])
     return next;
 }
 
+const count = (text: string, pattern: RegExp) => text.match(pattern)?.length ?? 0;
+
 /** One text of a preset without a template: `assemblePrompt` splits it at the lines that name a role. */
 function textItems(type: "plain" | "jailbreak", type2: PromptItemPlain["type2"], text: string): PromptItemPlain[] {
     const parts = `@@system\n${text}`.split(/@@@?(user|assistant|system)\n/);
@@ -159,6 +161,12 @@ function textItems(type: "plain" | "jailbreak", type2: PromptItemPlain["type2"],
         const part = parts[i + 1].trim();
         // A text that starts with such a line has nothing in front of it.
         if (part === "" && parts.length > 3) continue;
+        const last = items.at(-1);
+        // An item cannot hold half a condition: its other half would be sent as text, whatever the condition says.
+        if (last && count(last.text, /\{\{#/g) > count(last.text, /\{\{\/(?!\/)/g)) {
+            last.text += `\n@@${parts[i]}\n${part}`;
+            continue;
+        }
         const role = parts[i] === "assistant" ? "bot" : (parts[i] as "user" | "system");
         items.push({ type, type2: items.length === 0 ? type2 : "normal", text: part, role });
     }
@@ -168,7 +176,8 @@ function textItems(type: "plain" | "jailbreak", type2: PromptItemPlain["type2"],
 /**
  * The first template of a preset without one: its three texts and the sections of `formatingOrder`, so that the
  * next request holds what `assemblePrompt` made of the same preset before. No item can stand for a character's own
- * system prompt, which only a preset without a template sends.
+ * system prompt, which only a preset without a template sends. None can take its role from a condition either: one
+ * around a line that names a role stays whole, and sends that line as text while it is on.
  */
 export function templateFromTexts(
     preset: Pick<botPreset, "mainPrompt" | "jailbreak" | "globalNote" | "formatingOrder" | "promptPreprocess">,

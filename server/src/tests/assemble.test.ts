@@ -1702,6 +1702,13 @@ describe("the context report", () => {
             character: { replaceGlobalNote: "Own note, {{original}}" },
         },
         { case: "empty texts", preset: { mainPrompt: "", jailbreak: "", globalNote: "" } },
+        {
+            case: "role lines inside conditions that are off",
+            preset: {
+                mainPrompt: "Main\n{{#if 0}}\n@@user\nHidden\n{{/if}}\nEnd",
+                globalNote: "Note\n{{#when::0}}\n@@assistant\nHidden\n{{/when}}\nLast",
+            },
+        },
     ])("sends from the first template what the preset sent without one: $case", async (row) => {
         const preset = normalizePreset({
             mainPrompt: " Main \n",
@@ -1737,12 +1744,27 @@ describe("the context report", () => {
             });
             chat.note = "Author's note";
             host.personaPrompt = () => "Persona";
+            const cbs = createNodeCbsEvaluator(host.db, { selectedCharID: 0 });
+            host.parse = (text) => cbs.risuChatParser(text);
             const { formated } = await run();
             return formated.map(({ role, content }) => ({ role, content }));
         };
         const before = await send(null);
         expect(before.map(({ content }) => content).join("\n")).toContain("hello");
         expect(await send(templateFromTexts(preset, "Act as the character."))).toEqual(before);
+    });
+
+    it("keeps a condition around a role line whole in one item of the first template", () => {
+        const mainPrompt = "Main\n{{#if 1}}{{// why}}\n@@user\nAsked\n{{/if}}\n@@assistant\nAnswered";
+        expect(templateFromTexts({ ...normalizePreset({ mainPrompt }), formatingOrder: ["main"] }, "")).toEqual([
+            {
+                type: "plain",
+                type2: "main",
+                text: "Main\n{{#if 1}}{{// why}}\n@@user\nAsked\n{{/if}}",
+                role: "system",
+            },
+            { type: "plain", type2: "normal", text: "Answered", role: "bot" },
+        ]);
     });
 
     it("assembles without a template when a history reset leaves no greeting, marker, examples, or eligible messages", async () => {
