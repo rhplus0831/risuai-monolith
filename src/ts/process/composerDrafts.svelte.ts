@@ -697,7 +697,11 @@ export function createComposer({
             }
             if (!current()) return;
         }
-        if (!taken) unshown.add(key);
+        if (!taken) {
+            unshown.add(key);
+            // A box emptied just before still has its old text in the row until that is written.
+            if (dirty.has(key)) await write(key);
+        }
         const draft = taken ? null : await journal.readComposer(key);
         if (!current()) return;
         // A draft typed during a send comes first; the send's hand-off waits for an empty composer.

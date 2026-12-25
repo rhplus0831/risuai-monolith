@@ -625,6 +625,19 @@ describe("durable composers", () => {
         });
     });
 
+    it("keeps a box empty that was emptied just before a quick look at another chat", async () => {
+        const value = composer();
+        value.switchTo(a);
+        value.input = "Not wanted any more";
+        await drive(value.flush());
+        value.input = "";
+        value.switchTo(b);
+        value.switchTo(a);
+        await drive(value.restore(a, checks));
+        expect(value.input).toBe("");
+        expect(await drive(journal.readComposer(a))).toBeNull();
+    });
+
     it("hands off a send immediately, fences remount recovery, and deletes it on success", async () => {
         const first = composer();
         first.switchTo(a);
