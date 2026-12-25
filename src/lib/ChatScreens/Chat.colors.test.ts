@@ -75,8 +75,13 @@ function parseColor(source: string): Color {
     if (value === "transparent") return [0, 0, 0, 0];
     if (value === "white") return [255, 255, 255, 1];
     if (value === "black") return [0, 0, 0, 1];
-    const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/.exec(value)?.[1].replace(/^(.)(.)(.)$/, "$1$1$2$2$3$3");
-    if (hex) return [...[0, 2, 4].map((at) => parseInt(hex.slice(at, at + 2), 16)), 1] as Color;
+    if (value === "ivory") return [255, 255, 240, 1];
+    const [, digits, share = "ff"] = /^#([0-9a-f]{3}|[0-9a-f]{6})([0-9a-f]{2})?$/.exec(value) ?? [];
+    const hex = digits?.replace(/^(.)(.)(.)$/, "$1$1$2$2$3$3");
+    if (hex) {
+        const channels = [0, 2, 4].map((at) => parseInt(hex.slice(at, at + 2), 16));
+        return [...channels, parseInt(share, 16) / 255] as Color;
+    }
     const mix = /^color-mix\(in srgb, (.*)\)$/.exec(value);
     if (mix) {
         const parts = splitList(mix[1]).map((part) => /^(.*?)(?:\s+([\d.]+)%)?$/.exec(part)!);
@@ -640,6 +645,7 @@ it("keeps the dark cards of the Metatron theme under every dark color scheme", a
 
 it.each([
     ["a custom text theme", "custom", "#f8f8f2", "", "#121212"],
+    ["a custom text theme that lets the card show through", "custom", "#f8f8f2e6", "", "#121212"],
     ["custom CSS", "standard", "#f8f8f2", ":root { --FontColorStandard: #f8f8f2 !important; }", "#121212"],
     ["a custom text theme in a dark color", "custom", "#101010", "", "#f0f0f0"],
 ])("draws the Metatron theme's cards for the text color of %s", async (_name, textTheme, color, customCSS, card) => {
@@ -660,6 +666,29 @@ it.each([
     // The rest of the row follows the card, so that it can be read beside the person's own text.
     const rest = readRow().filter(({ text }) => !["italic", "bold", "both", "‘single’", "“double”"].includes(text));
     expect(rest.filter(({ contrast }) => contrast < READABLE)).toEqual([]);
+});
+
+it.each([
+    [":root { --FontColorStandard: #fff !important; }", "#fff on #121212"],
+    [":root { --FontColorStandard: rgb(248, 248, 242) !important; }", "rgb(248, 248, 242) on #121212"],
+    [".chattext p { color: #f8f8f2; }", "#f8f8f2 on #121212"],
+    [".chattext { font-size: 1rem; } .chattext p, .chattext li { color: #f8f8f2; }", "#f8f8f2 on #121212"],
+    [".chattext li, .chattext, .chattext p { color: #f8f8f2; }", "#f8f8f2 on #121212"],
+    [":root { --FontColorStandard: white !important; }", "white on #121212"],
+    // What the app cannot read as a color may be a light one.
+    [":root { --FontColorStandard: ivory !important; }", "ivory on #121212"],
+    [":root { --mine: #f8f8f2; --FontColorStandard: var(--mine) !important; }", "#f8f8f2 on #121212"],
+    [":root { --FontColorStandard: #111 !important; }", "#111 on #f0f0f0"],
+    [":root { --FontColorStandard: black !important; }", "black on #f0f0f0"],
+    [".chattext p { background-color: #f8f8f2; }", "#0f172a on #f8f8f2"],
+    [".chattext blockquote, .chattext pre { color: #f8f8f2; }", "#0f172a on #f0f0f0"],
+])("draws the Metatron theme's cards under a light color scheme for %s", async (customCSS, expected) => {
+    await render("metatron");
+    settings.ui.customCSS = customCSS;
+    changeColorScheme("light");
+    flushSync();
+    expect(look("Plain")).toEqual([`Plain: ${expected}`]);
+    expect(readRow().filter(({ contrast }) => contrast < READABLE)).toEqual([]);
 });
 
 /** Puts the mounted row on the screen that `ChatScreen.svelte` draws between a picture of one color and the text. */

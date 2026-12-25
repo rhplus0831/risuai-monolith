@@ -389,15 +389,35 @@ const bubbleColor = "#e5e7eb";
 const darkCardColor = "#121212";
 
 /**
+ * The text color that a person's CSS or custom text theme sets, as `#rrggbb` where it is written in digits or as
+ * `white` or `black`; empty without one. The color picker writes eight digits for a transparent color.
+ */
+function ownTextColor(css: string): string {
+    const themeColor = settings.ui.textTheme === "custom" ? settings.ui.customTextTheme.FontColorStandard : "";
+    const color = (
+        /--FontColorStandard\s*:\s*([^;}!]+)/i.exec(css)?.[1] ??
+        /\.chattext(?:\s+p)?\s*(?:,[^{}]*)?\{[^}]*?(?<![-\w])color\s*:\s*([^;}!]+)/i.exec(css)?.[1] ??
+        themeColor ??
+        ""
+    ).trim();
+    const channels = /^rgba?\(\s*(\d+)[\s,]+(\d+)[\s,]+(\d+)/i.exec(color)?.slice(1);
+    if (channels) return `#${channels.map((channel) => (+channel).toString(16).padStart(2, "0")).join("")}`;
+    return color
+        .replace(/^white$/i, "#fff")
+        .replace(/^black$/i, "#000")
+        .replace(/^(#[0-9a-f]{6})[0-9a-f]{2}$/i, "$1")
+        .replace(/^#([0-9a-f])([0-9a-f])([0-9a-f])[0-9a-f]?$/i, "#$1$1$2$2$3$3");
+}
+
+/**
  * The type of the cards, and of the screen over a picture, that the app draws behind messages: the scheme's. A person's
  * own text color that reads better on the dark ones keeps them under a light scheme too, where it was chosen for them.
+ * So does one that cannot be read here, like another name or `var()`: it may be light.
  */
 function messageCards(customCSS: string): "dark" | "light" {
     const scheme = settings.ui.colorScheme ?? defaultColorScheme;
-    const ownText =
-        /--FontColorStandard\s*:\s*(#[0-9a-f]{6})\b/i.exec(customCSS)?.[1] ??
-        (settings.ui.textTheme === "custom" ? settings.ui.customTextTheme.FontColorStandard : "");
-    if ((contrast(darkCardColor, ownText) ?? 0) > (contrast(scheme.darkbg, ownText) ?? 0)) return "dark";
+    const ownText = ownTextColor(customCSS);
+    if (ownText && (contrast(darkCardColor, ownText) ?? 21) > (contrast(scheme.darkbg, ownText) ?? 0)) return "dark";
     return schemeType(scheme);
 }
 
