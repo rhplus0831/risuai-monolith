@@ -3079,6 +3079,8 @@ export const languageEnglish = {
     llmTranslationTargetMessage: "Message text (stored on the message)",
     llmTranslationTargetRendered: "Rendered output (this browser)",
     translationFailed: "Translation failed",
+    translationCutOff: (step: string) =>
+        `The translation was cut off at the output limit, so it was not used. Raise "Translation Response Size" of the step "${step}" in the translator preset.`,
     translationSourceChanged: "The message changed while it was being translated. Translate it again.",
     translationReplaceEdited:
         "This translation was edited by hand and the original message has changed. Replace your edited translation?",

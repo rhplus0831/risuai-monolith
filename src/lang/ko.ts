@@ -2953,6 +2953,8 @@ export const languageKorean = {
     llmTranslationTargetMessage: "메시지 원문 (메시지에 저장)",
     llmTranslationTargetRendered: "렌더링된 결과 (이 브라우저에만 캐시)",
     translationFailed: "번역 실패",
+    translationCutOff: (step: string) =>
+        `번역이 출력 한도에서 잘려 사용하지 않았습니다. 번역 프리셋의 "${step}" 단계에서 "번역 응답 최대 크기"를 늘려 주세요.`,
     translationSourceChanged: "번역하는 도중 메시지 원문이 변경되었습니다. 다시 번역해 주세요.",
     translationReplaceEdited: "직접 수정한 번역의 원문이 변경되었습니다. 수정한 번역을 새 번역으로 바꿀까요?",
     translationReplaceEditedElsewhere:

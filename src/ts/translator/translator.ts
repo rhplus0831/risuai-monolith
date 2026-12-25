@@ -21,6 +21,7 @@ import {
 import { chatDisplayIds, type ChatContextIds } from "../storage/chatBinding.svelte";
 import { currentChatRef, type ChatRef } from "../storage/chatStore.svelte";
 import { get } from "svelte/store";
+import { language } from "src/lang";
 import { type customscript } from "../storage/database.svelte";
 import type { TranslatorPreset } from "./presets";
 import { createTranslationSlots } from "./translationSlots";
@@ -32,7 +33,9 @@ import {
     runTranslatorPipeline,
     stripTranslatorReasoning,
     translateProtectingLines,
+    type TranslationGroup,
     translatorPipelineSignature,
+    translatorStepsToRun,
 } from "../../../shared/translation/pipeline.ts";
 import { translationSourceHash } from "../../../shared/translation/hash.ts";
 import { globalFetch, type GlobalFetchArgs } from "../globalApi.svelte";
@@ -380,23 +383,21 @@ export async function runTranslator(
     const stopped = Symbol("stopped");
     let batched = false;
     try {
-        const translated = await translateLines(source, async (chunk) => {
-            // A blank line separates individual chunks. Only an assembled LLM batch contains one.
-            const batch = llm && chunk.includes("\n\n");
-            batched ||= batch;
+        const translated = await translateLines(source, async (chunk, group) => {
+            batched ||= group !== undefined;
             const chunkFailure = { failed: false };
             const result = await translateMain(chunk, {
                 ...arg,
                 inputPrepared: excludeThoughts,
                 failure: chunkFailure,
-                batch,
+                group,
             });
             arg.signal?.throwIfAborted();
             if (chunkFailure.failed) {
                 failure.failed = true;
                 if (batched || excludeThoughts) throw stopped;
             }
-            if (!batch && result.startsWith("ERR::")) {
+            if (!group && result.startsWith("ERR::")) {
                 failure.failed = true;
                 alertError(result);
                 throw stopped;
@@ -418,7 +419,7 @@ export async function runTranslator(
 /** Non-LLM providers use the same protected-line layout without the LLM framing protocol. */
 async function translateUnbatchedLines(
     text: string,
-    translateChunk: (chunk: string) => Promise<string>,
+    translateChunk: (chunk: string, group?: TranslationGroup) => Promise<string>,
 ): Promise<string> {
     const parts: string[] = [];
     let chunk = "";
@@ -518,7 +519,8 @@ async function translateMain(
         inputPrepared?: boolean;
         /** Set when the LLM translator failed (it alerted and returned the text). */
         failure?: { failed: boolean };
-        batch?: boolean;
+        /** Set when `text` holds a framed batch of the LLM translator. */
+        group?: TranslationGroup;
     },
 ) {
     arg.signal?.throwIfAborted();
@@ -542,7 +544,7 @@ async function translateMain(
             arg.failure,
             arg.signal,
             undefined,
-            arg.batch,
+            arg.group,
         );
     }
     if (provider.translatorType === "deepl") {
@@ -1320,11 +1322,11 @@ async function translateLLM(
     failure?: { failed: boolean },
     signal?: AbortSignal,
     claim?: () => () => boolean,
-    batch = false,
+    group?: TranslationGroup,
 ): Promise<string> {
     signal?.throwIfAborted();
     const cacheKey = llmCacheKeyPrefix(context) + text;
-    if (!regenerate && !batch) {
+    if (!regenerate && !group) {
         const cacheMatch = await readLLMCacheEntry(cacheKey);
         signal?.throwIfAborted();
         if (cacheMatch !== null) {
@@ -1373,8 +1375,9 @@ async function translateLLM(
                 to: context.to,
                 from: context.from,
                 translatorNote: context.translatorNote,
+                group,
             },
-            async ({ messages, maxResponse, model }) => {
+            async ({ messages, maxResponse, model, step }) => {
                 signal?.throwIfAborted();
                 // A step on a profile runs on that profile, an inheriting step on the `translate` slot.
                 const rq = await requestChatData(
@@ -1393,11 +1396,19 @@ async function translateLLM(
                     signal,
                 );
                 signal?.throwIfAborted();
-                if (rq.type === "fail") {
-                    throw new Error(rq.result);
-                }
                 if (rq.type === "streaming" || rq.type === "multiline") {
                     throw new Error("Unexpected response type");
+                }
+                // Before a failure's own text: an answer without any room for text fails by itself.
+                if (rq.endReason === "length") {
+                    const { name } = translatorStepsToRun(context.steps)[step.index - 1];
+                    return {
+                        text: rq.type === "success" ? rq.result : "",
+                        error: new Error(language.translationCutOff(name)),
+                    };
+                }
+                if (rq.type === "fail") {
+                    throw new Error(rq.result);
                 }
                 return rq.result;
             },
@@ -1416,14 +1427,14 @@ async function translateLLM(
     } catch (error) {
         signal?.throwIfAborted();
         // A blank batch is invalid framing. The line pipeline retries its chunks individually.
-        if (batch && error instanceof EmptyTranslationError) throw error;
+        if (group && error instanceof EmptyTranslationError) throw error;
         alertError(error instanceof Error ? error.message : String(error));
         if (failure) {
             failure.failed = true;
         }
         return text;
     }
-    if (!batch) {
+    if (!group) {
         await publish(result);
         // Only rendered producers claim a generation. Notify once, even with multiple waiting rows.
         if (isNewest?.() && !signal?.aborted && settings.memoryTranslateMedia.playMessageOnTranslateEnd) {

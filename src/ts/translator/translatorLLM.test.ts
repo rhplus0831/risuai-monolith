@@ -81,6 +81,7 @@ vi.mock("src/ts/util", async (importOriginal) => ({
 }));
 
 import type { Chat as ChatRecord } from "../../../shared/database.ts";
+import { language } from "src/lang";
 import { globalFetch } from "src/ts/globalApi.svelte";
 import { auxFetchJson } from "src/ts/network/auxFetch";
 import { selectedCharacter } from "src/ts/storage/characterStore.svelte";
@@ -659,6 +660,23 @@ describe("the LLM translation", () => {
         expect(alerts.alertError).toHaveBeenLastCalledWith("Unexpected response type");
     });
 
+    it("names the step whose answer was cut off at a token limit and gives the source back without caching it", async () => {
+        // An answer without any room for text fails by itself, with a text that names no setting.
+        for (const type of ["success", "fail"]) {
+            const cut = { type, result: "Half a sen", endReason: "length" };
+            request.requestChatData.mockReset().mockResolvedValueOnce(cut);
+            await expect(runTranslator("Hello", false, "ko", "en")).resolves.toBe("Hello");
+            expect(alerts.alertError).toHaveBeenLastCalledWith(language.translationCutOff("Draft"));
+            expect(request.requestChatData).toHaveBeenCalledTimes(1);
+
+            succeed("D");
+            request.requestChatData.mockResolvedValueOnce(cut);
+            await expect(runTranslator("Hello", false, "ko", "en")).resolves.toBe("Hello");
+            expect(alerts.alertError).toHaveBeenLastCalledWith(language.translationCutOff("Polish"));
+        }
+        expect(await exportLLMCacheAsJSON()).toEqual({});
+    });
+
     it("returns the source and alerts when a reply contains only reasoning", async () => {
         settings.translatorPresets.selectedId = "one";
         const source = "<p>The gate is open.</p>";
@@ -1020,6 +1038,57 @@ describe("protected-line LLM batches", () => {
         await expect(runTranslator(original, false, "ko", "en")).resolves.toBe(original);
         expect(contents()).toEqual([batchPrompt]);
         expect(alerts.alertError).toHaveBeenCalledExactlyOnceWith("batch provider down");
+        expect(store.size).toBe(0);
+    });
+
+    it("completes a batch cut off in its third of five chunks with requests for the missing ones only", async () => {
+        const five = ["one", "two", "three", "four", "five"];
+        const text = five.join("\n\n");
+        const cut = `${frameSegments("One", "Two")}\n\n<<SEG_2>>\nThr`;
+        request.requestChatData.mockResolvedValueOnce({ type: "success", result: cut, endReason: "length" });
+        succeed("Three", "Four", "Five");
+        const whole = "One\n\nTwo\n\nThree\n\nFour\n\nFive";
+        await expect(runTranslator(text, false, "ko", "en")).resolves.toBe(whole);
+        expect(contents()).toEqual([`Other ${frameSegments(...five)}`, "Other three", "Other four", "Other five"]);
+        expect(alerts.alertError).not.toHaveBeenCalled();
+        expect(store.get(protectedBatchKey(text, oneStep().steps))).toBe(whole);
+    });
+
+    it("gives the second step only the chunks that the first one completed", async () => {
+        settings.translatorPresets.selectedId = "two";
+        const cut = `${frameSegments("D1")}\n\n<<SEG_1>>\nD`;
+        request.requestChatData.mockResolvedValueOnce({ type: "success", result: cut, endReason: "length" });
+        succeed(frameSegments("First"), "D2", "Second");
+        await expect(runTranslator(source, false, "ko", "en")).resolves.toBe(translated);
+        const draft = frameSegments("D1");
+        expect(contents()).toEqual([
+            `Draft ${frameSegments("first", "second")} into ko from en`,
+            `Polish ${draft} (draft ${draft}; note )`,
+            "Draft second into ko from en",
+            "Polish D2 (draft D2; note )",
+        ]);
+    });
+
+    it.each([
+        ["in its first chunk", { type: "success", result: "<<SEG_0>>\nFir" }],
+        ["in its reasoning", { type: "success", result: `<think>${frameSegments("First", "Second")}` }],
+        ["before any text", { type: "fail", result: "max_output_tokens" }],
+    ])("requests every chunk of a batch cut off %s", async (_label, cut) => {
+        request.requestChatData.mockResolvedValueOnce({ ...cut, endReason: "length" });
+        succeed("First", "Second");
+        await expect(runTranslator(source, false, "ko", "en")).resolves.toBe(translated);
+        expect(contents()).toEqual([batchPrompt, "Other first", "Other second"]);
+        expect(alerts.alertError).not.toHaveBeenCalled();
+    });
+
+    it("alerts once for a single chunk that is cut off and returns the original text without caching a part of it", async () => {
+        const cut = { type: "success", endReason: "length" };
+        request.requestChatData
+            .mockResolvedValueOnce({ ...cut, result: `${frameSegments("First")}\n\n<<SEG_1>>\nSec` })
+            .mockResolvedValueOnce({ ...cut, result: "Sec" });
+        await expect(runTranslator(source, false, "ko", "en")).resolves.toBe(source);
+        expect(contents()).toEqual([batchPrompt, "Other second"]);
+        expect(alerts.alertError).toHaveBeenCalledExactlyOnceWith(language.translationCutOff("Step 1"));
         expect(store.size).toBe(0);
     });
 

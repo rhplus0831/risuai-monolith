@@ -124,6 +124,9 @@ language see [settings-i18n](settings-i18n.md).
   which stay in the result as they are, unless Send Text As-Is is on. See `translateProtectingLines` for bounds and
   per-chunk fallback on bad or blank frames. The LLM branch of `translateHTML` always takes the whole input. Send Text
   As-Is bypasses its style placeholders.
+- When a token limit cut a batch's answer off, the chunks that came back complete are kept and only the others are
+  requested, each alone. A single chunk or a whole input that was cut off ends the run with an error that names the step
+  and its Translation Response Size.
 - `shared/translation/historySlots.ts`: bounded source/translation history; `translatorHistoryCount`,
   `translatorHistoryMaxTokens`, `collectTranslatorHistory`, `translatorHistoryBlock`, `buildTranslatorHistory`. See
   [Coupling](#coupling) for the history consumers.

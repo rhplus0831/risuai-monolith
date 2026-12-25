@@ -18,6 +18,7 @@ import {
     runTranslatorPipeline,
     stripTranslatorReasoning,
     translateProtectingLines,
+    type TranslationGroup,
     translatorHistorySlotCounts,
     translatorStepsToRun,
 } from "../../../shared/translation/pipeline.ts";
@@ -38,6 +39,7 @@ import {
     loadJobScope,
     scopeChat,
 } from "../jobs/jobScope.ts";
+import { messages as llmMessages } from "../llm/messages.ts";
 import { requestChatDataOuter } from "../llm/outer.ts";
 import { collectSecrets, createRedactor } from "../llm/redact.ts";
 import { type requestDataResponse, resolveServerFallbackProfileId } from "../llm/request.ts";
@@ -486,7 +488,7 @@ export function createTranslationRunner(deps: {
         };
         // One pipeline run over `sourceText`. Every run of this message shares the controller, the
         // deadline, the job id, the CBS budget, the history, and the single write below.
-        const translateText = async (sourceText: string) => {
+        const translateText = async (sourceText: string, group?: TranslationGroup) => {
             assertCurrentSource();
             const history = await historyOf();
             assertCurrentSource();
@@ -498,6 +500,7 @@ export function createTranslationRunner(deps: {
                     from,
                     translatorNote,
                     history,
+                    group,
                 },
                 async ({ messages, maxResponse, model, step }) => {
                     assertCurrentSource();
@@ -544,6 +547,14 @@ export function createTranslationRunner(deps: {
                         },
                     );
                     assertCurrentSource();
+                    // Before a failure's own text: an answer without any room for text fails by itself.
+                    if (response.type !== "streaming" && response.endReason === "length") {
+                        const { name } = translatorStepsToRun(preset.steps)[step.index - 1];
+                        return {
+                            text: response.type === "success" ? response.result : "",
+                            error: new TranslationEnd(502, llmMessages.cutOff.translation(name)),
+                        };
+                    }
                     if (response.type === "fail") {
                         throw new TranslationEnd(
                             response.localModelRefusal?.status ?? 502,

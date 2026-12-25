@@ -675,6 +675,36 @@ describe("POST /api/translate/message with the Echo model", () => {
         expect(runner().runningCount()).toBe(0);
     });
 
+    it("answers 502 with the setting to raise when the output limit cut the translation off, and stores only a finished one", async () => {
+        await seed();
+        const profiles = await single("modelProfiles");
+        profiles.data[0] = { ...profiles.data[0], ...proxyProfile };
+        await write("modelProfiles", profiles.data);
+        let finish_reason = "length";
+        const provider = vi
+            .spyOn(globalThis, "fetch")
+            .mockImplementation(async () =>
+                Response.json({ choices: [{ message: { role: "assistant", content: "Half a sen" }, finish_reason }] }),
+            );
+        try {
+            expect(await translate(req("r"))).toMatchObject({
+                status: 502,
+                body: {
+                    error: 'The translation was cut off at the output limit, so it was not saved. Raise "Translation Response Size" of the step "Step 1" in the translator preset.',
+                },
+            });
+            // Nothing is asked for a second time.
+            expect(provider).toHaveBeenCalledTimes(1);
+            expect((await message("r")).translation).toBeUndefined();
+
+            finish_reason = "stop";
+            expect(await translate(req("r"))).toMatchObject({ status: 200, body: { outcome: "applied" } });
+            expect((await message("r")).translation?.text).toBe("Half a sen");
+        } finally {
+            provider.mockRestore();
+        }
+    });
+
     it.each(["headers", "body"])(
         "aborts a dispatched provider fetch waiting for response %s at the translation deadline and allows a retry",
         async (stage) => {

@@ -367,6 +367,101 @@ describe("createTranslationRunner over a fake request layer", () => {
         expect(message("p").translation).toBeUndefined();
     });
 
+    // A group's answer that a token limit cut off holds its first paragraphs whole.
+    it.each([
+        ["first", 1, [`${marked(["d1", "d2"])}\n\n<<SEG_2>>\nd`, marked(["f1", "f2"])]],
+        ["last", 2, [marked(["d1", "d2", "d3", "d4", "d5"]), `${marked(["f1", "f2"])}\n\n<<SEG_2>>\nf`]],
+    ] as const)(
+        "completes a group whose third of five paragraphs was cut off in the %s step with requests for the missing ones only",
+        async (_label, cutStep, groupOutputs) => {
+            const { runner } = build();
+            usePartsPreset();
+            const source = ["one", "two", "three", "four", "five"];
+            const text = (parts: string[]) => parts.join("\n{{img::pic}}\n");
+            chatBatch([{ op: "append", messages: [m("q", text(source), "char")], anchor: { end: true } }]);
+            const outputs = [...groupOutputs, "d3", "f3", "d4", "f4", "d5", "f5"];
+            fake.answer = async () => ({
+                type: "success",
+                result: outputs[calls.length - 1],
+                ...(calls.length === cutStep ? { endReason: "length" } : {}),
+            });
+            expect(await runner.translate(req("q"))).toMatchObject({
+                outcome: "applied",
+                translation: { text: text(["f1", "f2", "f3", "f4", "f5"]) },
+            });
+            // The step after the cut gets the complete paragraphs only.
+            const draft = marked(cutStep === 1 ? ["d1", "d2"] : ["d1", "d2", "d3", "d4", "d5"]);
+            expect(contents()).toEqual([
+                `A ${marked(source)}`,
+                `B ${draft} [${draft}]`,
+                "A three",
+                "B d3 [d3]",
+                "A four",
+                "B d4 [d4]",
+                "A five",
+                "B d5 [d5]",
+            ]);
+        },
+    );
+
+    it.each([
+        ["in its first paragraph", { type: "success", result: "<<SEG_0>>\nd" }],
+        ["in its reasoning", { type: "success", result: `<think>${marked(["d1", "d2"])}` }],
+        // The Responses API fails an answer without any text by itself.
+        ["before any text", { type: "fail", result: "max_output_tokens", noRetry: true }],
+    ] as const)("translates every paragraph of a group that was cut off %s", async (_label, cut) => {
+        const { runner } = build();
+        usePartsPreset();
+        const outputs = ["", "d1", "f1", "d2", "f2"];
+        fake.answer = async () =>
+            calls.length === 1
+                ? { ...cut, endReason: "length" }
+                : { type: "success", result: outputs[calls.length - 1] };
+        expect(await runner.translate(req("p"))).toMatchObject({
+            outcome: "applied",
+            translation: { text: "f1\n\n\n{{img::pic}}\n\n{{raw::x}}\nf2" },
+        });
+        expect(contents()).toEqual([
+            `A ${marked(["one\ntwo", "three"])}`,
+            "A one\ntwo",
+            "B d1 [d1]",
+            "A three",
+            "B d2 [d2]",
+        ]);
+    });
+
+    it("ends the run at a single paragraph that is cut off, names the step, and keeps the stored translation", async () => {
+        const { runner } = build();
+        usePartsPreset();
+        fake.answer = async () => ({ type: "success", result: marked(["old", "old"]) });
+        await runner.translate(req("p"));
+        const stored = message("p").translation;
+        expect(stored?.text).toContain("old");
+
+        // The Responses API fails an answer without any text by itself, with a text that names no setting.
+        for (const failed of [{ type: "success" }, { type: "fail", noRetry: true }] as const) {
+            for (const cutStep of [1, 2]) {
+                calls.length = 0;
+                // The group comes back with its first paragraph only, and the second is requested alone.
+                const outputs = [marked(["d1"]), marked(["f1"]), "d2", "f2"];
+                fake.answer = async () => {
+                    if (calls.length === 2 + cutStep) return { ...failed, result: "Half a sen", endReason: "length" };
+                    const result = outputs[calls.length - 1];
+                    return { type: "success", result, ...(calls.length === 1 ? { endReason: "length" } : {}) };
+                };
+                expect(await runner.translate(req("p", { force: true }))).toEqual({
+                    ok: false,
+                    status: 502,
+                    error: expect.stringContaining(
+                        `Raise "Translation Response Size" of the step "Step ${cutStep}" in the translator preset.`,
+                    ),
+                });
+                expect(calls).toHaveLength(2 + cutStep);
+                expect(message("p").translation).toEqual(stored);
+            }
+        }
+    });
+
     it("the automatic hand-off translates in the preset's mode too: indexed paragraphs by default, the whole reply as it is with Send Text As-Is", async () => {
         const { runner } = build();
         enableAutoTranslation();

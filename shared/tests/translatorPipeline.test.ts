@@ -371,6 +371,8 @@ describe("translateProtectingLines", () => {
 
     const marked = (parts: string[], tag = "SEG") =>
         parts.map((text, i) => `<<${tag}_${i}>>\n${text}\n<</${tag}_${i}>>`).join("\n\n");
+    /** What `translateChunk` is called with for a group. */
+    const grouped = (parts: string[], tag = "SEG") => [marked(parts, tag), { tag, size: parts.length }];
 
     it("batches trimmed paragraphs with indexed anchors and keeps protected lines out of the request", async () => {
         upper.mockClear();
@@ -416,7 +418,7 @@ describe("translateProtectingLines", () => {
         await expect(
             translateProtectingLines(`${blocks[0]}first${blocks[1]}second\n\nthird${blocks[2]}`, upper),
         ).resolves.toBe(`${blocks[0]}FIRST${blocks[1]}SECOND\n\nTHIRD${blocks[2]}`);
-        expect(upper.mock.calls).toEqual([[marked(["first", "second", "third"])]]);
+        expect(upper.mock.calls).toEqual([grouped(["first", "second", "third"])]);
 
         upper.mockClear();
         await expect(translateProtectingLines(blocks[0], upper)).resolves.toBe(blocks[0].trim());
@@ -456,14 +458,14 @@ describe("translateProtectingLines", () => {
         expect(await translateProtectingLines(source, translate)).toBe(
             parts.map((p) => p.replace("paragraph", "translated")).join("\n\n\n{{img::pic}}\n"),
         );
-        expect(translate.mock.calls).toEqual([[marked(parts)]]);
+        expect(translate.mock.calls).toEqual([grouped(parts)]);
     });
 
     it("chooses a non-colliding anchor tag so literal source anchors round-trip verbatim", async () => {
         const parts = ["literal <<SEG_0>> stays", "second"];
         const translate = vi.fn(identity);
         expect(await translateProtectingLines(parts.join("\n\n"), translate)).toBe(parts.join("\n\n"));
-        expect(translate.mock.calls).toEqual([[marked(parts, "SEG1")]]);
+        expect(translate.mock.calls).toEqual([grouped(parts, "SEG1")]);
     });
 
     it.each([
@@ -478,7 +480,7 @@ describe("translateProtectingLines", () => {
     ])("falls back to individual paragraphs for %s framing without losing protected lines", async (_label, output) => {
         const translate = vi.fn(async (text: string) => text.toUpperCase()).mockResolvedValueOnce(output);
         expect(await translateProtectingLines("a\n{{img::pic}}\nb", translate)).toBe("A\n{{img::pic}}\nB");
-        expect(translate.mock.calls).toEqual([[marked(["a", "b"])], ["a"], ["b"]]);
+        expect(translate.mock.calls).toEqual([grouped(["a", "b"]), ["a"], ["b"]]);
     });
 
     it("propagates transport errors without spending requests on fallback paragraphs", async () => {
@@ -487,7 +489,7 @@ describe("translateProtectingLines", () => {
             throw error;
         });
         await expect(translateProtectingLines("a\n\nb", translate)).rejects.toBe(error);
-        expect(translate.mock.calls).toEqual([[marked(["a", "b"])]]);
+        expect(translate.mock.calls).toEqual([grouped(["a", "b"])]);
     });
 
     it("bounds batches to 6000 source characters and sends an oversized paragraph alone", async () => {
@@ -503,8 +505,8 @@ describe("translateProtectingLines", () => {
         const source = parts.join("\n\n");
         expect(await translateProtectingLines(source, translate)).toBe(source);
         expect(translate.mock.calls).toEqual([
-            [marked(parts.slice(0, 2))],
-            [marked(parts.slice(2, 4))],
+            grouped(parts.slice(0, 2)),
+            grouped(parts.slice(2, 4)),
             [parts[4]],
             ["tail"],
         ]);
@@ -537,6 +539,91 @@ describe("translateProtectingLines", () => {
         onBatch.mockClear();
         await expect(translateProtectingLines("{{img::a}}\n\n", translate, onBatch)).resolves.toBe("{{img::a}}");
         expect(onBatch).not.toHaveBeenCalled();
+    });
+
+    describe("with answers that a token limit cut off", () => {
+        const limit = new Error("Raise the limit");
+        const cutOff = (text: string) => ({ text, error: limit });
+
+        /** Translates `source` the way both runtimes do; `prompts` lists the requests. */
+        function translate(
+            source: string,
+            answers: (string | { text: string; error: Error })[],
+            steps = [step({ prompt: "T {{slot::content}}" })],
+        ) {
+            const prompts: string[] = [];
+            const result = translateProtectingLines(source, (sourceText, group) =>
+                runTranslatorPipeline(
+                    { steps, sourceText, to: "ko", from: "en", translatorNote: "", group },
+                    async ({ messages }) => {
+                        prompts.push(messages[0].content);
+                        return answers[prompts.length - 1];
+                    },
+                ),
+            );
+            return { prompts, result };
+        }
+
+        it("keeps a group's paragraphs before the cut and requests only the others, one by one", async () => {
+            const source = ["one", "two", "three", "four", "five"];
+            const answer = cutOff(`${marked(["ONE", "TWO"])}\n\n<<SEG_2>>\nTHR`);
+            const { prompts, result } = translate(source.join("\n{{img::pic}}\n"), [answer, "THREE", "FOUR", "FIVE"]);
+            await expect(result).resolves.toBe(["ONE", "TWO", "THREE", "FOUR", "FIVE"].join("\n{{img::pic}}\n"));
+            expect(prompts).toEqual([`T ${marked(source)}`, "T three", "T four", "T five"]);
+        });
+
+        it.each([
+            ["inside the first paragraph", "<<SEG_0>>\nON"],
+            ["inside the first closing anchor", "<<SEG_0>>\nONE\n<</SEG_0>"],
+            ["inside the reasoning", `<think>${marked(["ONE"])}\n`],
+            ["before any text", ""],
+            ["after a paragraph out of order", "<<SEG_1>>\nTWO\n<</SEG_1>>\n\n<<SEG_0>>\nON"],
+        ])("requests every paragraph of a group cut off %s", async (_label, text) => {
+            const { prompts, result } = translate("one\n\ntwo", [cutOff(text), "ONE", "TWO"]);
+            await expect(result).resolves.toBe("ONE\n\nTWO");
+            expect(prompts).toEqual([`T ${marked(["one", "two"])}`, "T one", "T two"]);
+        });
+
+        it("needs no other request when every paragraph of the group came before the cut", async () => {
+            const { prompts, result } = translate("one\n\ntwo", [cutOff(`${marked(["ONE", "TWO"])}\n\nNote: I`)]);
+            await expect(result).resolves.toBe("ONE\n\nTWO");
+            expect(prompts).toHaveLength(1);
+        });
+
+        it("ends the run at a paragraph that is cut off alone, with the error of its answer", async () => {
+            const { prompts, result } = translate("one\n\ntwo\n\nthree", [cutOff(marked(["ONE"])), cutOff("TW")]);
+            await expect(result).rejects.toBe(limit);
+            expect(prompts).toEqual([`T ${marked(["one", "two", "three"])}`, "T two"]);
+        });
+
+        it("gives the later steps only the paragraphs of the group that are complete so far", async () => {
+            const steps = [
+                step({ id: "a", prompt: "A {{slot::content}}", outputKey: "a" }),
+                step({ id: "b", prompt: "B {{slot::prev}}" }),
+                step({ id: "c", prompt: "C {{slot::prev}} | {{slot::content}} | {{slot::out::a}}" }),
+            ];
+            const { prompts, result } = translate(
+                "one\n\ntwo\n\nthree",
+                [
+                    marked(["a1", "a2", "a3"]),
+                    cutOff(`${marked(["b1", "b2"])}\n\n<<SEG_2>>\nb`),
+                    marked(["c1", "c2"]),
+                    "a3",
+                    "b3",
+                    "c3",
+                ],
+                steps,
+            );
+            await expect(result).resolves.toBe("c1\n\nc2\n\nc3");
+            expect(prompts).toEqual([
+                `A ${marked(["one", "two", "three"])}`,
+                `B ${marked(["a1", "a2", "a3"])}`,
+                `C ${marked(["b1", "b2"])} | ${marked(["one", "two"])} | ${marked(["a1", "a2"])}`,
+                "A three",
+                "B a3",
+                "C b3 | three | a3",
+            ]);
+        });
     });
 });
 
