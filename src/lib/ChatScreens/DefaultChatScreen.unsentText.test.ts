@@ -353,3 +353,103 @@ it("repeats a failed send with its typed text, and keeps its attachment when tha
     expect(second).toMatchObject({ input, inputOriginal, userMessageId });
     await translated("좋은 저녁", "good evening" + tag);
 });
+
+/** The screen with Auto Translate Input on and the LLM as translator, whose requests go to `translate`. */
+async function mountTranslating(options: Parameters<typeof mountHookComposer>[0] = {}) {
+    const ui = await mountHookComposer({
+        ...options,
+        configureChat: (chat) => {
+            chat.autoTranslate = true;
+            options.configureChat?.(chat);
+        },
+    });
+    const translate = vi.spyOn(await import("src/ts/process/request/request"), "requestChatData");
+    if (!options.reload) await drive((await import("src/ts/translator/translator")).clearLLMCache());
+    Object.assign(ui.settings.memoryTranslateMedia, {
+        useAutoTranslateInput: true,
+        translatorType: "llm",
+        translator: "ko",
+        llmTranslationTarget: "message",
+    });
+    // The page opens with these settings.
+    await ui.remount();
+    const typeOriginal = (text: string) => {
+        ui.translation()!.value = text;
+        ui.translation()!.dispatchEvent(new Event("input", { bubbles: true }));
+        flushSync();
+    };
+    const send = () => ui.click(ui.target.querySelector(".button-icon-send"));
+    return { ...ui, translate, typeOriginal, send };
+}
+const translation = (result: string) => ({ type: "success" as const, result });
+
+it.each([
+    ["before its translation came", ""],
+    ["after its translation failed", ""],
+    ["while more of it was typed than translated", "hi"],
+])("sends typed text whole that a reload had caught %s, and translates nothing before Send", async (state, shown) => {
+    const lost = await mountTranslating();
+    if (shown) {
+        lost.translate.mockResolvedValueOnce(translation(shown));
+        lost.typeOriginal("안녕");
+        await until(() => lost.input().value === shown);
+    }
+    if (state === "after its translation failed") lost.translate.mockResolvedValueOnce({ type: "fail", result: "no" });
+    else lost.translate.mockReturnValueOnce(new Promise(() => {}));
+    lost.typeOriginal("안녕하세요");
+    await until(() => lost.translate.mock.calls.length === (shown ? 2 : 1));
+    lost.hide();
+    const ui = await mountTranslating({ reload: true });
+    ui.translate.mockResolvedValue(translation("hello"));
+    await until(() => ui.translation()!.value === "안녕하세요");
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(ui.boxes()).toEqual([shown, "", "안녕하세요"]);
+    expect(ui.translate).not.toHaveBeenCalled();
+    io.createJob.mockImplementationOnce(() => new Promise(() => {}));
+    ui.send();
+    await until(() => io.createJob.mock.calls.length === 1);
+    expect(io.createJob.mock.calls[0][0].context).toMatchObject({ input: "hello", inputOriginal: "안녕하세요" });
+    expect(ui.translate).toHaveBeenCalledTimes(1);
+    expect(io.confirm).not.toHaveBeenCalled();
+});
+
+it("sends typed text whole that Apply has brought back without its translation", async () => {
+    const ui = await mountTranslating();
+    const value = { input: "", translate: "안녕하세요", files: [], pair: { fileTagsLength: 0 } };
+    await drive(ui.journal.fileComposer(a, value, Date.now()));
+    const [entry] = await drive(ui.journal.listDrafts());
+    const { applyRecoveryDraft } = await import("src/ts/storage/journalRecovery");
+    await drive(applyRecoveryDraft(entry));
+    expect(ui.boxes()).toEqual(["", "", "안녕하세요"]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(ui.translate).not.toHaveBeenCalled();
+    ui.translate.mockResolvedValueOnce(translation("hello"));
+    io.createJob.mockImplementationOnce(() => new Promise(() => {}));
+    ui.send();
+    await until(() => io.createJob.mock.calls.length === 1);
+    expect(io.createJob.mock.calls[0][0].context).toMatchObject({ input: "hello", inputOriginal: "안녕하세요" });
+});
+
+it.each([
+    ["안녕하세요", "hello"],
+    ["안녕하세요 여러분", "hello everyone"],
+])("sends the original again that a failed Send Draft has given back: %j as %j", async (inputOriginal, input) => {
+    const ui = await mountTranslating({ configureChat: (chat) => (chat.draftHookId = "draft-hook") });
+    ui.translate.mockResolvedValueOnce(translation("hello")).mockResolvedValueOnce(translation(input));
+    ui.typeOriginal("안녕하세요");
+    await until(() => ui.input().value === "hello");
+    ui.enter(ui.draft()!, "Reviewed");
+    // Send Draft does not wait for the translation of what was typed since.
+    if (input !== "hello") ui.typeOriginal(inputOriginal);
+    io.createJob.mockRejectedValueOnce(new Error("server not reached"));
+    ui.click(ui.sendDraft());
+    await until(() => io.createJob.mock.calls.length === 1 && ui.draft()?.value === "Reviewed");
+    expect(ui.boxes()).toEqual(["hello", "Reviewed", inputOriginal]);
+    // Without the hook, Send takes the main box.
+    ui.settings.inputHooks = [];
+    flushSync();
+    io.createJob.mockImplementationOnce(() => new Promise(() => {}));
+    ui.send();
+    await until(() => io.createJob.mock.calls.length === 2);
+    expect(io.createJob.mock.calls[1][0].context).toMatchObject({ input, inputOriginal });
+});

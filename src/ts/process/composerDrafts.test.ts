@@ -13,6 +13,7 @@ import {
 } from "../storage/chatStore.svelte";
 import { composerSendText, createSendDrafts } from "./sendDraft";
 import { createComposer } from "./composerDrafts.svelte";
+import { createInputTranslation } from "./inputTranslation.svelte";
 import * as resourceSync from "../storage/resourceSync.svelte";
 import { recoveryDrafts } from "../storage/recoveryDrafts.svelte";
 import {
@@ -1109,6 +1110,7 @@ describe("durable composers", () => {
 
         it.each([
             ["both texts of a translated send", "Typed text", nothing],
+            ["both texts beside Draft text typed since", "Typed text", { ...nothing, draft: "Typed since" }],
             [
                 "only the translation once the typed text was corrected",
                 "Corrected",
@@ -1128,6 +1130,7 @@ describe("durable composers", () => {
             failed.settleSend(a, attempt.userMessageId, false);
             failed.placeSend(a, attempt);
             expect(boxes(failed)).toEqual(both);
+            failed.draft = left.draft;
             failed.translate = typed;
             await drive(failed.flush());
             const next = screen();
@@ -1292,6 +1295,237 @@ describe("durable composers", () => {
                 expect(await drive(journal.readComposer(a))).toBeNull();
             },
         );
+    });
+
+    describe("text in the translation box that comes back from storage", () => {
+        const nothing = { input: "", draft: "", translate: "", files: [] };
+        /** What an attached text file leaves behind the text of the main box. */
+        const notes = "{{inlayed::notes}}";
+        /** The boxes as the chat screen connects them to the translator, which answers "[text]". */
+        function connect(value: ReturnType<typeof createComposer>) {
+            const translate = vi.fn(async (text: string) => `[${text}]`);
+            const translation = createInputTranslation({
+                reverseDrafts: value.reverseDrafts,
+                translate,
+                isExperimental: () => true,
+                enabled: () => true,
+                getText: (field) => (field === "main" ? value.input : value.translate),
+                setText: (field, text) => void (value[field === "main" ? "input" : "translate"] = text),
+                getChatKey: () => a,
+                getStoredLanguage: () => "ko",
+            });
+            const typeOriginal = async (text: string, wait = 0) => {
+                value.translate = text;
+                void translation.run(true);
+                await vi.advanceTimersByTimeAsync(wait);
+            };
+            return { translate, translation, typeOriginal };
+        }
+        /** The page goes away: what it knew is gone, what it had stored stays. */
+        async function losePage(value: ReturnType<typeof createComposer>, { translation }: ReturnType<typeof connect>) {
+            await drive(value.flush());
+            translation.cancel();
+            value.reverseDrafts.clear();
+        }
+        /** Send on what stands in the boxes: what was translated for it, and the text and original that go out. */
+        async function pressSend(value: ReturnType<typeof createComposer>) {
+            const { translate, translation } = connect(value);
+            await vi.advanceTimersByTimeAsync(10_000);
+            expect(translate, "nothing is translated before Send").not.toHaveBeenCalled();
+            const sent: object[] = [];
+            translation.sendTranslated(() => {
+                const { input, translate } = value;
+                sent.push({ input, original: translation.matchingOriginal(a, input, translate) });
+            });
+            await settle();
+            expect(sent).toHaveLength(1);
+            return { translated: translate.mock.calls.map(([text]) => text), ...sent[0] };
+        }
+        async function open(value: ReturnType<typeof createComposer>, landed = false) {
+            value.switchTo(a);
+            await drive(value.restore(a, { ...checks, landed: async () => landed }));
+        }
+
+        it.each([
+            ["before its first translation came", 0, ""],
+            ["while its longer text was not translated yet", 2000, "[첫 문장.]"],
+        ])("is translated by the next Send when the page was lost %s", async (_, wait, shown) => {
+            const { value: lost } = screen();
+            lost.switchTo(a);
+            const page = connect(lost);
+            await page.typeOriginal("첫 문장.", wait);
+            await page.typeOriginal("첫 문장. 그리고 더.");
+            await losePage(lost, page);
+            const { value: next } = screen();
+            await open(next);
+            expect({ ...snapshot(next) }).toEqual({ input: shown, translate: "첫 문장. 그리고 더.", files: [] });
+            const text = "첫 문장. 그리고 더.";
+            expect(await pressSend(next)).toEqual({ translated: [text], input: `[${text}]`, original: text });
+        });
+
+        it("goes out as it was translated, with its original, when the page was lost after that", async () => {
+            const { value: lost } = screen();
+            lost.switchTo(a);
+            const page = connect(lost);
+            await page.typeOriginal("첫 문장.", 2000);
+            page.translation.appendFile(a, lost, notes);
+            await losePage(lost, page);
+            const { value: next } = screen();
+            await open(next);
+            const both = { input: `[첫 문장.]${notes}`, original: `첫 문장.${notes}` };
+            expect(await pressSend(next)).toEqual({ translated: [], ...both });
+            // The file stays behind the text when that is corrected.
+            const { typeOriginal } = connect(next);
+            await typeOriginal("고친 문장.", 2000);
+            expect(next.input).toBe(`[고친 문장.]${notes}`);
+        });
+
+        it("goes out as it stands when an older version has stored it", async () => {
+            await drive(journal.putComposer(a, { input: "Its translation", translate: "첫 문장.", files: [] }));
+            const { value: next } = screen();
+            await open(next);
+            expect(await pressSend(next)).toEqual({ translated: [], input: "Its translation", original: undefined });
+        });
+
+        it("is translated by the next Send when another window had typed it during a visit to Settings", async () => {
+            vi.spyOn(recoveryDrafts, "refresh").mockResolvedValue();
+            const { value: closed } = screen();
+            await open(closed);
+            closed.input = "Typed here";
+            await drive(closed.flush());
+            const { value: other } = screen();
+            await open(other);
+            closed.destroy();
+            await settle();
+            other.input = "";
+            const page = connect(other);
+            await page.typeOriginal("다른 창의 글");
+            await losePage(other, page);
+            const { value: next } = screen();
+            await open(next);
+            const translated = { translated: ["다른 창의 글"], input: "[다른 창의 글]", original: "다른 창의 글" };
+            expect(await pressSend(next)).toEqual(translated);
+        });
+
+        it.each(["Send", "Send Draft"])("keeps its translation and original after a failed %s", async (kind) => {
+            const { value: lost, sends } = screen();
+            lost.switchTo(a);
+            const page = connect(lost);
+            await page.typeOriginal("첫 문장.", 2000);
+            page.translation.appendFile(a, lost, notes);
+            const draft = kind === "Send Draft" ? "Reviewed" : "";
+            lost.draft = draft;
+            const composed = { ...snapshot(lost), draft };
+            const input = draft || composed.input;
+            const translation = page.translation.sentPair(a, composed, composed.input);
+            const whole = draft ? composed : undefined;
+            const ids = sends.idsFor(ref, input, true, whole);
+            const attempt = { input, ...ids, translation, ...(whole ? { composer: whole } : {}) };
+            lost.beginSend(a, { snapshot: composed, ...attempt, ...(draft ? { sent: "draft" as const } : {}) });
+            lost.draft = "";
+            page.translation.consume(lost, composed);
+            expect(snapshot(lost)).toEqual({ input: "", translate: "", files: [] });
+            lost.settleSend(a, attempt.userMessageId, false);
+            await losePage(lost, page);
+            const both = { translated: [], input: `[첫 문장.]${notes}`, original: `첫 문장.${notes}` };
+            const { value: next } = screen();
+            await open(next);
+            expect(next.draft).toBe(draft);
+            expect(await pressSend(next)).toEqual(both);
+            // On the page that saw it fail.
+            Object.assign(next, nothing);
+            next.reverseDrafts.clear();
+            next.placeSend(a, attempt);
+            expect(next.draft).toBe(draft);
+            expect(await pressSend(next)).toEqual(both);
+        });
+
+        it.each([
+            ["고친 문장.", "Send", "", "the page was lost"],
+            ["고친 문장.", "Send", "", "Settings was open"],
+            ["고친 문장.", "Send Draft", "[첫 문장.]", "the page was lost"],
+            // Translated again before the page went away.
+            ["고친 문장.", "Send Draft", "[고친 문장.]", "the page was lost"],
+        ])(
+            "%s goes out in its own translation once a failed %s, which left %j, turns out to have arrived while %s",
+            async (original, kind, left, visit) => {
+                const translated = left === `[${original}]`;
+                const { value: failed, sends } = screen();
+                failed.switchTo(a);
+                const page = connect(failed);
+                const both = { ...nothing, input: "[첫 문장.]", draft: "Reviewed", translate: "첫 문장." };
+                const composed = kind === "Send Draft" ? both : undefined;
+                const input = composed ? both.draft : both.input;
+                const translation = { source: both.translate, destination: both.input, fileTags: "", language: "ko" };
+                const attempt = {
+                    input,
+                    ...sends.idsFor(ref, input, true, composed),
+                    translation,
+                    ...(composed ? { composer: composed } : {}),
+                };
+                sends.adopt(ref, attempt);
+                failed.placeSend(a, attempt);
+                await page.typeOriginal(original, translated ? 2000 : 0);
+                if (visit === "Settings was open") {
+                    page.translation.cancel();
+                    failed.destroy();
+                    await settle();
+                } else await losePage(failed, page);
+                const { value: next } = screen();
+                await open(next, true);
+                expect({ ...snapshot(next), draft: next.draft }).toEqual({
+                    ...nothing,
+                    input: left,
+                    translate: original,
+                });
+                expect(await pressSend(next)).toEqual({
+                    translated: translated ? [] : [original],
+                    input: `[${original}]`,
+                    original,
+                });
+            },
+        );
+
+        it("is listed as not translated yet when another window took the box after such a send", async () => {
+            vi.spyOn(recoveryDrafts, "refresh").mockResolvedValue();
+            const { value: failed, sends } = screen();
+            failed.switchTo(a);
+            const page = connect(failed);
+            const attempt = { input: "[첫 문장.]", ...sends.idsFor(ref, "[첫 문장.]") };
+            const translation = { source: "첫 문장.", destination: attempt.input, fileTags: "", language: "ko" };
+            sends.adopt(ref, attempt);
+            failed.placeSend(a, { ...attempt, translation });
+            await page.typeOriginal("고친 문장.");
+            page.translation.cancel();
+            failed.destroy();
+            await settle();
+            await drive(journal.putComposer(a, { input: "Written there", translate: "", files: [] }));
+            const { value: next } = screen();
+            await open(next, true);
+            expect(next.input).toBe("Written there");
+            const value = { input: "", translate: "고친 문장.", pair: { fileTagsLength: 0 } };
+            const listed = await drive(journal.listDrafts());
+            expect(listed).toMatchObject([{ value }]);
+            expect(listed).not.toMatchObject([{ value: { pair: { language: expect.anything() } } }]);
+        });
+
+        it("keeps its original over two reloads when the attachment of its failed send is gone", async () => {
+            const both = { input: "[첫 문장.]", translate: "첫 문장." };
+            const pair = { fileTagsLength: 0, language: "ko" };
+            const send = { ...both, files: ["gone"], pair, state: "sending" as const, userMessageId: "failed" };
+            await drive(journal.putComposerSend(a, send));
+            const { value: first } = screen();
+            const { value: second } = screen();
+            for (const page of [first, second]) {
+                page.reverseDrafts.clear();
+                page.switchTo(a);
+                await drive(page.restore(a, { landed: async () => false, inlayExists: async () => false }));
+                await settle();
+                expect(snapshot(page)).toEqual({ ...both, files: [] });
+            }
+            const sent = { translated: [], input: both.input, original: both.translate };
+            expect(await pressSend(second)).toEqual(sent);
+        });
     });
 
     it("keeps a draft for 48 hours after its last edit and starts a fresh lifetime after expiry", async () => {

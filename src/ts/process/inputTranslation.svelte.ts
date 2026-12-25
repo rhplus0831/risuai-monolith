@@ -14,7 +14,7 @@ import { isImeComposing } from "../ime";
 /** One of the two composer text fields coordinated by input translation. */
 export type InputTranslationField = "main" | "translation";
 
-/** Only data survives a composer remount. An absent language means the pair still needs a translation. */
+/** Only data survives a composer remount or a reload. An absent language means the pair still needs a translation. */
 export type ReverseDraft = { source: string; destination: string; fileTags: string; language?: string };
 
 type InputFields = { input: string; translate: string };
@@ -262,7 +262,7 @@ export function createInputTranslation(deps: InputTranslationDependencies) {
             source: boxes.translate,
             destination: input,
             fileTags: (matches ? pair.fileTags : "") + input.slice(boxes.input.length),
-            language: (matches && pair.language) || "",
+            language: matches ? pair.language : "",
         };
     }
 

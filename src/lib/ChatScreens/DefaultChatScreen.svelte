@@ -1720,6 +1720,7 @@
             input,
             ...sendDrafts.idsFor(ref, input, true, snapshot),
             composer: snapshot,
+            translation: inputTranslation.sentPair(key, snapshot, snapshot.input),
             ...(hook?.translation === true && snapshot.input.trim() !== "" ? { inputOriginal: snapshot.input } : {}),
         };
         sendDrafts.hold(ref, serverInput, snapshot);

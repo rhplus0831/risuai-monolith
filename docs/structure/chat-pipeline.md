@@ -77,7 +77,7 @@ reports and prompt editing.
   [journal](draft-recovery.md#composer-api) owns persisted rows.
 - `src/ts/process/inputTranslation.svelte.ts` owns `createInputTranslation` and keyboard handling. See
   [input translation](translation.md#input-translation) for reverse drafts and [Send](#send) for submission. The pair
-  survives chat switches and remounts on the same page. Text file tags follow translated text.
+  survives chat switches, remounts and reloads. Text file tags follow translated text.
 - `handleComposerKeydown` skips IME composition in all three boxes. See `sendsOnEnter` for each `SendKeyMode` (`enter`,
   `ctrlEnter`, `shiftEnter`, `buttonOnly`) and [composer controls](chat-screen.md#composer-controls) for device
   selection ([settings rows](settings-i18n.md#pages)).

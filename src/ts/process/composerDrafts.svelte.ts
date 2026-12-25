@@ -12,6 +12,7 @@ import { holdUnloadWarning } from "../storage/resourceSync.svelte";
 import { canSelectCharacter } from "../storage/selection.svelte";
 import {
     besideSent,
+    fileTagsOf,
     pageDraftJournal,
     type ComposerRecovery,
     type ComposerValue,
@@ -131,6 +132,15 @@ const snapshot = (draft?: Omit<ComposerDraft, "draft"> & { draft?: string }): Co
     translate: draft?.translate ?? "",
     files: [...(draft?.files ?? [])],
 });
+/** What stays in the boxes of a failed send that has arrived after all. */
+function leftBySend(value: ComposerValue): ComposerValue {
+    const { pair } = value;
+    const rest = besideSent(value);
+    if (!pair) return rest;
+    if (rest.input) return { ...rest, pair };
+    // The main box went with its send, and so did its original. One typed since has no translation yet.
+    return pair.language === undefined ? { ...rest, pair: { fileTagsLength: 0 } } : { ...rest, translate: "" };
+}
 /** Whether another window went on with this text, so that taking its version loses nothing. */
 const goesOnWith = (later: ComposerValue, text: ComposerValue) =>
     later.input.startsWith(text.input) &&
@@ -193,7 +203,8 @@ function dropKept(key: string) {
     kept.delete(key);
     updatePageHold();
 }
-// Keep translation pairs on this page through Settings and catalog visits. The screen owns requests and sends.
+// Keep translation pairs on this page through Settings and catalog visits; a stored text carries its own (`pairOf`).
+// The screen owns requests and sends.
 const reverseDrafts = new Map<string | null, ReverseDraft>();
 let watchingVisibility = false;
 
@@ -374,6 +385,18 @@ export function createComposer({
         putBack.set(key, { ...snapshot(value), userMessageId });
         return true;
     }
+    /** The link between both boxes of `draft`, to be stored with them: it tells whether the translation is missing. */
+    function pairOf(key: string, draft: ComposerDraft): Pick<ComposerValue, "pair"> {
+        const pair = reverseDrafts.get(key);
+        if (!pair || pair.source !== draft.translate || pair.destination !== draft.input) return {};
+        const { fileTags, language } = pair;
+        return { pair: { fileTagsLength: fileTags.length, ...(language === undefined ? {} : { language }) } };
+    }
+    /** Links boxes again whose text came from storage. The next Send or edit translates what is missing, not this. */
+    function linkBoxes(key: string, value: ComposerValue) {
+        const { input: destination, translate: source, pair } = value;
+        if (pair) reverseDrafts.set(key, { source, destination, fileTags: fileTagsOf(value), language: pair.language });
+    }
     /** The draft with the ids of the failed send whose text it still holds, if any; `state` while nothing changed. */
     function withIds(key: string, draft: ComposerDraft): ComposerValue {
         const retry = retryIdFor?.(key, draft);
@@ -382,6 +405,7 @@ export function createComposer({
             sent !== undefined && sent.userMessageId === retry?.userMessageId && sameComposerSnapshot(sent, draft);
         return {
             ...draft,
+            ...pairOf(key, draft),
             ...(retry === undefined
                 ? {}
                 : {
@@ -610,6 +634,7 @@ export function createComposer({
                 key,
                 {
                     ...snapshot(send.snapshot),
+                    ...pairOf(key, send.snapshot),
                     state: "sending",
                     userMessageId: send.userMessageId,
                     ...requestIdentity(send.requestId),
@@ -672,9 +697,11 @@ export function createComposer({
         } else at(key).input = send.input;
         if (send.translation) {
             const { input, translation, userMessageId } = send;
-            at(key).translate = translation.source;
             reverseDrafts.set(key, { ...translation });
-            rememberPutBack(key, { input, translate: translation.source, files: [], userMessageId });
+            if (!send.composer) {
+                at(key).translate = translation.source;
+                rememberPutBack(key, { input, translate: translation.source, files: [], userMessageId });
+            }
         }
         dirty.add(key);
         // What another window has typed in this chat since must not give way to the returning text.
@@ -738,7 +765,8 @@ export function createComposer({
             const landed = await checks.landed(value.userMessageId);
             if (!current()) return;
             if (landed) {
-                const rest = besideSent(value);
+                const stays = leftBySend(value);
+                const rest = snapshot(stays);
                 // The app itself writes the rest: what another tab typed meanwhile must not give way to it.
                 if (empty(rest)) unshown.delete(key);
                 else unshown.add(key);
@@ -750,6 +778,7 @@ export function createComposer({
                     }
                     if (draft) remember(key, draft);
                     Object.assign(at(key), rest);
+                    linkBoxes(key, stays);
                     untouched.add(key);
                     const written = write(key, value.userMessageId);
                     finishSendHold(key, value.userMessageId);
@@ -778,6 +807,7 @@ export function createComposer({
         if (!current()) return;
         const files = value.files.filter((id) => !missing.has(id));
         Object.assign(live, snapshot({ ...value, files }));
+        if (!taken) linkBoxes(key, value);
         ownDraft(key);
         if (!taken) {
             untouched.add(key);
@@ -793,7 +823,8 @@ export function createComposer({
             // The restored draft replaces the hand-off at once, so neither an edit nor clearing the
             // composer can bring the send's text back later. A dropped attachment drops both ids.
             const { state, ...sent } = handoff;
-            const restored: ComposerValue = unchanged ? handoff : complete ? sent : snapshot(live);
+            const withoutIds = { ...snapshot(live), ...pairOf(key, live) };
+            const restored: ComposerValue = unchanged ? handoff : complete ? sent : withoutIds;
             void persist(key, restored, edit, handoff.userMessageId);
             // The draft holds the unload warning itself until it is written.
             finishSendHold(key, handoff.userMessageId);
@@ -849,7 +880,7 @@ export function createComposer({
     /** What the chat does not show as sent of the text a closed screen left; null if that is nothing. */
     async function unsentText(key: string, left: KeptDraft, checks: RestoreChecks): Promise<ComposerValue | null> {
         const id = left.value.userMessageId;
-        const text = id !== undefined && (await checks.landed(id)) ? besideSent(left.value) : left.value;
+        const text = id !== undefined && (await checks.landed(id)) ? leftBySend(left.value) : left.value;
         if (empty(snapshot(text))) return null;
         const [chaId, chatId] = key.split("\u0000");
         const messages = (await ensureChatWindowLoaded({ chaId, chatId }).catch(() => undefined))?.message ?? [];
@@ -868,6 +899,7 @@ export function createComposer({
         untouched.add(key);
         textChanged(key);
         if (!value) return;
+        linkBoxes(key, value);
         remember(key, value);
         unshown.delete(key);
         if (value.state) rememberPutBack(key, value);
@@ -956,6 +988,7 @@ export function createComposer({
                 edits.set(key, edit + 1);
                 textChanged(key);
                 Object.assign(live, snapshot(value));
+                linkBoxes(key, value);
                 ownDraft(key);
                 placed = rememberPutBack(key, value) ? { ...value, state: "sending" } : value;
                 remember(key, value);

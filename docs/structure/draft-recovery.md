@@ -52,6 +52,8 @@
   match the observed writer id and version, or the entire legacy value (`ComposerMatch`). `beginSend` reschedules edits
   made while the captured snapshot waited for history. See [chat pipeline](chat-pipeline.md#composer-and-drafts) for
   timing and guarded restore. `checkComposerValue` checks the `sent: "draft"` marker against its `userMessageId`.
+- A row stores the link between its boxes (`pair`, without `language` while the translation is missing). `linkBoxes`
+  puts it back with the text after a reload, another window's write or Apply. That translates nothing by itself.
 - A new hand-off carries the sending page's `tabId`. `readComposerSend` hides another tab's hand-off while that tab
   holds its owner lock. Reclaiming the id clears the prior page's ownership before writes start. Older rows remain
   readable.
@@ -316,11 +318,10 @@
 
 - `startResourceSync` connects the chat module (`chatJournal.setListener`, `setConflictListener`).
 - The adapter alone writes mutation rows; `journalRecovery.ts` moves and releases them.
-- `composerDrafts.svelte.ts` journals composer text. That text (`kept`), the
-  [input translation](translation.md#input-translation) pairs (`reverseDrafts`) and
-  [message editor drafts](chat-store.md#message-editor-drafts) survive a remount in tab memory. Composer text that was
-  stored when the screen closed then follows its row (`recheckComposer`): another window may have changed, sent or
-  cleared it.
+- `composerDrafts.svelte.ts` journals composer text with its [input translation](translation.md#input-translation) pair.
+  That text (`kept`), the pairs (`reverseDrafts`) and [message editor drafts](chat-store.md#message-editor-drafts)
+  survive a remount in tab memory. Composer text that was stored when the screen closed then follows its row
+  (`recheckComposer`): another window may have changed, sent or cleared it.
 - A remote send ([network jobs](network-jobs.md#remote-send)) ends with the local send's shapes, so a hand-off row's
   restore and its retained request id follow the same rules; the relay command id is that request id.
 - Characters hold no TTS key ([character creation](characters-modules.md#character-creation)), so they need no journal

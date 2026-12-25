@@ -273,6 +273,11 @@ export type ComposerValue = {
     writerVersion?: number;
     /** Not a composer's text but one from the editor named here, to copy and never to apply. */
     editor?: string;
+    /**
+     * The boxes belong together (`ReverseDraft`). Without `language` the main box still lacks its translation. Text
+     * files attached behind the translation end that box: their length tells them (`fileTagsOf`).
+     */
+    pair?: { fileTagsLength: number; language?: string };
 };
 
 /**
@@ -288,6 +293,11 @@ export function besideSent(value: ComposerValue) {
         translate: unchanged ? "" : value.translate,
         files: [] as string[],
     };
+}
+
+/** The text files attached behind the translation, as they stand in the main box. */
+export function fileTagsOf({ input, pair }: ComposerValue): string {
+    return pair ? input.slice(input.length - pair.fileTagsLength) : "";
 }
 
 /** The exact editable row observed or written by a composer; legacy rows compare their whole value. */
@@ -480,6 +490,10 @@ function checkComposerValue(value: unknown): value is ComposerValue {
         isString(value.input) &&
         (value.draft === undefined || isString(value.draft)) &&
         (value.editor === undefined || isString(value.editor)) &&
+        (value.pair === undefined ||
+            (isPlainObject(value.pair) &&
+                Number.isSafeInteger(value.pair.fileTagsLength) &&
+                (value.pair.language === undefined || isString(value.pair.language)))) &&
         (value.sent === undefined || (value.sent === "draft" && isString(value.userMessageId))) &&
         isString(value.translate) &&
         Array.isArray(value.files) &&
