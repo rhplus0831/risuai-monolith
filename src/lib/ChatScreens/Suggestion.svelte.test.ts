@@ -534,6 +534,28 @@ describe("Suggestion's requests follow the local sends per chat", () => {
         expect(stored(chatK)).toEqual([]);
     });
 
+    it.each(["success", "fail"] as const)(
+        "stores and shows no suggestion of an answer cut off at a token limit (%s), and names the setting until the next request",
+        async (type) => {
+            vi.mocked(requestChatData).mockClear();
+            vi.mocked(requestChatData).mockResolvedValueOnce({ type, result: "- one\n- tw", endReason: "length" });
+            open();
+            await tick();
+            await tick();
+            expect(target.textContent?.trim()).toBe(language.suggestionsCutOff);
+            expect(stored(chatK)).toBeUndefined();
+            expect(buttons()).toBe(1);
+
+            // Nothing is asked again until the person rerolls or the chat goes on.
+            expect(requestChatData).toHaveBeenCalledOnce();
+            send(chatK)();
+            expect(target.textContent).not.toContain(language.suggestionsCutOff);
+            await answer(0);
+            expect(stored(chatK)).toEqual(["one", "two"]);
+            expect(target.textContent).not.toContain(language.suggestionsCutOff);
+        },
+    );
+
     it("opened while the selected chat sends, waits for that send's end to request", () => {
         const end = send(chatK);
         open();

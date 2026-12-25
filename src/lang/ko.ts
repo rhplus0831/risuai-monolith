@@ -1486,6 +1486,8 @@ export const languageKorean = {
     advanced: "고급",
     askReRollAutoSuggestions: "자동 제안 다시 생성",
     creatingSuggestions: "응답 제안 생성 중...",
+    suggestionsCutOff:
+        '응답 제안이 출력 한도에서 잘려 표시하지 않았습니다. 프롬프트 프리셋의 "최대 응답 크기"를 늘려 주세요.',
     sendSuggestionConfirm: (text: boolean, files: boolean) =>
         [
             "이 제안을 전송할까요?\n",

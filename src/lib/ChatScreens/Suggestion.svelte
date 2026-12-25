@@ -191,18 +191,18 @@
     let chatId: string | null = $state(null);
     /** This tab's sends (`localSends`), as the subscription below last saw them. */
     let sends: ReadonlyMap<string, ChatRef | null> = $state.raw(new Map());
-    /** The chat whose last suggestion request was refused for a withheld plugin, or null. */
-    let refusedChatRef: ChatRef | null = $state.raw(null);
+    /** The chat whose last request a withheld plugin refused, or whose answer a token limit cut off, or null. */
+    let refusedChatRef: (ChatRef & { cutOff?: true }) | null = $state.raw(null);
     /** Bumped when the withheld plugins change: `auxRequestRefusal` reads module state Svelte does not track. */
     let withheldRevision = $state(0);
     const stopWithheldWatch = onWithheldChange(() => {
         withheldRevision += 1;
     });
-    /** The refusal line: shown while the selected chat is the refused one and the refusal still holds. */
+    /** The refusal line: shown while the selected chat is the refused one and a plugin's refusal still holds. */
     const refusalLine = $derived.by(() => {
         void withheldRevision;
         if (refusedChatRef === null || !isSelectedChat(refusedChatRef)) return null;
-        return auxRequestRefusal();
+        return refusedChatRef.cutOff ? language.suggestionsCutOff : auxRequestRefusal();
     });
 
     const isSelectedChat = (ref: ChatRef) => {
@@ -384,7 +384,9 @@
                 "submodel",
                 requestController.signal,
             );
-            if (rq2.type !== "fail" && rq2.type !== "streaming" && rq2.type !== "multiline" && canApply()) {
+            if (rq2.type !== "streaming" && rq2.endReason === "length") {
+                if (stillCurrentRequest()) refusedChatRef = { ...requestChatRef, cutOff: true };
+            } else if (rq2.type !== "fail" && rq2.type !== "streaming" && rq2.type !== "multiline" && canApply()) {
                 // A translation or memory save can move the revision without changing the prompt.
                 // Compare the actual inputs, rereading only a detached tail whose revision moved.
                 const answerRevision = heldChatRevision(requestChatRef);

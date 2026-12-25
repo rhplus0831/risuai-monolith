@@ -275,7 +275,8 @@ Look for component contracts in their `<script>` headers and module contracts in
 - `requestSuggestions` pins the chat through the answer. When `heldTail` lacks rows, it tries a
   [detached read](chat-store.md#selection) before a full load. A translation or memory save can advance the revision
   without invalidating the inputs or stored list. Verifying an answer after a revision change re-reads a detached tail
-  and never forces a full load.
+  and never forces a full load. An answer that a token limit cut off is not stored: the strip names the setting to raise
+  until the next request or chat change.
 - Both prompt formats omit paired `<Thoughts>` blocks, comments and hidden keys while retaining the original rows for
   comparison. `suggestionBatch` numbers short, single-line options for one translation. If numbering or line boundaries
   change, the strip translates options separately. The send button uses the original text.

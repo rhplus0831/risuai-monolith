@@ -1478,6 +1478,8 @@ export const languageEnglish = {
     advanced: "Advanced",
     askReRollAutoSuggestions: "Re-Roll Auto Suggestions",
     creatingSuggestions: "Creating Suggestions...",
+    suggestionsCutOff:
+        'The suggestions were cut off at the output limit, so they are not shown. Raise "Max Response Size" in the prompt preset.',
     sendSuggestionConfirm: (text: boolean, files: boolean) =>
         [
             "Send this suggestion?\n",
