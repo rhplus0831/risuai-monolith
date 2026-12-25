@@ -845,6 +845,31 @@
             autocomplete="off"
             bind:value={currentCharacter.customNotificationMessage}
         />
+        <!-- The answers to `RemoteMediaBanner`, local as well. -->
+        {@const { allowed = [], refused = [] } = currentCharacter.remoteMedia ?? {}}
+        {#if allowed.length + refused.length > 0}
+            <span class="text-textcolor">{language.remoteMedia.listTitle}</span>
+            <p class="text-sm text-textcolor2">{language.remoteMedia.listHelp}</p>
+            <ul class="mt-2 mb-6 space-y-2">
+                {#each [...allowed, ...refused] as server (server)}
+                    <li class="flex items-center gap-2 text-sm">
+                        <span class="min-w-0 flex-1 break-all">{server}</span>
+                        <span class="text-textcolor2">
+                            {allowed.includes(server) ? language.remoteMedia.allowed : language.remoteMedia.blocked}
+                        </span>
+                        <Button
+                            size="sm"
+                            styled="outlined"
+                            onclick={() => {
+                                // Leaves out `quiet`, so a card that was told to stop asking starts again.
+                                const others = (servers: string[]) => servers.filter((other) => other !== server);
+                                currentCharacter.remoteMedia = { allowed: others(allowed), refused: others(refused) };
+                            }}>{language.remoteMedia.remove}</Button
+                        >
+                    </li>
+                {/each}
+            </ul>
+        {/if}
         <!-- The chat's fields wait while the selected chat loads. -->
         {#if currentChat}
             <span class="text-textcolor">{language.authorNote} <Help key="chatNote" /></span>

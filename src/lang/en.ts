@@ -68,7 +68,7 @@ export const languageEnglish = {
         warning:
             "Allowing a domain lets its stylesheets affect the whole app, beyond chat bubbles. Only allow domains you trust.",
         description:
-            "Known font services and selected Korean font CDN paths are allowed by default. Other HTTPS stylesheets need your approval; saved domains apply to all chats.",
+            "Known font services and selected Korean font CDN paths are allowed by default. Other HTTPS stylesheets need your approval; saved domains apply to all chats. Pictures and sounds from saved domains load without a question too.",
         domain: "Domain or HTTPS URL",
         allow: "Allow domain",
         ignore: "Ignore",
@@ -86,6 +86,11 @@ export const languageEnglish = {
         load: "Load these",
         refuse: "Don't load",
         notLoaded: "Not loaded from {host}. Tap to choose.",
+        listTitle: "Servers for pictures and sounds",
+        listHelp: "This character loads files only from servers you allowed. Remove a server to be asked again.",
+        allowed: "Allowed",
+        blocked: "Blocked",
+        remove: "Remove",
     },
     oocPanel: {
         title: "OOC session",

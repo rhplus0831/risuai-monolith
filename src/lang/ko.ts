@@ -40,7 +40,7 @@ export const languageKorean = {
         warning:
             "도메인을 허용하면 해당 스타일시트가 채팅 말풍선뿐 아니라 앱 전체의 모양을 바꿀 수 있습니다. 신뢰하는 도메인만 허용해 주세요.",
         description:
-            "알려진 글꼴 서비스와 일부 한글 글꼴 CDN 경로는 기본으로 허용합니다. 그 밖의 HTTPS 스타일시트는 승인이 필요하며, 허용한 도메인은 모든 채팅에 적용됩니다.",
+            "알려진 글꼴 서비스와 일부 한글 글꼴 CDN 경로는 기본으로 허용합니다. 그 밖의 HTTPS 스타일시트는 승인이 필요하며, 허용한 도메인은 모든 채팅에 적용됩니다. 허용한 도메인의 이미지와 소리도 묻지 않고 불러옵니다.",
         domain: "도메인 또는 HTTPS URL",
         allow: "도메인 허용",
         ignore: "무시",
@@ -58,6 +58,11 @@ export const languageKorean = {
         load: "불러오기",
         refuse: "불러오지 않기",
         notLoaded: "{host}에서 불러오지 않았습니다. 눌러서 선택해 주세요.",
+        listTitle: "이미지와 소리를 불러올 서버",
+        listHelp: "이 캐릭터는 허용한 서버에서만 파일을 불러옵니다. 서버를 목록에서 삭제하면 다시 물어봅니다.",
+        allowed: "허용함",
+        blocked: "차단함",
+        remove: "삭제",
     },
     oocPanel: {
         title: "OOC 세션",

@@ -27,7 +27,7 @@ import { normalizeCharacter } from "../../../shared/characters.ts";
 import type { ChatRecord } from "../../../shared/chats.ts";
 import { language } from "src/lang";
 import { alertConfirm, alertInput, alertSelect } from "src/ts/alert";
-import { characterSnapshot, selectedCharacter } from "src/ts/storage/characterStore.svelte";
+import { characterSnapshot, selectedCharacter, updateCharacter } from "src/ts/storage/characterStore.svelte";
 import {
     activateCharacterVersion,
     deleteCharacterVersion,
@@ -211,6 +211,28 @@ it("shows the restricted editor for a private head and restores Display on retur
 
     flushSync(() => selectCharacter(chaId));
     expect(heading()).toBe(language.characterDisplay);
+});
+
+it("lists the servers a card asked about, a private one too, and asks again about a removed one", () => {
+    const answers = () => characterSnapshot(privateId)!.remoteMedia;
+    const rows = () => [...target.querySelectorAll("li")].map((row) => row.textContent.replace(/\s+/g, " ").trim());
+    const removeLast = () => flushSync(() => [...target.querySelectorAll<HTMLElement>("li button")].at(-1)!.click());
+    selectCharacter(privateId);
+    render();
+    expect(rows()).toEqual([]);
+
+    updateCharacter(privateId, { remoteMedia: { allowed: ["a.example"], refused: ["b.example"], quiet: true } });
+    flushSync();
+    const { allowed, blocked, remove, listTitle } = language.remoteMedia;
+    expect(target.textContent).toContain(listTitle);
+    expect(rows()).toEqual([`a.example ${allowed} ${remove}`, `b.example ${blocked} ${remove}`]);
+
+    removeLast();
+    expect(rows()).toEqual([`a.example ${allowed} ${remove}`]);
+    expect(answers()).toEqual({ allowed: ["a.example"], refused: [] });
+    removeLast();
+    expect(target.textContent).not.toContain(listTitle);
+    expect(answers()).toEqual({ allowed: [], refused: [] });
 });
 
 it("keeps Display and shows the notice for a private snapshot pinned to a regular head", () => {

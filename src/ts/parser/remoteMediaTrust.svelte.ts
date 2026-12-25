@@ -19,23 +19,15 @@ const approved = (href: string, hosts: readonly string[]) => classifyCssImport(`
  */
 export const loadsUnasked: MayLoad = ({ href, imported }) => approved(href, imported ? currentCssImportHosts() : []);
 
-export type MediaGate = {
-    /** The owner of the content, if a chat shows it. */
-    chaId?: string;
-    /** Changes whenever `mayLoad` answers differently. */
-    key: string;
-    mayLoad: MayLoad;
-};
+export type MediaGate = ReturnType<typeof mediaGate>;
 
-/** What the content of `chaId` may load now. Reading it follows the answers. */
-export function mediaGate(chaId?: string): MediaGate {
+/** What the content of `chaId` may load now, with a `key` that differs whenever `mayLoad` does. Follows the answers. */
+export function mediaGate(chaId?: string) {
     const hosts = currentCssImportHosts();
     const allowed = (chaId && findCharacter(chaId)?.remoteMedia?.allowed) || [];
-    return {
-        chaId,
-        key: JSON.stringify([chaId, hosts, allowed]),
-        mayLoad: ({ server, href, imported }) => approved(href, hosts) || (!imported && allowed.includes(server)),
-    };
+    const mayLoad: MayLoad = ({ server, href, imported }) =>
+        approved(href, hosts) || (!imported && allowed.includes(server));
+    return { chaId, key: JSON.stringify([chaId, hosts, allowed]), mayLoad };
 }
 
 /** One entry for each server that a place on screen waits for. */
@@ -87,17 +79,15 @@ export function mediaQuestion(chaId: string): { server: string; href: string }[]
 
 /** Stores the answers. With `quiet` the content no longer asks by itself; a tap on something closed still does. */
 export function answerMedia(chaId: string, allowed: readonly string[], refused: readonly string[], quiet = false) {
-    untrack(() => {
-        const before = findCharacter(chaId)?.remoteMedia;
-        const others = (servers: readonly string[] = []) =>
-            servers.filter((server) => !allowed.includes(server) && !refused.includes(server));
-        const remoteMedia = {
-            ...before,
-            allowed: [...others(before?.allowed), ...allowed],
-            refused: [...others(before?.refused), ...refused],
-            ...(quiet ? { quiet } : {}),
-        };
-        updateCharacter(chaId, { remoteMedia: normalizeMediaAnswers(remoteMedia) });
-        tapped = undefined;
-    });
+    const before = findCharacter(chaId)?.remoteMedia;
+    const others = (servers: readonly string[] = []) =>
+        servers.filter((server) => !allowed.includes(server) && !refused.includes(server));
+    const remoteMedia = {
+        ...before,
+        allowed: [...others(before?.allowed), ...allowed],
+        refused: [...others(before?.refused), ...refused],
+        ...(quiet ? { quiet } : {}),
+    };
+    updateCharacter(chaId, { remoteMedia: normalizeMediaAnswers(remoteMedia) });
+    tapped = undefined;
 }
