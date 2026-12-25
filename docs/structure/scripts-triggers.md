@@ -313,9 +313,10 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
   the copy, including a duplicate target id, skips the edit silently. `v2SetLorebookActivation` warns on an invalid
   index, while `v2ModifyLorebookByIndex` and `v2DeleteLorebookByIndex` skip it silently. A character patch refused by
   the store ends the job through the `LuaJobFatalError` latch.
-- An index that a variable or macro leaves blank makes any effect that writes or deletes at it warn and skip, as does a
-  blank key for `v2ModifyLorebook`. An index field left blank means 0, and a key field left blank the first entry
-  without a key.
+- An index that a variable or macro leaves blank (`leftBlank`) makes any effect that writes or deletes at it warn and
+  skip, as does a blank key for `v2ModifyLorebook`. A lookup by such a key finds nothing, and `v2SetCharAt` keeps the
+  text. In a field left blank, an index means 0 and a key the first entry without one. A blank name lists every entry in
+  `v2GetLorebookByName`, wherever it comes from, as in RisuAI.
 
 ## Recipes
 

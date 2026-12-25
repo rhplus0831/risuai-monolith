@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { loreBook } from "../../../shared/database.ts";
+import type { triggerEffect } from "../../../shared/triggers.ts";
 import { observeTriggerWait } from "./triggerWait.ts";
 import { ef, harness, out, say, setVar, texts, trig, v } from "./triggerRuntimeHarness.ts";
 
@@ -348,6 +349,46 @@ describe("an index without a number", () => {
         await h.run();
         expect(h.stored.globalLore.map((lore) => lore.content)).toEqual(["content-first", content]);
         expect(warn).toHaveBeenCalledTimes(target.target ? 1 : 0);
+    });
+
+    /** The variable `out` after `effect`, with `idx` holding `idx`. */
+    const outOf = async (idx: string, effect: triggerEffect) => {
+        const globalLore = [{ ...entry("first"), comment: "The first" }, entry("")];
+        const h = harness({ char: { globalLore }, triggers: [trig([setVar("idx", "=", idx), effect])] });
+        return (await h.run())?.chat.scriptstate?.$out;
+    };
+
+    it.each([
+        ["v2GetLorebookIndexViaName", "name", "-1", "1"],
+        ["v2GetLorebook", "target", "null", "content-"],
+    ])("%s finds nothing by a key that a variable or macro leaves blank", async (type, field, nothing, blankField) => {
+        const lookup = (text: string, from: string) => out(type, "out", { [field]: text, [`${field}Type`]: from });
+        for (const idx of ["", " "]) {
+            expect(await outOf(idx, lookup("idx", "var"))).toBe(nothing);
+            expect(await outOf(idx, lookup("{{getvar::idx}}", "value"))).toBe(nothing);
+        }
+        // The author left the field itself blank.
+        expect(await outOf("", lookup("", "value"))).toBe(blankField);
+    });
+
+    it("v2GetLorebookByName lists every entry for a blank name, as a card's empty search box expects", async () => {
+        const lookup = (name: string, nameType: string) => out("v2GetLorebookByName", "out", { name, nameType });
+        for (const [name, nameType] of [
+            ["idx", "var"],
+            ["{{getvar::idx}}", "value"],
+            ["", "value"],
+        ]) {
+            expect(await outOf("", lookup(name, nameType))).toBe("[0,1]");
+        }
+    });
+
+    it("v2SetCharAt changes no letter at a place that a variable or macro leaves blank", async () => {
+        const set = (index: string, indexType: string) =>
+            out("v2SetCharAt", "out", { source: "abc", sourceType: "value", index, indexType, ...v("X") });
+        expect(await outOf("", set("idx", "var"))).toBe("abc");
+        expect(await outOf("", set("{{getvar::idx}}", "value"))).toBe("abc");
+        expect(await outOf("", set("", "value"))).toBe("Xbc");
+        expect(await outOf("1", set("idx", "var"))).toBe("aXc");
     });
 });
 

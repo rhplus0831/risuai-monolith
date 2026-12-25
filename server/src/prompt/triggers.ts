@@ -804,13 +804,17 @@ export function createTriggerRuntime(host: TriggerHost, limits = DEFAULT_TRIGGER
         const operand = (type: string | undefined, text: string) =>
             type === "value" ? parse(text) : getVar(parse(text));
 
+        /** Whether a variable or macro left an operand blank. A field left blank in the editor is meant that way. */
+        const leftBlank = (value: string, text: string): boolean =>
+            String(value).trim() === "" && String(text ?? "").trim() !== "";
+
         /**
          * The index an effect writes or deletes at, null to skip it: `Number` reads the blank text a variable or macro
          * gives as 0, the first entry. A field left blank in the editor does mean 0.
          */
         const writeIndex = (type: string | undefined, text: string): number | null => {
             const value = operand(type, text);
-            if (String(value).trim() === "" && String(text ?? "").trim() !== "") {
+            if (leftBlank(value, text)) {
                 console.warn("[Trigger] An index has no number; the effect was skipped");
                 return null;
             }
@@ -1309,7 +1313,7 @@ export function createTriggerRuntime(host: TriggerHost, limits = DEFAULT_TRIGGER
                         const target = operand(effect.targetType, effect.target);
                         const value = operand(effect.valueType, effect.value);
                         // Blank text from a variable or macro names no entry, not the first one without a key.
-                        if (target === "" && effect.target) {
+                        if (leftBlank(target, effect.target)) {
                             console.warn("[Trigger] A lorebook key is blank; the effect was skipped");
                             break;
                         }
@@ -1323,7 +1327,9 @@ export function createTriggerRuntime(host: TriggerHost, limits = DEFAULT_TRIGGER
                     case "v2GetLorebook": {
                         char.globalLore = char.globalLore ?? [];
                         const target = operand(effect.targetType, effect.target);
-                        const at = char.globalLore.findIndex((v) => v.key === target);
+                        const at = leftBlank(target, effect.target)
+                            ? -1
+                            : char.globalLore.findIndex((v) => v.key === target);
                         setVar(parse(effect.outputVar), at === -1 ? "null" : char.globalLore[at].content);
                         break;
                     }
@@ -1365,7 +1371,7 @@ export function createTriggerRuntime(host: TriggerHost, limits = DEFAULT_TRIGGER
                     case "v2GetLorebookIndexViaName": {
                         char.globalLore = char.globalLore ?? [];
                         const name = operand(effect.nameType, effect.name);
-                        const at = char.globalLore.findIndex((v) => v.key === name);
+                        const at = leftBlank(name, effect.name) ? -1 : char.globalLore.findIndex((v) => v.key === name);
                         setVar(parse(effect.outputVar), at.toString());
                         break;
                     }
@@ -1406,10 +1412,9 @@ export function createTriggerRuntime(host: TriggerHost, limits = DEFAULT_TRIGGER
                     }
                     case "v2SetCharAt": {
                         const source = operand(effect.sourceType, effect.source);
-                        const at =
-                            effect.indexType === "value"
-                                ? Number(parse(effect.index))
-                                : Number(getVar(parse(effect.index)));
+                        const place = operand(effect.indexType, effect.index);
+                        // `Number` reads blank text as 0, the first letter. Without a place the text stays as it is.
+                        const at = leftBlank(place, effect.index) ? NaN : Number(place);
                         const value = operand(effect.valueType, effect.value);
                         setVar(parse(effect.outputVar), setCharAt(source, at, value));
                         break;
@@ -1892,6 +1897,7 @@ export function createTriggerRuntime(host: TriggerHost, limits = DEFAULT_TRIGGER
                     case "v2GetLorebookByName": {
                         char.globalLore = char.globalLore ?? [];
                         const name = operand(effect.nameType, effect.name);
+                        // A blank pattern lists every entry, also from a variable: a card's search box can count on it.
                         // The client compiles the pattern first, even with no entry to test.
                         await regexValue<boolean>({ op: "test", pattern: name, flags: "i", input: "" });
                         const matchingIndices: number[] = [];
