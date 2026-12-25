@@ -285,6 +285,10 @@ describe("sanitized images", () => {
             ["a sign that not every browser takes into a name", "background:\u00d7url(https://host.example/a)"],
             ["a name in another script", "--x:\ud55curl(url(https://host.example/a))"],
             ["an opened HTML comment", "--x:<!--url(https://host.example/a)"],
+            [
+                "a local reference that ends early in Firefox",
+                "filter:url(#a \\);background:url(https://host.example/a)",
+            ],
             ["src()", 'background:src("https://host.example/a")'],
         ])("finds an image after %s", (_, style) => {
             const inline = document.createElement("p");

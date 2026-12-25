@@ -49,8 +49,11 @@ export function replaceStyleBlocks(
 
 type CssToken = {
     type: "string" | "url" | "function" | "at" | "name" | "other";
-    /** Without quotes and escapes; names in lower case. `?` is a function that browsers can read differently. */
-    value: string;
+    /**
+     * Without quotes and escapes; names in lower case. Browsers can read a function named `?`, or a `url(...)`
+     * without a value, differently.
+     */
+    value?: string;
     start: number;
     end: number;
 };
@@ -129,7 +132,10 @@ function* cssTokens(text: string): Generator<CssToken> {
                 if (text[inner] !== '"' && text[inner] !== "'") {
                     const end = cssEnd(text, inner, ")");
                     i = Math.min(end + 1, text.length);
-                    yield { type: "url", value: cssUnescape(text.slice(inner, end)), start, end: i };
+                    const address = text.slice(inner, end);
+                    // Firefox does not take a backslash after a space as an escape, so `\)` ends the address there.
+                    const value = /[\t\n\f\r ]\\/.test(address) ? undefined : cssUnescape(address);
+                    yield { type: "url", value, start, end: i };
                     continue;
                 }
             }
