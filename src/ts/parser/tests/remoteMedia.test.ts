@@ -69,6 +69,8 @@ const ways: Record<string, string> = {
     "a style sheet's nested rule": `<style>@media all{@supports (color:red){.a{&:hover{cursor:url(${far}),auto}}}}</style>`,
     "a style sheet's import": `<style>@import "${far}";</style>`,
     "a style sheet's import in escapes": `<style>@\\69mport url(${far});</style>`,
+    "a style sheet inside an import": `<style>@import "data:text/css,@import%20%22${far}%22";</style>`,
+    "a style sheet inside an import in escapes": `<style>@\\69mport "data:text/css,@import%20%22${far}%22";</style>`,
     "a name in escapes": `<p style="background:u\\72l(${far})">x</p>`,
     "an address in escapes": `<p style="background:url(\\68ttps\\3a //far.example/leak)">x</p>`,
     "a string across lines": `<style>.a{background:url("https://far.ex\\\nample/leak")}</style>`,
@@ -82,6 +84,7 @@ const ways: Record<string, string> = {
     "a playlist by its type": `<audio src="data:application/vnd.apple.mpegurl,${far}"></audio>`,
     "a playlist by its text": `<video src="data:video/mp4;base64,${btoa(`#EXTM3U\n${far}`)}"></video>`,
     "a document used for a part of it": filter(`<feImage href="${far}"/>`),
+    "a document whose type goes across lines": filter(`<feImage href="${far}"/>`).replace("/svg", "/&#9;svg"),
     "a document in base64": filter(`<feImage href="${far}"/>`, base64),
     "a document in base64 for web addresses": filter(`<feImage href="${far}"/><!--????-->`, (svg) =>
         base64(svg).replace(/[^,]*$/, (body) => body.replaceAll("+", "-").replaceAll("/", "_")),
@@ -206,6 +209,13 @@ describe("closed content", () => {
         body.firstElementChild!.append(style);
         closeRemoteMedia(body, none);
         expect(style.textContent).toMatch(/^\.a\{fill:url\("data:image\/svg\+xml;held=[\da-f]+,"\)\}$/);
+
+        // A browser skips the text of an element inside, so it must not stay there to split a name.
+        const inside = style.ownerDocument.createElementNS(style.namespaceURI, "g");
+        inside.textContent = "x";
+        style.replaceChildren(".a{fill:u", inside, `rl(${far}#g)}`);
+        closeRemoteMedia(body, none);
+        expect([style.childElementCount, style.textContent]).toEqual([0, `.a{fill:uxrl(${far}#g)}`]);
     });
 
     it("keeps what the caller lets through, and tells it an import from other files", () => {
@@ -375,5 +385,16 @@ describe("opened content", () => {
         expect(openRemoteCss(sheet, only("far.example"), waiting)).toBe(
             `.a{background:url("https://far.example/leak?a%5C");color:red}`,
         );
+    });
+
+    it("loads nothing from another server through a quote in the allowed server's name", () => {
+        const { root, waiting } = open(
+            `<p style="background:url('https://a&quot;),image-set(\\'//far.example/leak\\');/*')">x</p>`,
+            only(`a"),image-set('`),
+        );
+        expect(root.querySelector("p")!.getAttribute("style")).toBe(
+            `background:url("https://a%22),image-set('//far.example/leak');/*")`,
+        );
+        expect(waiting.size).toBe(0);
     });
 });

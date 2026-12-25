@@ -66,8 +66,9 @@ type Place = {
 
 /** Reads an address as the browser would: this app's own, one that nothing may request, or one on another server. */
 function readAddress(value: string, { imported = false, part, playable }: Place): "own" | "never" | RemoteAddress {
-    // A picture or font inside the content names nothing, and it can be large.
-    if (!playable && /^data:(?:image\/(?!svg)|font\/|application\/(?:x-)?font)/i.test(value)) return "own";
+    // A picture or font inside the content names nothing, and it can be large. The URL parser drops line breaks and tabs.
+    const plain = /^data:(?:image\/(?:png|jpe?g|gif|webp|avif|bmp)[;,]|font\/|application\/(?:x-)?font)/i;
+    if (!playable && !imported && plain.test(value)) return "own";
     let url: URL;
     try {
         url = new URL(value, document.baseURI);
@@ -76,11 +77,13 @@ function readAddress(value: string, { imported = false, part, playable }: Place)
     }
     if (url.protocol === "blob:") return "own";
     if (url.protocol === "data:") {
-        return (playable && isDataPlaylist(url)) || (part && namesFiles(url)) ? "never" : "own";
+        // A style sheet names files as well. Only a stand-in without content holds none.
+        const sheet = imported && value.replace(standIn, "") !== "";
+        return sheet || (playable && isDataPlaylist(url)) || (part && namesFiles(url)) ? "never" : "own";
     }
     if (url.protocol !== "https:" && url.protocol !== "http:") return "never";
-    // A backslash would escape the quote that ends the address in CSS.
-    const href = url.href.replaceAll("\\", "%5C");
+    // In CSS a quote (servers' names may hold one) would end the address early, and a backslash hide its end.
+    const href = url.href.replaceAll("\\", "%5C").replaceAll('"', "%22");
     if (url.origin === location.origin) {
         let path = url.pathname;
         // The router decodes the path, and whatever stands before it can have done so already.
@@ -141,7 +144,8 @@ function changeAddresses(root: ParentNode, change: Change): Element[] {
         if (kind === "style") {
             const css = element.textContent ?? "";
             const next = changeCss(css, change);
-            if (next !== css) {
+            // A browser skips the text of elements inside, which would split a name differently.
+            if (next !== css || element.firstElementChild) {
                 element.textContent = next;
                 changed.push(element);
             }
