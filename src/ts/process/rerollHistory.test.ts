@@ -472,6 +472,24 @@ describe("createRerollHistory", () => {
             expect(total(server.chat("c", ref.chatId)!.data.message as Message[])).toEqual(read(1707));
         });
 
+        it("comes back with a reply that has no figures of its own, also from an empty turn", () => {
+            const history = createRerollHistory();
+            const ref = freshChat([m("u", "Hi", "user")]);
+            // The answer to `r1` was refused after it was paid for, and `r2` was stopped before the provider named any.
+            rerollTo(history, ref, "u", [{ ...m("r1", ""), discarded: figures(300) }]);
+            rerollTo(history, ref, "u", [{ ...m("r2", ""), discarded: figures(300) }]);
+            for (const [move, shown] of [
+                ["back", ["u", "r1"]],
+                ["back", ["u"]],
+                ["forward", ["u", "r1"]],
+                ["forward", ["u", "r2"]],
+            ] as const) {
+                expect(history[move](ref)).toBe(true);
+                expect(ids(ref)).toEqual(shown);
+                if (shown.length > 1) expect(total(chat.findChat(ref)!.message)).toEqual(read(300));
+            }
+        });
+
         it("comes back with a reply that was deleted by hand before the next one was made", () => {
             const history = createRerollHistory();
             const ref = freshChat([m("u", "Hi", "user"), reply("r1", 100, figures(7))]);

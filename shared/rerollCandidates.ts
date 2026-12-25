@@ -232,12 +232,13 @@ export function withDiscardedOf(leaving: DeepReadonly<Message[]>, arriving: Deep
     const taken = sumFigures(leaving.map((message) => message.discarded));
     const heir = replies.find((message) => message.role === "char" && !message.isComment);
     if (heir) {
-        // No reply took over from ones that were deleted by hand, so these bring back everything they had.
+        const left = own(leaving).flatMap(messageFigures);
+        const had = arriving.map((message) => message.discarded);
         const rest = figuresWithout(taken, sumFigures(replies.flatMap(messageFigures)));
-        addDiscarded(heir, [
-            ...own(leaving).flatMap(messageFigures),
-            ...(rest ? [rest] : [taken, ...arriving.map((message) => message.discarded)]),
-        ]);
+        // No reply took over from ones that were deleted by hand or left an empty turn, so these bring back everything
+        // they had. Replies without figures of their own show that only in what they had taken over themselves.
+        const takenOver = rest && figuresWithout(sumFigures([...left, rest]), sumFigures(had));
+        addDiscarded(heir, [...left, ...(takenOver ? [rest] : [taken, ...had])]);
     }
     return replies;
 }
