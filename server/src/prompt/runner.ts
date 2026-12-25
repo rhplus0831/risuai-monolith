@@ -1222,7 +1222,11 @@ async function runSpeaker(arg: {
                     cover(),
                 );
             } else if (deps.lock.holder(characterId, chatId, lastMessage.chatId!) === null) {
-                writeOwn([{ op: "setText", id: lastMessage.chatId!, text: lastMessage.data + suffix }]);
+                // The reply that shows the error also holds what the failed requests had cost.
+                const row = { ...lastMessage };
+                addDiscarded(row, [figures()]);
+                const set = { data: lastMessage.data + suffix, ...(row.discarded && { discarded: row.discarded }) };
+                writeOwn([{ op: "patchMessage", id: lastMessage.chatId!, set, unset: [] }]);
             }
             return { type: "stop", ...(reroll && generation ? { messageId: generation.messageId } : {}) };
         }

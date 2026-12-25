@@ -1653,9 +1653,9 @@ export interface Message {
     /** After append, only the newest non-comment message and live job rows retain variable checkpoints. */
     scriptstateCheckpoint?: { before: ScriptstateSnapshot; after?: ScriptstateSnapshot };
     /**
-     * What replies that are no longer kept had used and cost: ones a reroll replaced, failed rerolls and versions
-     * dropped for a limit. Only the chat's totals count it (`messageFigures`). Chat files, RisuAI exports and the
-     * history macros leave it out.
+     * What replies that are no longer kept had used and cost: ones a reroll replaced, failed rerolls, versions dropped
+     * for a limit, and failed sends whose error text it shows. Only the chat's totals count it (`messageFigures`). Chat
+     * files, RisuAI exports and the history macros leave it out.
      */
     discarded?: GenerationFigures;
 }

@@ -923,6 +923,23 @@ describe("usage and cost of a reply made by several requests", () => {
         expect(await paid(chaId)).toEqual(figures(500, 0.05, 2));
     });
 
+    it("counts the failed requests of an empty Send whose error is added to the earlier reply", async () => {
+        await patchProviders({ useStreaming: false, inlayErrorResponse: true });
+        const chaId = await seed();
+        const [, before] = (await readChat(chaId)).data.message;
+        for (const calls of [1, 2]) {
+            answers = [{ text: "Привет.", tokens: 400, usd: 0.04 }];
+            expect((await job("send", chaId)).terminal).toMatchObject({ type: "done" });
+            const [, reply, ...rest] = (await readChat(chaId)).data.message;
+            expect(rest).toEqual([]);
+            expect(reply).toEqual({
+                ...before,
+                data: expect.stringMatching(/^First part\.\n```risuerror/),
+                discarded: figures(400 * calls, 0.04 * calls, calls),
+            });
+        }
+    });
+
     it.each([
         ["a quietly streamed Send", "send", { halfStreaming: true }],
         ["a typed Continue", "continue", {}],
