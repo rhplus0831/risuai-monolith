@@ -388,8 +388,8 @@ const bubbleColor = "#e5e7eb";
 const darkCardColor = "#121212";
 
 /**
- * The type of the cards the app draws behind messages: the scheme's. A person's own text color that reads better on
- * the dark cards keeps them under a light scheme too, where it was chosen for them.
+ * The type of the cards, and of the screen over a picture, that the app draws behind messages: the scheme's. A person's
+ * own text color that reads better on the dark ones keeps them under a light scheme too, where it was chosen for them.
  */
 function messageCards(customCSS: string): "dark" | "light" {
     const scheme = settings.ui.colorScheme ?? defaultColorScheme;
@@ -419,8 +419,18 @@ export function messageSurface(
     } else if (place === "transcript" && settings.ui.theme === "metatron") {
         type = messageCards(customCSS);
         surface = type === "light" ? scheme.darkbg : darkCardColor;
+    } else if (place === "transcript" && (settings.ui.theme === "waifu" || settings.ui.customBackground)) {
+        type = messageCards(customCSS);
+        if (type === "light" && !settings.ui.textScreenColor) {
+            // The screen over a picture, which shows through: as dark as `--risu-text-screen` gets, over a black one.
+            surface = scheme.bgcolor.replace(/[0-9a-f]{2}/gi, (channel) =>
+                Math.round(parseInt(channel, 16) * 0.88)
+                    .toString(16)
+                    .padStart(2, "0"),
+            );
+        }
     }
-    if (surface === "" || (type === "dark" && page === "dark")) return { type, style: "" };
+    if (type === page && (type === "dark" || surface === "")) return { type, style: "" };
 
     const colors: Record<string, string> = {};
     if (type !== page) {

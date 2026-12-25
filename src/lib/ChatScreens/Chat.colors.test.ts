@@ -142,19 +142,24 @@ function readRules(css: string): Rule[] {
                 for (const name of splitList(node.params)) if (!layers.includes(name)) layers.push(name);
                 read(node.nodes ?? [], parents, node.params);
             }
-            if (node.type !== "rule") continue;
-            const selectors = parents.flatMap((parent) =>
-                node.selectors.map((own) =>
-                    own.includes("&") ? own.replaceAll("&", parent) : `${parent} ${own}`.trim(),
-                ),
-            );
+            // Tailwind writes a color mix twice: an opaque one, and for the browsers of today the real one in here.
+            const isMix = node.type === "atrule" && node.name === "supports" && node.params.includes("in lab");
+            if (node.type !== "rule" && !isMix) continue;
+            const selectors =
+                node.type === "atrule"
+                    ? parents
+                    : parents.flatMap((parent) =>
+                          node.selectors.map((own) =>
+                              own.includes("&") ? own.replaceAll("&", parent) : `${parent} ${own}`.trim(),
+                          ),
+                      );
             for (const full of selectors) {
                 if (/::|:host|-moz-|-webkit-/.test(full)) continue;
                 // The typography plugin's opt-out class, which no row carries.
                 const selector = full.replaceAll(':not(:where([class~="not-prose"], [class~="not-prose"] *))', "");
                 for (const important of [true, false]) {
                     const declarations = new Map<string, string>();
-                    for (const child of node.nodes) {
+                    for (const child of node.nodes ?? []) {
                         if (child.type === "decl" && !!child.important === important && colorProperty.test(child.prop))
                             declarations.set(child.prop, child.value);
                     }
@@ -171,7 +176,7 @@ function readRules(css: string): Rule[] {
                     }
                 }
             }
-            read(node.nodes, selectors, layer);
+            read(node.nodes ?? [], selectors, layer);
         }
     };
     read(postcss.parse(css).nodes, [""], "");
@@ -609,5 +614,46 @@ it.each([
     expect(look("Plain")).toEqual([`Plain: ${color} on ${card}`]);
     // The rest of the row follows the card, so that it can be read beside the person's own text.
     const rest = readRow().filter(({ text }) => !["italic", "bold", "both", "‘single’", "“double”"].includes(text));
+    expect(rest.filter(({ contrast }) => contrast < READABLE)).toEqual([]);
+});
+
+/** Puts the mounted row on the screen that `ChatScreen.svelte` draws between a picture of one color and the text. */
+function overPicture(picture: string) {
+    target.style.backgroundColor = picture;
+    const screen = target.querySelector<HTMLElement>(".default-chat-screen")!;
+    screen.style.backgroundColor = "var(--risu-text-screen)";
+}
+
+it.each([
+    ["Waifulike", "waifu", "", "#000000"],
+    ["Waifulike", "waifu", "", "#ffffff"],
+    ["Standard Risu", "", "picture", "#000000"],
+    ["Standard Risu", "", "picture", "#ffffff"],
+])("reads everything of %s over a picture under every light color scheme (%#)", async (_n, theme, custom, picture) => {
+    settings.ui.customBackground = custom;
+    await render(theme);
+    overPicture(picture);
+    expect(unreadable(lightSchemes, { labels: true })).toEqual([]);
+});
+
+it.each([
+    ["a dark color scheme", { scheme: "default", textTheme: "standard" }, "Plain: #fafafa on #333333"],
+    ["a person's own light text", { scheme: "light", textTheme: "custom" }, "Plain: #f8f8f2 on #333333"],
+])("keeps the dark screen over a picture for %s", async (_name, { scheme, textTheme }, expected) => {
+    await render("waifu");
+    overPicture("#ffffff");
+    settings.ui.textTheme = textTheme;
+    settings.ui.customTextTheme = {
+        FontColorStandard: "#f8f8f2",
+        FontColorItalic: "#f8f8f2",
+        FontColorBold: "#f8f8f2",
+        FontColorItalicBold: "#f8f8f2",
+        FontColorQuote1: "#8BE9FD",
+        FontColorQuote2: "#FFB86C",
+    };
+    changeColorScheme(scheme);
+    flushSync();
+    expect(look("Plain")).toEqual([expected]);
+    const rest = readRow().filter(({ text, label }) => !label && !["italic", "both"].includes(text));
     expect(rest.filter(({ contrast }) => contrast < READABLE)).toEqual([]);
 });

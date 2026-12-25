@@ -271,15 +271,18 @@ body {
     --risu-theme-meter-memory: #e11ed2;
     --risu-theme-meter-dynamic: #ea580c;
 
-    /* The Metatron theme's cards. */
+    /* The Metatron theme's cards, and the screen between a picture and the text. */
     --risu-message-card: #121212;
     --risu-message-card-border: #222222;
+    --risu-text-screen: rgba(0, 0, 0, 0.8);
 }
 
-/* Set by updateTextThemeAndCSS: the text colors of a light scheme cannot be read on dark cards. */
+/* Set by updateTextThemeAndCSS: the text colors of a light scheme cannot be read on dark ones. */
 :root[data-light-message-cards] {
     --risu-message-card: var(--risu-theme-darkbg);
     --risu-message-card-border: var(--risu-theme-darkborderc);
+    /* Dense enough to read on over a black picture. `messageSurface` reckons with the same share. */
+    --risu-text-screen: color-mix(in srgb, var(--risu-theme-bgcolor) 88%, transparent);
 }
 
 .x-risu-language-json {

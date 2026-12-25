@@ -38,7 +38,7 @@
     const wallPaper = `background: url(${defaultWallpaper})`;
     const externalStyles =
         "background: " +
-        (settings.ui.textScreenColor ? settings.ui.textScreenColor + "80" : "rgba(0,0,0,0.8)") +
+        (settings.ui.textScreenColor ? settings.ui.textScreenColor + "80" : "var(--risu-text-screen)") +
         ";\n" +
         (settings.ui.textBorder
             ? "text-shadow: -1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000, 1px 1px 0 #000;"

@@ -22,7 +22,6 @@ vi.mock("../../ts/stores.svelte", async () =>
 );
 for (const child of [
     "./ResizeBox.svelte",
-    "./DefaultChatScreen.svelte",
     "../Others/ChatList.svelte",
     "./TransitionImage.svelte",
     "./BackgroundDom.svelte",
@@ -31,6 +30,12 @@ for (const child of [
 ]) {
     vi.doMock(child, () => ({ default: () => {} }));
 }
+let textScreen: { customStyle: string };
+vi.doMock("./DefaultChatScreen.svelte", () => ({
+    default: (_anchor: unknown, props: typeof textScreen) => {
+        textScreen = props;
+    },
+}));
 
 const mounted: ReturnType<typeof mount>[] = [];
 beforeEach(() => {
@@ -96,4 +101,21 @@ it("loads a changed background and ignores an older background that finishes aft
     await tick();
     flushSync();
     expect(background()).toContain("data:,newer");
+});
+
+it.each([
+    ["on the picture of Waifulike", { theme: "waifu" }, "var(--risu-text-screen)"],
+    ["on a custom background", { theme: "classic", customBackground: "picture" }, "var(--risu-text-screen)"],
+    ["in a person's own color", { theme: "waifu", textScreenColor: "#112233" }, "#11223380"],
+])("draws the screen behind the text %s", async (_name, ui, background) => {
+    vi.mocked(getCustomBackground).mockImplementation(async (path) => (path ? `background: url("${path}")` : ""));
+    Object.assign(settings.ui, ui);
+    const { default: ChatScreen } = await import("./ChatScreen.svelte");
+    const target = document.createElement("div");
+    document.body.append(target);
+    mounted.push(mount(ChatScreen, { target }));
+    flushSync();
+    await tick();
+    flushSync();
+    expect(textScreen.customStyle).toContain(`background: ${background};`);
 });
