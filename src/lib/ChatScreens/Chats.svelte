@@ -7,9 +7,11 @@
     import { getCharImage } from "src/ts/characters";
     import { createSimpleCharacter, chatRowReload, reloadChatKey } from "src/ts/stores.svelte";
     import {
+        awaitsLastText,
         type ChatRef,
         chatWindow,
         currentChatRef,
+        heldMessageById,
         isMessageLocked,
         isMessageStreamed,
         messagePositionOf,
@@ -108,6 +110,7 @@
         isOptimizedStreamingMessage: boolean;
         streamingOptimizationMode: StreamingDisplayOptimizationMode;
         rawStreamingText: string;
+        unfinished: boolean;
         name: string;
         img: string | Promise<string>;
     };
@@ -1164,22 +1167,26 @@
             let sent: RowUpdate | undefined;
             /** The mounted instance's last text came while the row was held: leaving the hold is an update too. */
             let mountedHeld = false;
-            /** A generation still held the row at its last update, on this device or on another one. */
-            let mountedLocked = false;
+            /** The row's last update brought a part of a reply (`part` below). */
+            let mountedPart = false;
+            const rowStreamed = $derived(isMessageStreamed(ref, row.input.message.chatId));
             const rowLocked = $derived(isMessageLocked(ref, row.input.message.chatId));
             // A whole reply its generation still locks (`Chat.svelte`'s `held`, by the same rule). Its text changes
             // (a continue's acceptance, the tail's writes) and its release reach the mounted instance as updates, so
             // its body keeps the render it showed; a new instance would have none and show the loading markup.
-            const wholeReplyHeld = $derived(
-                row.input.message.data !== "" && rowLocked && !isMessageStreamed(ref, row.input.message.chatId),
-            );
+            const wholeReplyHeld = $derived(row.input.message.data !== "" && rowLocked && !rowStreamed);
             $effect(() => {
                 if (!row.armed) return;
                 const { message, idx, messageId, absoluteChatIndex, streaming, optimized, mode } = row.input;
                 const replyHeld = wholeReplyHeld;
-                const locked = rowLocked;
                 const ctx = context;
                 const data = message.data;
+                // The text is a part of a reply: a generation streams it, on this device or on another one, or has ended
+                // and its last text is still to come, to the chat or from the chat to this row.
+                const part =
+                    rowStreamed ||
+                    (mountedPart &&
+                        (awaitsLastText(ref) || (heldMessageById(ref, messageId) ?? message).data !== data));
                 const portrait = message.role === "user" ? ctx.userIconPortrait : ctx.portrait;
                 const key: MountKey = {
                     text: streaming || replyHeld ? null : data,
@@ -1207,6 +1214,7 @@
                     isOptimizedStreamingMessage: optimized,
                     streamingOptimizationMode: mode,
                     rawStreamingText: data,
+                    unfinished: part,
                     name: message.role === "user" ? ctx.currentUsername : ctx.name,
                     // Reuse the resolved/pending image on text and name updates, including every
                     // stream chunk. A changed source or size class updates the portrait without remounting Chat.
@@ -1229,8 +1237,9 @@
                         }
                         if (Object.keys(update).length) row.instance.updateRow?.(update);
                     } else {
-                        // Streamed text stays until its final form has rendered, which `kept` waits for as well.
-                        let previousBody = mountedLocked || row.kept ? row.instance?.currentBody?.() : undefined;
+                        // The text of a reply in the making stays until the next one has rendered (`kept` waits for it too).
+                        let previousBody =
+                            mountedPart || mountedHeld || row.kept ? row.instance?.currentBody?.() : undefined;
                         const kept = !!row.instance && keepRowHeight(row);
                         if (row.instance) unmount(row.instance);
                         element.classList.remove("far");
@@ -1275,7 +1284,7 @@
                     // Keep the latest equal string after a reload on the same-string comparison path.
                     mountKey = key;
                     mountedHeld = replyHeld;
-                    mountedLocked = locked;
+                    mountedPart = part;
                     mountedCharacter = ctx.character;
                     imageSource = nextImageSource;
                     imageThumb = nextImageThumb;

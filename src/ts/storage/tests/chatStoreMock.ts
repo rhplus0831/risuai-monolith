@@ -100,6 +100,7 @@ export function createChatStoreMock(overrides: ModuleMockOverrides<ChatStoreModu
         hydrateChatWindow: vi.fn(() => "old" as const),
         isChatStale: vi.fn(() => false),
         isChatBehind: vi.fn(() => false),
+        awaitsLastText: vi.fn(() => false),
         isChatKnownAbsent: vi.fn(() => false),
         chatHydrationHold: vi.fn(() => "none" as const),
         prepareChatHydrationRefresh: vi.fn(() => null),

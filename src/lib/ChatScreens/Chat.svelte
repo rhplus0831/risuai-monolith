@@ -197,6 +197,7 @@
     import PartialEditController from "./PartialEditController.svelte";
     import { chatFolderOf } from "../SideBars/chatFolders";
     import {
+        isExpTranslator,
         type LLMCacheEntry,
         llmTranslationCacheKey,
         readLLMCacheEntry,
@@ -356,6 +357,8 @@
         holdLayout?: boolean;
         /** What the instance before this one showed (`ChatBody`). */
         previousBody?: string;
+        /** The text is a part of a reply whose last text has not come yet, also when its generation has ended. */
+        unfinished?: boolean;
     }
 
     let {
@@ -397,6 +400,7 @@
         rawStreamingText = message,
         holdLayout = false,
         previousBody = "",
+        unfinished = false,
     }: Props = $props();
 
     const editorMessageId = $derived(messageId ?? bookmarkMessageId);
@@ -516,7 +520,6 @@
                 !!displayedChat &&
                 findChat(displayedChat)?.lastMemory === messageId),
     );
-    let streaming = $derived(streamingOverride ?? isStreamingMessage(displayedChat, messageId));
     /**
      * Whether this message is locked by a server generation job (its edit, delete, and regenerate are
      * off): while it streams and until the job releases it.
@@ -537,6 +540,14 @@
     // path. Every read below is tracked: the held chats are deep state, so a refresh that brings a
     // translation re-derives it without remounting the row.
     let storedPath = $derived(usesStoredTranslation() && !!messageId && displayedChat !== null);
+    /**
+     * Whether the text is still being written. A device that only receives it shows it as finished text, unless the
+     * rendered path has a translator that costs money: that one waits for the end there as well.
+     */
+    let streaming = $derived(
+        (streamingOverride ?? isStreamingMessage(displayedChat, messageId)) ||
+            ((locked || unfinished) && !storedPath && isExpTranslator()),
+    );
     let storedMessage = $derived(
         storedPath && displayedChat && messageId ? heldMessage(displayedChat, messageId) : undefined,
     );
@@ -665,6 +676,7 @@
         isOptimizedStreamingMessage?: boolean;
         streamingOptimizationMode?: StreamingDisplayOptimizationMode;
         rawStreamingText?: string;
+        unfinished?: boolean;
         name?: string;
         img?: string | Promise<string>;
     }) {
@@ -681,6 +693,7 @@
         if ("isOptimizedStreamingMessage" in update) isOptimizedStreamingMessage = update.isOptimizedStreamingMessage;
         if ("streamingOptimizationMode" in update) streamingOptimizationMode = update.streamingOptimizationMode;
         if ("rawStreamingText" in update) rawStreamingText = update.rawStreamingText;
+        if ("unfinished" in update) unfinished = update.unfinished;
         if ("name" in update) name = update.name;
         if ("img" in update) img = update.img;
     }

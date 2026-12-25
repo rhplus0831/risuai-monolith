@@ -1851,6 +1851,48 @@ describe("the feed's generation locks", () => {
         expect(locked(b, "c")).toBe(false);
     });
 
+    it("awaits the last text of a reply whose lock a hello no longer lists until the chat's revision is compared", async () => {
+        const b = await boot();
+        jobLock(b);
+        jobWrite(b, [setText("setText", "b", "The first part")], [lockOf("b", "g", 1)]);
+        expect(b.chat.awaitsLastText(refK)).toBe(false);
+        // The connection is lost for the last write. No mark asks for a read: the comparison can bring the change.
+        b.live.paused = true;
+        jobWrite(b, [setText("setText", "b", "The first part and the end")], [], { release: "g" });
+        const missed = b.live.queue.splice(0).at(-1)!;
+        if (missed.type !== "change") throw new Error("expected a committed change");
+        b.chat.noteRemoteStreaming([{ characterId: "d", id: "not held", streaming: [lockOf("x", "g")] }]);
+        b.chat.replaceFeedLocks([]);
+        expect(locked(b)).toBe(false);
+        expect(b.chat.awaitsLastText(refK)).toBe(true);
+        expect(b.chat.awaitsLastText({ chaId: "d", chatId: "not held" })).toBe(false);
+        expect(b.chat.isChatBehind(refK)).toBe(false);
+        expect(b.chat.idleChatRefreshes()).toEqual([]);
+        b.sync.reconcileRemote(b.fake.store.listRevisions(), missed.changes);
+        expect(b.chat.awaitsLastText(refK)).toBe(false);
+        expect(mirror(b).message[1].data).toBe("The first part and the end");
+
+        // A generation that ended without another write: the text here is the last one.
+        b.live.paused = false;
+        jobLock(b, "g2");
+        jobWrite(b, [setText("setText", "b", "Another reply")], [lockOf("b", "g2", 1)]);
+        b.live.paused = true;
+        jobEnd(b);
+        b.chat.replaceFeedLocks([]);
+        expect(b.chat.awaitsLastText(refK)).toBe(true);
+        b.sync.reconcileRemote(b.fake.store.listRevisions());
+        expect(b.chat.awaitsLastText(refK)).toBe(false);
+        expect(mirror(b).message[1].data).toBe("Another reply");
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(reads(b)).toEqual([]);
+        quiet(b);
+
+        b.chat.noteRemoteStreaming([{ characterId: "c", id: "k", streaming: [lockOf("b", "g3")] }]);
+        b.chat.replaceFeedLocks([]);
+        b.chat.forgetCharacter("c");
+        expect(b.chat.awaitsLastText(refK)).toBe(false);
+    });
+
     it("keeps a snapshot lock through reconciliation's whole read at its revision and releases it after a newer whole read", async () => {
         const b = await boot();
         b.live.paused = true;

@@ -65,7 +65,8 @@ caching on both sides. See [message rendering](display.md) for the surrounding b
 - `Chat.svelte` holds a nonempty locked row until release if `isMessageStreamed` is false. `Chats.svelte` sends
   text-only changes and release to the same mounted `Chat`, so a continue keeps its existing body. See
   `ChatBody.svelte`'s `held` contract for abort, loading and `whenRendered` behavior. A streamed row is mounted anew
-  when its lock ends and shows the streamed text (`previousBody`) until its final text is transformed.
+  with its final text, which can come after its lock's end, and shows the streamed text (`previousBody`) until that is
+  transformed.
 
 ### Transform confirmations
 

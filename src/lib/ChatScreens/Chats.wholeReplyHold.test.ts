@@ -3,21 +3,38 @@
 // The transcript keeps a whole reply held (`Chat.svelte`'s `held`) through the real chat store and job events: a
 // Half Streaming continue keeps showing the reply it extends, and a feed observer holds the row across a remount.
 // The end of a streamed reply mounts its row anew, which keeps the streamed text until the final one is prepared.
+// A translator that costs money gets only a finished reply, on every device that shows it.
 
 import { flushSync, mount, unmount } from "svelte";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Chat as ChatRecord } from "../../../shared/database.ts";
 import { runRegexScripts } from "../../../shared/scripts/regex.ts";
 import type { TransformRequest, TransformResponse } from "../../../shared/transform.ts";
+import { createTranslatorPreset } from "../../../shared/translatorPresets.ts";
 
+/** The texts that a translator was asked for. */
+const asked = vi.hoisted(() => [] as string[]);
+vi.mock("src/ts/process/request/request", async () =>
+    (await import("src/ts/process/request/tests/requestMock")).createRequestMock({
+        requestChatData: vi.fn(async (arg) => {
+            asked.push(arg.formated.at(-1)!.content as string);
+            return { type: "success" as const, result: "<p>translated</p>" };
+        }),
+    }),
+);
 vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
 
 import { characterList } from "src/ts/storage/characterStore.svelte";
 import {
+    chatNoticeSeq,
+    detachServerJob,
     endServerJob,
     findChat,
+    finishIdleChatRefresh,
+    heldChatRevision,
     isMessageLocked,
     isMessageStreamed,
+    issueChatReadStamp,
     noteRemoteChat,
     noteRemoteStreaming,
     replaceFeedLocks,
@@ -28,7 +45,9 @@ import {
 import { setResourceEpoch } from "src/ts/storage/resourceClient";
 import { selectCharacter } from "src/ts/storage/selection.svelte";
 import { settings } from "src/ts/storage/settingsViews.svelte";
-import { ReloadGUIPointer } from "src/ts/stores.svelte";
+import { ReloadChatPointer, ReloadGUIPointer, reloadChatKey } from "src/ts/stores.svelte";
+import * as globalApi from "src/ts/globalApi.svelte";
+import { LLMCacheStorage } from "src/ts/translator/translator";
 import * as serverAuth from "src/ts/storage/serverAuth";
 import { applyGenerationEvent } from "src/ts/network/generationJobs";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
@@ -142,6 +161,8 @@ beforeEach(() => {
         personas: [{ id: "persona", name: "User", personaPrompt: "", icon: "" }],
         botPresets: [{ id: "preset", name: "Preset" }],
         translator: "",
+        translatorPresets: [createTranslatorPreset("Translate", { id: "translate", prompt: "{{slot::content}}" })],
+        translatorPresetId: "translate",
         useStreaming: false,
         halfStreaming: true,
         streamingDisplayOptimizationMode: "off",
@@ -160,6 +181,7 @@ beforeEach(() => {
     selectChat(ref.chaId, ref.chatId);
     selectCharacter(ref.chaId);
     requests = [];
+    asked.length = 0;
     answers = undefined;
     // Rows have a height, as in a browser.
     vi.stubGlobal(
@@ -400,28 +422,188 @@ it.each(["off", "balanced", "strong"] as const)(
     },
 );
 
-it("keeps an observer's streamed reply until the final row that comes with its release is transformed", async () => {
-    const transcript = renderTranscript();
-    await settle(1200);
-    const update = async (data: string, seq?: number) => {
+/** A device that only watches the reply `row`: the server's writes reach it as change frames or by a read. */
+function watchReply() {
+    const lock = (seq: number) => [{ messageId: "row", generationId: `observed-${counter}`, seq }];
+    const announce = (streaming: ReturnType<typeof lock>) =>
+        noteRemoteStreaming([{ characterId: ref.chaId, id: ref.chatId, streaming }]);
+    const write = (data: string) => {
         const baseRevision = revision(storedVersion);
         storedVersion += 1;
         stored.message[1].data = data;
-        const messages = [{ after: "history", message: clone(stored.message[1]) }];
-        noteRemoteChat(ref, revision(storedVersion), { baseRevision, count: 2, messages });
-        const streaming = seq ? [{ messageId: "row", generationId: `observed-${counter}`, seq }] : [];
-        noteRemoteStreaming([{ characterId: ref.chaId, id: ref.chatId, streaming }]);
-        await drain();
+        return { baseRevision, count: 2, messages: [{ after: "history", message: clone(stored.message[1]) }] };
     };
-    await update("The first part", 1);
+    const note = (patch?: ReturnType<typeof write>) => noteRemoteChat(ref, revision(storedVersion), patch);
+    const read = () => {
+        const data = { characterId: ref.chaId, id: ref.chatId, revision: revision(storedVersion), data: clone(stored) };
+        const readStamp = issueChatReadStamp();
+        finishIdleChatRefresh({ ...data, streaming: [], readStamp }, chatNoticeSeq(ref), heldChatRevision(ref));
+    };
+    return {
+        write,
+        read,
+        part: async (data: string, seq: number) => {
+            note(write(data));
+            announce(lock(seq));
+            await settle(500);
+        },
+        // The ways in which the last text can come.
+        ends: {
+            "with the end of the generation": async (data: string) => {
+                note(write(data));
+                announce([]);
+            },
+            "after the end of the generation": async (data: string) => {
+                write(data);
+                note();
+                announce([]);
+                await settle(500);
+                read();
+            },
+            "after a lost connection": async (data: string) => {
+                const patch = write(data);
+                replaceFeedLocks([]);
+                await settle(500);
+                note(patch);
+            },
+        },
+    };
+}
+const ends = ["with the end of the generation", "after the end of the generation", "after a lost connection"] as const;
+
+it.each(ends)("keeps an observer's streamed reply until its final row, which comes %s, is transformed", async (end) => {
+    const transcript = renderTranscript();
+    await settle(1200);
+    const reply = watchReply();
+    await reply.part("The first part", 1);
     expect(transcript.text()).toBe("The first part");
 
     let answer: () => void;
     answers = new Promise((resolve) => (answer = resolve));
-    await update("The first part and the end");
+    await reply.ends[end]("The first part and the end");
+    await drain();
     expect(isMessageLocked(ref, "row")).toBe(false);
+    expect(targets().at(-1)!.source).toBe("The first part and the end");
     expect(transcript.text()).toBe("The first part");
     answer!();
     await drain();
     expect(transcript.text()).toBe("The first part and the end[stored history]");
+});
+
+it("keeps the text of a whole reply that is held when its row is reloaded", async () => {
+    const transcript = renderTranscript();
+    await settle(1200);
+    noteRemoteStreaming([
+        { characterId: ref.chaId, id: ref.chatId, streaming: [{ messageId: "row", generationId: "held", seq: 0 }] },
+    ]);
+    await settle(16);
+    const body = transcript.body();
+    ReloadChatPointer.set({ [reloadChatKey("row", 1)]: 1 });
+    await drain();
+    expect(transcript.body()).not.toBe(body);
+    expect(transcript.text()).toBe("[row][stored history]");
+});
+
+/** The chat shows its translations by itself, made in this browser from the rendered text. */
+function translateRendered(translatorType: "llm" | "google") {
+    settings.memoryTranslateMedia.translator = "ko";
+    settings.memoryTranslateMedia.translatorType = translatorType;
+    settings.memoryTranslateMedia.llmTranslationTarget = "rendered";
+    (findChat(ref) as ChatRecord).autoTranslate = stored.autoTranslate = true;
+    const cache = new Map<string, unknown>();
+    vi.spyOn(LLMCacheStorage, "getItem").mockImplementation(async (key) => (cache.get(key) ?? null) as never);
+    vi.spyOn(LLMCacheStorage, "setItem").mockImplementation(async (key, value) => {
+        cache.set(key, value);
+        return value;
+    });
+    vi.spyOn(globalApi, "globalFetch").mockImplementation(async (url) => {
+        asked.push(decodeURIComponent(url.split("&q=")[1]));
+        const data = new TextEncoder().encode(JSON.stringify([[["translated"]]]));
+        return { ok: true, status: 200, data, headers: {} };
+    });
+}
+
+it.each(ends)("has a paid translator translate a watched reply once, when its last text has come %s", async (end) => {
+    translateRendered("llm");
+    const transcript = renderTranscript();
+    await settle(1200);
+    const button = () => transcript.row().querySelector(".button-icon-translate");
+    expect(transcript.text()).toBe("translated");
+    expect(button()).not.toBeNull();
+    asked.length = 0;
+
+    // A continue: the translation of the text it extends stays until the first new text.
+    const reply = watchReply();
+    for (const [seq, part] of ["[row]", "[row] goes on", "[row] goes on and on"].entries()) {
+        await reply.part(part, seq);
+        expect(transcript.text()).toBe(seq ? part : "translated");
+        expect(button()).toBeNull();
+    }
+    const ending = reply.ends[end]("[row] goes on and the end");
+    await settle(400);
+    expect(asked).toEqual(end === ends[0] ? [expect.stringContaining("and the end")] : []);
+    await settle(400);
+    await ending;
+    await settle(500);
+    expect(asked).toEqual([expect.stringContaining("and the end")]);
+    expect(transcript.text()).toBe("translated");
+    expect(button()).not.toBeNull();
+});
+
+it("has a paid translator translate a stopped reply that a watching device already shows", async () => {
+    translateRendered("llm");
+    const transcript = renderTranscript();
+    await settle(1200);
+    asked.length = 0;
+    await watchReply().part("The first part", 1);
+    expect(asked).toEqual([]);
+    noteRemoteStreaming([{ characterId: ref.chaId, id: ref.chatId, streaming: [] }]);
+    await settle(500);
+    expect(asked).toEqual([expect.stringContaining("The first part")]);
+    expect(transcript.text()).toBe("translated");
+});
+
+it("has a paid translator wait for the last text on the device that asked for the reply and lost its line", async () => {
+    translateRendered("llm");
+    const transcript = renderTranscript();
+    await settle(1200);
+    asked.length = 0;
+    const target = { messageId: "row", generationId: `lost-${counter}` };
+    const dispatch = (event: Parameters<typeof applyGenerationEvent>[2]) =>
+        applyGenerationEvent("continue-job", ref, event);
+    dispatch({ type: "accepted", epoch, jobId: "continue-job", ...target, revision: revision(1), text: "[row]" });
+    dispatch({ type: "chunk", epoch, ...target, base: 0, keep: 5, text: " goes on", seq: 1 });
+    await settle(500);
+    expect(transcript.text()).toBe("[row] goes on");
+
+    const reply = watchReply();
+    detachServerJob("continue-job");
+    await settle(500);
+    expect(asked).toEqual([]);
+    reply.write("[row] goes on to its end");
+    reply.read();
+    await settle(500);
+    expect(asked).toEqual([expect.stringContaining("goes on to its end")]);
+    expect(transcript.text()).toBe("translated");
+});
+
+it("has a free translator translate the parts of a watched reply as they come", async () => {
+    translateRendered("google");
+    const transcript = renderTranscript();
+    await settle(1200);
+    asked.length = 0;
+    await watchReply().part("The first part", 1);
+    expect(asked).toEqual(["The first part"]);
+    expect(transcript.text()).toBe("translated");
+    expect(transcript.row().querySelector(".button-icon-translate")).not.toBeNull();
+});
+
+it("leaves a watched reply to the rules of the translation that is stored on the message", async () => {
+    translateRendered("llm");
+    settings.memoryTranslateMedia.llmTranslationTarget = "message";
+    const transcript = renderTranscript();
+    await settle(1200);
+    await watchReply().part("The first part", 1);
+    expect(transcript.row().querySelector(".button-icon-translate")).toMatchObject({ disabled: true });
+    expect(asked).toEqual([]);
 });

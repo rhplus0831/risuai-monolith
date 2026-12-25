@@ -627,6 +627,11 @@ const staleChats = new StaleChats();
  */
 const noticedChats = new SvelteMap<string, { seq: number; revision: string | null; rows?: ChatRowsManifest }>();
 let noticeSeq = 0;
+/**
+ * Chats with a generation that ended while this tab was not listening: a `hello` no longer lists its lock, and its last
+ * write has not come. The comparison of the revisions that follows the `hello` settles them (`noteRemoteChat`).
+ */
+const missedEnds = new SvelteSet<string>();
 /** Bumped when `serverGenerations` or `feedLocks` changes, so the chat screen's lock reads re-run. */
 const lockState = $state({ version: 0 });
 // Bumped by a generation's first chunk in this tab (`isMessageStreamed`), apart from the lock readers.
@@ -2967,7 +2972,8 @@ function replaceChatFeedLocks(key: string, revision: string | null, streaming: r
 /**
  * Replaces the feed's whole lock set with a `hello` snapshot, including chats the mirror does not
  * hold, leaving out generations this tab retired. Every call fences snapshots of already-issued reads, including an empty `hello`. Sampled
- * revisions serve only reads without stamped snapshots. This tab's job stream state is independent.
+ * revisions serve only reads without stamped snapshots. This tab's job stream state is independent. The chat of a
+ * lock that is gone awaits the reply's last text until its revision has been compared (`missedEnds`).
  */
 export function replaceFeedLocks(snapshot: readonly ChatStreamingSnapshot[]) {
     feedHelloOrder = ++feedLockOrder;
@@ -2994,6 +3000,8 @@ export function replaceFeedLocks(snapshot: readonly ChatStreamingSnapshot[]) {
         if (!desired.has(messageKey)) {
             feedLocks.delete(messageKey);
             moved = true;
+            const key = messageKey.slice(0, messageKey.lastIndexOf("\u0000"));
+            if (chatRevisions.has(key)) missedEnds.add(key);
         }
     }
     for (const [messageKey, lock] of desired) {
@@ -3014,7 +3022,7 @@ export function replaceFeedLocks(snapshot: readonly ChatStreamingSnapshot[]) {
 
 /**
  * Releases every feed lock whose message key starts with `prefix` (all of them by default): the
- * chat or character is gone or forgotten. Clears matching per-chat ordering state, even without
+ * chat or character is gone or forgotten. Clears matching per-chat ordering state and missed ends, even without
  * locks, so forgotten chats do not accumulate. Not retired.
  */
 export function releaseFeedLocks(prefix = "") {
@@ -3025,9 +3033,9 @@ export function releaseFeedLocks(prefix = "") {
             moved = true;
         }
     }
-    for (const orders of [feedChatOrders, feedReadOrders]) {
-        for (const key of orders.keys()) {
-            if (`${key}\u0000`.startsWith(prefix)) orders.delete(key);
+    for (const state of [feedChatOrders, feedReadOrders, missedEnds]) {
+        for (const key of state.keys()) {
+            if (`${key}\u0000`.startsWith(prefix)) state.delete(key);
         }
     }
     if (moved) {
@@ -3229,6 +3237,11 @@ export function isChatBehind(ref: ChatRef): boolean {
     untrack(dropAnsweredNotices);
     const key = keyOf(ref.chaId, ref.chatId);
     return staleChats.has(key) || noticedChats.has(key);
+}
+
+/** Whether the last text of a generation that has ended may still be on its way to the mirror (reactive). */
+export function awaitsLastText(ref: ChatRef): boolean {
+    return isChatBehind(ref) || missedEnds.has(keyOf(ref.chaId, ref.chatId));
 }
 
 /** A server read or list confirmed this chat is gone, but its placeholder or local work is still held. */
@@ -9344,6 +9357,7 @@ export function noteRemoteChat(
     characterIndexHint?: number,
 ): "noticed" | "collection" | "ignored" {
     const key = keyOf(ref.chaId, ref.chatId);
+    missedEnds.delete(key);
     if (!findCharacter(ref.chaId, characterIndexHint)) {
         return "ignored";
     }

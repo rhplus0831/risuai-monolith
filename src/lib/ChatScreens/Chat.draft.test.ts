@@ -58,6 +58,7 @@ vi.mock("src/ts/util", async (importOriginal) => ({
 vi.mock("src/ts/translator/translator", () => ({
     translateHTML: hoisted.translateHTML,
     getLLMCache: vi.fn(async () => null),
+    isExpTranslator: () => false,
     llmTranslationCacheKey: (source: string) => `llm:k:${source}`,
     readLLMCacheEntry: vi.fn(async () => null),
     writeLLMCacheEntry: vi.fn(async () => undefined),

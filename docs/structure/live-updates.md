@@ -122,6 +122,8 @@ Identifiers the flows below name are not repeated here.
   before locking it. The lock takes its revision from that chat's ref in the same frame, or `null` when there is no ref.
   See `noteRemoteStreaming` and `replaceFeedLocks` for replacement and filtering by
   [retired generation](chat-store.md#locks-and-streaming).
+- A held lock that a `hello` no longer lists ended while the tab was away, and its reply's last write is missing here.
+  `awaitsLastText` counts its chat until the reconcile has compared the revision (`missedEnds`).
 - `chatStatus.svelte.ts` uses `onRemoteStreaming` to recheck the named visible chat for a foreign job with no lock,
   including when a list empties. See [chat status](chat-pipeline.md#state).
 - The adapter stamps whole-chat and refresh window reads with `issueChatReadStamp` before dispatch and carries it with

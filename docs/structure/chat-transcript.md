@@ -138,6 +138,10 @@
   index changes. A different character, chat, message (index for an unidentified row), or auto-translate flag resets the
   choice. A retranslation ends with other text, preset or languages, a saved edit, or its translation turned off.
   Automatic cache checks stay with the body. See [rendered translation](translation.md#rendered-translation).
+- While a generation writes a message, a translator that costs money (`isExpTranslator`) waits for its last text on
+  every device that shows the row: `Chat`'s `streaming` then includes the lock of another device's generation and the
+  time until the last text has come (`unfinished`, from `Chats`). A free one translates each part that a watching device
+  receives.
 - The draft store keys original and stored-translation text by chat ref, message ID, and editor kind. Original reply
   drafts also key by selected candidate and generation. See `resolveEditorKind` for the move into the first candidate
   slot. `BookmarkList` passes `bookmarkMessageId` so a preview shares its message's original draft.

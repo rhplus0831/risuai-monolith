@@ -750,7 +750,8 @@ async function jaTrans(text: string, signal?: AbortSignal) {
 }
 
 /**
- * Provider gate for `translateHTML` while a local send is active, and for composer input translation
+ * Provider gate for `translateHTML` while a local send is active, for a message that a generation still writes
+ * (`streaming` in `src/lib/ChatScreens/Chat.svelte`), and for composer input translation
  * in `src/ts/process/inputTranslation.svelte.ts`, wired by `src/lib/ChatScreens/DefaultChatScreen.svelte`.
  */
 export function isExpTranslator() {
