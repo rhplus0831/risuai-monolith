@@ -338,6 +338,29 @@ it("says how many files are on their way and whether a send waits, only in their
     expect(attachmentStatus(ui)).toBe("");
 });
 
+it("asks before the page closes for as long as a message waits for its file", async () => {
+    const ui = await mountHookComposer({ configureChat: () => {} });
+    const { unloadWarning } = await import("src/ts/storage/resourceSync.svelte");
+    const uploads = await holdUploads();
+    pastePicture(ui);
+    ui.type("Look at this.");
+    // The text itself is stored after a moment, so it needs no question.
+    await until(() => !unloadWarning.active);
+    pressSend(ui);
+    await settle(1000);
+    expect(unloadWarning.active).toBe(true);
+    ui.type("Look at this, please.");
+    await until(() => !unloadWarning.active);
+
+    pressSend(ui);
+    expect(unloadWarning.active).toBe(true);
+    selectChat("c", "b");
+    flushSync();
+    expect(unloadWarning.active).toBe(false);
+    uploads[0].resolve("photo");
+    await settle();
+});
+
 it.each(["fails", "has an unsupported type"] as const)(
     "keeps the message when its picture %s, names the picture and does not send after a later one",
     async (outcome) => {

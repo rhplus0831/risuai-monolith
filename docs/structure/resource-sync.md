@@ -304,7 +304,8 @@ deferred hydrations replay on release.
 - See `startResourceSync` for visibility handling, close warnings and the shared keepalive budget. `prepareUnloadAuth`
   in `resourceClient.ts` keeps a signed token ready while unsaved work exists.
 - `holdUnloadWarning` protects work only this page can finish, including a [removal reroll](chat-pipeline.md#reroll)'s
-  removed replies and, through `guardEditorDrafts`, changed [editor drafts](ui-theming.md#editor-drafts).
+  removed replies, a [send that waits](chat-screen.md#composer-controls) and, through `guardEditorDrafts`, changed
+  [editor drafts](ui-theming.md#editor-drafts).
 - `pagehide` passes `unloadPendingChatWork` to `sendBatchOnUnload`. Only a dispatched request reaches `trackUnloadWork`,
   and answers return through `settleUnloadWork`. See those contracts for eligible groups and late answers. Keepalive is
   best effort and has no request deadline. See [Limitations](#limitations) for restored pages.

@@ -164,7 +164,8 @@ message jumps, navigation, greeting controls and screenshot export.
   files), a file added after the press or one that fails ends a waiting send. A toast (`onSendEnded`) says so, except
   after the person's own change to the message (`withdrawSend`), the X below or a failure with its own dialog.
 - After 300 ms a status line counts the files and says whether a send waits (`sendHeld`). Its X (`dropFiles`) stops the
-  uploads and ends the send, so a hanging upload never blocks the composer.
+  uploads and ends the send, so a hanging upload never blocks the composer. A waiting send holds the
+  [page-close warning](resource-sync.md#unload).
 
 ### Message jumps
 

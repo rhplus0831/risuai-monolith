@@ -470,6 +470,10 @@
     const arrivingFiles = $derived(inputTranslation.filesArriving(chatKey));
     const attaching = $derived(arrivingFiles > 0);
     const attachingSince = delayedBusySince(() => attaching);
+    // Only this page can still send a message that waits here.
+    $effect(() => {
+        if (inputTranslation.sendHeld) return holdUnloadWarning();
+    });
     onDestroy(
         onChatRemoved(({ chaId, chatId }) => {
             if (chatId === null ? chatKey?.startsWith(chaId + "\u0000") : chatKey === chatKeyOf({ chaId, chatId }))
