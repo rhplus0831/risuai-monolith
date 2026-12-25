@@ -11,6 +11,7 @@ import { beginLocalSend } from "src/ts/process/localSends";
 import { readPresetFieldOf, writePresetField } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
 import { bookmarkListOpen } from "src/ts/stores.svelte";
+import { typeWithPendingChange } from "../UI/tests/pendingChange";
 import { reactiveProps } from "../UI/tests/reactiveProps.svelte";
 import OocPanel from "./OocPanel.svelte";
 import OocBookmarkLayers from "./tests/OocBookmarkLayers.svelte";
@@ -622,6 +623,25 @@ it.each(["input[type=text]", "textarea"])(
         expect(fixture.chat.oocToggles).toEqual({
             mood: "calm",
             scene: "calm",
+            [field === "textarea" ? "scene" : "mood"]: "stormy",
+        });
+    },
+);
+
+it.each(["input[type=text]", "textarea"])(
+    "saves the text typed into %s in its own chat when Back shows another chat",
+    (field) => {
+        fixture.definitionsText = "mood=Mood=text\nscene=Scene=textarea";
+        fixture.chat.oocToggles = { mood: "calm", scene: "calm" };
+        render();
+        settingsButton()!.click();
+        flushSync();
+        const input = element<HTMLInputElement | HTMLTextAreaElement>(`#ooc-toggle-settings ${field}`);
+        const change = typeWithPendingChange(input, "stormy");
+        fixture.chat = { ...fixture.chat, id: "next-chat" };
+        flushSync();
+        expect(change).toHaveBeenCalledOnce();
+        expect(mocks.mergeChatMeta).toHaveBeenCalledExactlyOnceWith(ref, "oocToggles", {
             [field === "textarea" ? "scene" : "mood"]: "stormy",
         });
     },

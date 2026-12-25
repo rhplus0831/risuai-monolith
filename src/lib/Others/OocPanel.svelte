@@ -300,19 +300,21 @@
                                 />
                                 {#if ownToggles}
                                     <div class="mt-3">
-                                        {#key chatStatusKey(target)}
+                                        <!-- The editor keeps the chat it was opened for: the browser may store an edit
+                                             while it removes the field, when `ref` already names the next chat. -->
+                                        {#each [{ ...target }] as owner (chatStatusKey(owner))}
                                             <OocToggleEditor
                                                 definitionsText={toggleDefinitions}
                                                 value={oocToggleMap(chat.oocToggles)}
                                                 onchange={(next, key) => {
-                                                    if (!findChat(target)) return;
+                                                    if (!findChat(owner)) return;
                                                     // Only this toggle is sent, so those another device changed stay.
                                                     if (Object.hasOwn(next, key))
-                                                        mergeChatMeta(target, "oocToggles", { [key]: next[key] });
-                                                    else mergeChatMeta(target, "oocToggles", {}, [key]);
+                                                        mergeChatMeta(owner, "oocToggles", { [key]: next[key] });
+                                                    else mergeChatMeta(owner, "oocToggles", {}, [key]);
                                                 }}
                                             />
-                                        {/key}
+                                        {/each}
                                     </div>
                                 {:else}
                                     <p class="mt-3 text-xs text-textcolor2">
