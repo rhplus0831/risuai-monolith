@@ -3457,6 +3457,7 @@ export const languageKorean = {
             requestFailed: "모델 요청에 실패했습니다",
             unexpectedResponse: "모델 응답 형식이 예상과 다릅니다",
             emptyResponse: "모델 응답이 비어 있습니다",
+            cutOff: '모델 응답이 출력 한도에서 잘렸습니다. 프롬프트 프리셋의 "최대 응답 크기"를 늘려 주세요',
             invalidJson: "모델 응답이 올바른 JSON이 아닙니다",
             invalidField: "모델 응답에 필수 필드가 빠졌습니다",
             inputTooLarge: "프롬프트가 너무 커서 저장할 수 없습니다",

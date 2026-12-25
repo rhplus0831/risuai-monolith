@@ -339,6 +339,22 @@ it("fails a review when the extracted object has no reviews list", async () => {
     );
 });
 
+it("names the setting to raise when a token limit cut the review off, and takes a complete one whatever its end", async () => {
+    const t = reviewChat();
+    t.write({ threads: [thread("gate", "open")] });
+    const reviews = [{ threadId: "gate", verdict: "keep", reason: "Still closed." }];
+    const answer = JSON.stringify({ reviews });
+    const error =
+        'The model\'s answer was cut off at the output limit, so it was not used. Raise "Max Response Size" in the prompt preset.';
+    t.request.mockResolvedValueOnce({ type: "success", result: answer.slice(0, -4), endReason: "length" });
+    await expect(t.review(["gate"])).rejects.toThrow(error);
+    expect(t.runs()).toMatchObject([{ kind: "threadReview", result: "failed", error }]);
+
+    t.request.mockResolvedValueOnce({ type: "success", result: answer, endReason: "length" });
+    await t.review(["gate"]);
+    expect(t.emit).toHaveBeenLastCalledWith(expect.objectContaining({ type: "done", result: { reviews } }));
+});
+
 it.each([false, true])("records review timing and token usage with remote counting %s", async (remote) => {
     const t = reviewChat("review", remote);
     const event = memoryRecords(["arrival"]).events[0];

@@ -113,15 +113,16 @@ function stubTokens() {
 
 const json = (data: unknown, status = 200) =>
     new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
-const chatAnswer = (content: string) => json({ choices: [{ message: { role: "assistant", content } }] });
+const chatAnswer = (content: string, finish_reason?: string) =>
+    json({ choices: [{ message: { role: "assistant", content }, finish_reason }] });
 
 type UpstreamRequest = {
     index: number;
     body: any;
     rawBody: string;
     signal: AbortSignal;
-    /** Answers the request with a summary text. */
-    answer(text: string): void;
+    /** Answers the request with a summary text and, when given, the provider's reason for its end. */
+    answer(text: string, finishReason?: string): void;
     /** Answers the request with a provider error. */
     fail(message: string): void;
 };
@@ -142,7 +143,7 @@ function scriptedProvider(options: { ignoreAbort?: boolean } = {}) {
             body: typeof init.body === "string" ? JSON.parse(init.body) : null,
             rawBody: String(init.body),
             signal,
-            answer: (text) => response.resolve(chatAnswer(text)),
+            answer: (text, finishReason) => response.resolve(chatAnswer(text, finishReason)),
             fail: (message) => response.resolve(json({ error: { message } }, 400)),
         };
         if (String(url) !== PROVIDER) {

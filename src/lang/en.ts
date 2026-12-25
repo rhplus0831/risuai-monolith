@@ -3590,6 +3590,7 @@ export const languageEnglish = {
             requestFailed: "model request failed",
             unexpectedResponse: "unexpected model response format",
             emptyResponse: "model response was empty",
+            cutOff: 'model response was cut off at the output limit. Raise "Max Response Size" in the prompt preset',
             invalidJson: "model response was not valid JSON",
             invalidField: "model response missed a required field",
             inputTooLarge: "prompt exceeded storage size limit",

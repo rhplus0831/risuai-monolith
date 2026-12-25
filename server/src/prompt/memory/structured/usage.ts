@@ -16,6 +16,7 @@ import {
 } from "../../../../../shared/structuredMemory.ts";
 import { selectTokenizer } from "../../../../../shared/tokenizerChoice.ts";
 import type { ResourceStore } from "../../../data/resourceStore.ts";
+import { messages } from "../../../llm/messages.ts";
 import type { requestDataResponse, ResolvedRequestModel } from "../../../llm/request.ts";
 import type { MemoryHost, MemoryTokenizer } from "../host.ts";
 import { NONE, type FilledPrompt, type SlotOccurrence } from "./prompts.ts";
@@ -177,6 +178,13 @@ export async function requestMemoryStage(
     }
 }
 
+/** The error of an answer that cannot be used because a token limit cut it off. A complete one parses whatever its end. */
+export function cutOffError(response: requestDataResponse): string | undefined {
+    return response.type !== "streaming" && response.endReason === "length"
+        ? messages.cutOff.structuredMemory
+        : undefined;
+}
+
 export type StageParseOutcome<T> = { ok: true; value: T } | { ok: false; retryWithFallback: boolean; error: string };
 
 /**
@@ -206,7 +214,7 @@ export async function requestMemoryStageWithFallback<T>(options: {
     }
     usage.status = "failed";
     if (!parsedFirst.retryWithFallback || !fallback) {
-        return { ok: false, error: parsedFirst.error };
+        return { ok: false, error: cutOffError(first) ?? parsedFirst.error };
     }
     guard?.();
     const second = await requestMemoryStage(counter, prompt, usage, fallback.model, fallback.profileId, now, {
@@ -218,7 +226,7 @@ export async function requestMemoryStageWithFallback<T>(options: {
         return { ok: true, value: parsedSecond.value };
     }
     usage.status = "failed";
-    return { ok: false, error: parsedSecond.error };
+    return { ok: false, error: cutOffError(second) ?? parsedSecond.error };
 }
 
 export function auxiliaryRun({

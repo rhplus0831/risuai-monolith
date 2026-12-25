@@ -134,6 +134,7 @@ import {
     auxiliaryRunError,
     collectRunLabels,
     countStageInput,
+    cutOffError,
     memoryModelName,
     mergeInputBreakdowns,
     requestMemoryStage,
@@ -190,8 +191,9 @@ import { writerGreeting, windowStillConfirmed, type WriterCeiling, type WriterWi
  *   runs patch only themselves, and a window without targets leaves pending events alone.
  *   It has no snapshot of its own: an eligible retry reuses the failed run's parsed
  *   analysis and builds new targets against fresh records, and the closing write keeps what it sent.
- *   A failed call ends the run `patchFailed` and leaves pending events waiting. A page it may not touch
- *   is no such failure: that page is listed and the rest commit, keeping refused and trashed targets for retry.
+ *   A failed call ends the run `patchFailed` (`cutOff` at a token limit) and leaves pending events waiting. A
+ *   page it may not touch is no such failure: that page is listed and the rest commit, keeping refused and
+ *   trashed targets for retry.
  * - Flush without a window: `flushPendingPatches` makes one pass over eligible pending events and settles
  *   only shown or permanently deleted targets in the same write as the flush run. Its result reports attempted events, pages, refusals,
  *   warnings, model and tokens. With nothing shown or settled it succeeds without a run, retaining refusals.
@@ -1372,6 +1374,8 @@ export function createStructuredWriter(
         let run: MemoryRun = { ...opened.run, analysis: opened.analysis };
         const { stageProfiles } = writerSettings(host);
         let keepStageModels = !!(stageProfiles.patch || stageProfiles.compact);
+        /** Why the last call's answer cannot be read, if a token limit cut it off. */
+        let cutOff: string | undefined;
         const stageFallback = (stage: WriterStage) =>
             resolveScopeMemoryFallbackModel(arg.scope, stage === "analysis" ? undefined : stageProfiles[stage]);
         /** Ends the run `failed`; `answer` is the model's answer when reading it is what failed. */
@@ -1381,11 +1385,16 @@ export function createStructuredWriter(
             answer?: string,
             stage?: WriterStage,
         ): StructuredMemoryWriterResult => {
-            const error = clampText(host.redact(text), LIMITS.runErrorChars);
+            const cut = stage && cutOff;
+            const error = clampText(host.redact(cut ?? text), LIMITS.runErrorChars);
             const kept = answer === undefined ? {} : { answer: clampText(host.redact(answer), LIMITS.runAnswerChars) };
             const entry = run.usage?.stages.find((entry) => entry.stage === stage);
             if (entry) run = recordStage(run, { ...entry, status: "failed" });
-            const failed = failedRun({ ...run, durationMs: now() - startedAt, ...kept }, reason, error);
+            const failed = failedRun(
+                { ...run, durationMs: now() - startedAt, ...kept },
+                cut ? "cutOff" : reason,
+                error,
+            );
             // A tab callback can refresh the live overrides during a request. Keep only the original
             // task digest if the current overrides no longer describe the analysis we sent.
             if (
@@ -1441,6 +1450,7 @@ export function createStructuredWriter(
                     ...(requestProfileId ? { profileId: requestProfileId } : {}),
                     disableFallback: true,
                 });
+                cutOff = cutOffError(response);
                 model = response.model ?? model;
                 if (response.model != null) run = { ...run, model: response.model, modelName };
                 if (response.type === "fail") {
@@ -1924,6 +1934,8 @@ export async function flushPendingPatches(
     };
     const patchFallback = resolveScopeMemoryFallbackModel(arg.scope, stageProfiles.patch);
     const compactFallback = resolveScopeMemoryFallbackModel(arg.scope, stageProfiles.compact);
+    /** Why the last call's answer cannot be read, if a token limit cut it off. */
+    let cutOff: string | undefined;
     const call = async (
         prompt: FilledPrompt,
         stage: "patch" | "compact",
@@ -1953,10 +1965,11 @@ export async function flushPendingPatches(
             now,
             { disableFallback: true },
         );
+        cutOff = cutOffError(response);
         if (response.type === "fail") {
             return {
-                reason: "requestFailed",
-                error: response.result,
+                reason: cutOff ? "cutOff" : "requestFailed",
+                error: cutOff ?? response.result,
                 ...(response.noFallback ? { noFallback: true } : {}),
             };
         }
@@ -1964,7 +1977,7 @@ export async function flushPendingPatches(
             return { reason: "unexpectedResponse", error: `Unexpected response type: ${response.type}` };
         }
         if (typeof response.result !== "string" || response.result.trim() === "") {
-            return { reason: "emptyResponse", error: "The model's answer is empty" };
+            return { reason: cutOff ? "cutOff" : "emptyResponse", error: cutOff ?? "The model's answer is empty" };
         }
         return { text: response.result };
     };
@@ -2008,8 +2021,9 @@ export async function flushPendingPatches(
             }
             const secondParsed = parsePatches(secondAnswer.text);
             if (!secondParsed.ok) {
-                recordFailure("patchFailed", secondParsed.error, patchUsage);
-                return { outcome: "failed", error: secondParsed.error };
+                const error = cutOff ?? secondParsed.error;
+                recordFailure(cutOff ? "cutOff" : "patchFailed", error, patchUsage);
+                return { outcome: "failed", error };
             }
             patches = secondParsed.patches;
             patchWarnings = secondParsed.warnings;
@@ -2018,8 +2032,9 @@ export async function flushPendingPatches(
             return { outcome: "failed", error: firstAnswer.error };
         } else {
             const failedParse = firstParsed as Extract<ReturnType<typeof parsePatches>, { ok: false }>;
-            recordFailure("patchFailed", failedParse.error, patchUsage);
-            return { outcome: "failed", error: failedParse.error };
+            const error = cutOff ?? failedParse.error;
+            recordFailure(cutOff ? "cutOff" : "patchFailed", error, patchUsage);
+            return { outcome: "failed", error };
         }
     }
     const byPage = patchEvidence(
@@ -2222,11 +2237,12 @@ export async function compactStagedPages(
             const noFallback = response.type === "fail" && response.noFallback === true;
             const errorText = auxiliaryRunError(
                 host,
-                response.type === "fail"
-                    ? response.result
-                    : response.type === "success"
-                      ? "The model's answer is empty"
-                      : `Unexpected response type: ${response.type}`,
+                cutOffError(response) ??
+                    (response.type === "fail"
+                        ? response.result
+                        : response.type === "success"
+                          ? "The model's answer is empty"
+                          : `Unexpected response type: ${response.type}`),
             );
             if (useFallback || !fallback || noFallback) {
                 requestError = errorText;

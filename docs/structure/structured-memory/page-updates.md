@@ -71,8 +71,8 @@ storage order, including holds. `patchRulesFor` selects applicable page, slot, c
 [Fine-tuning](read.md#prompt-fine-tuning) shares runtime slots.
 
 No rows means no patch call. A custom or batched window prompt above the run record margin fails `inputTooLarge` and
-clears `patchInput`. Request or answer failure records `patchFailed`, leaving the window open and earlier events
-pending. An eligible retry [reuses analysis](writer.md#a-writer-run) with fresh patch rows.
+clears `patchInput`. Request or answer failure records `patchFailed` (`cutOff` at a token limit), leaving the window
+open and earlier events pending. An eligible retry [reuses analysis](writer.md#a-writer-run) with fresh patch rows.
 
 ### Relationship patches
 

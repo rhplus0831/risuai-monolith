@@ -137,9 +137,9 @@ profile, then the chat's memory profile, then the model preset's memory slot. Hy
 [named-profile refusal](../llm-requests.md#flows) prevents retry and fallback (`noFallback`). On an eligible request
 failure, empty answer, or JSON/schema parse failure (excluding `compactionNotSmaller`), each stage immediately tries the
 preset's eligible memory fallback once (`resolveScopeMemoryFallbackModel`, `requestMemoryStageWithFallback`), rebuilding
-`writerRequestMessages` and accumulating usage. Patch fails the run (`patchFailed`), compaction warns
-(`compactionFailed`), chapters count failure and review returns the error. The [test run](read.md#the-test-run) shares
-routing but captures changes without writing or pruning.
+`writerRequestMessages` and accumulating usage. Patch fails the run (`patchFailed`, or `cutOff` at a token limit),
+compaction warns (`compactionFailed`), chapters count failure and review returns the error. The
+[test run](read.md#the-test-run) shares routing but captures changes without writing or pruning.
 
 Detached callers use `writerHostDeps`. `recordInJob` and `recordGapInJob` apply `writerRequestDb` for temperature and
 JSON schema policy. `startChecks` checks the base, patch and compaction connections for detached recording and rebuild.
@@ -435,7 +435,8 @@ captured language and preset instructions. `readChapter` admits title and synops
 - An automatic chapter's failure appears in the Log. The task status reports the recording's outcome, or
   `usageLogFailed` when a chapter run could not be logged, and the next recording can try the chapter again.
 - Stored prompts cost bytes until [the prune](#a-writer-run). `inputTokens` counts each logical call before the host's
-  retries, and `maxResponse` can leave an answer with truncated JSON that fails admission.
+  retries, and `maxResponse` can leave an answer with truncated JSON that fails admission. The run then ends `cutOff`
+  and names that setting (`cutOffError`). An answer that parses is used, whatever its end reason.
 - The default stored `laneTargets` total the default `memoryBudgetTokens`. `requiredCap` limits the required lane
   separately.
 - A character's language override does not travel in a card: the card exporters use explicit field lists. Its writer

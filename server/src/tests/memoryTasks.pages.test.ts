@@ -384,6 +384,54 @@ describe("structured memory tasks", () => {
         },
     );
 
+    it.each(["analysis", "patch"] as const)(
+        "names the setting to raise when a token limit cut the %s answer off, and records a complete answer whatever its end",
+        async (stage) => {
+            const t = structuredHarness();
+            const page = memoryRecords(["harbor"], "Harbor").pages[0];
+            page.sections[0].heading = "overview";
+            writeMemory(t.store, "c", "k1", { pages: [page] });
+            const answers = {
+                analysis: JSON.stringify({
+                    ...analysis(),
+                    pageCandidates: [{ targetId: page.id, reason: "Arrival", confidence: 1 }],
+                }),
+                patch: JSON.stringify({
+                    patches: [{ pageId: page.id, heading: "overview", op: "upsert", body: "The gate opened." }],
+                }),
+            };
+            const cut = answers[stage].slice(0, -10);
+            const { request, terminal } = await beginAnalysis(t);
+            if (stage === "analysis") {
+                request.answer(cut, "length");
+            } else {
+                request.answer(answers.analysis);
+                (await nextPatch(t, 1, terminal)).answer(cut, "length");
+            }
+            const error =
+                'The model\'s answer was cut off at the output limit, so it was not used. Raise "Max Response Size" in the prompt preset.';
+            expect((await terminal).status).toMatchObject({ state: "failed", error });
+            await t.service.drain();
+            expect(runRecord(t)).toMatchObject({
+                result: "failed",
+                error,
+                answer: cut,
+                receipt: { state: "failed", reason: "cutOff" },
+            });
+            expect(contents(t).events).toEqual([]);
+            const before = t.provider.requests.length;
+
+            const retry = await beginAnalysis(t);
+            retry.request.answer(answers[stage], "length");
+            if (stage === "analysis") {
+                (await nextPatch(t, before + 1, retry.terminal)).answer(answers.patch, "length");
+            }
+            await finishRecording(t, retry.terminal);
+            expect(contents(t).events).toHaveLength(1);
+            expect(pageRecords(t)[0].sections[0].body).toContain("The gate opened.");
+        },
+    );
+
     it.each(["patch", "compact"] as const)(
         "skips a Plugin %s recording but lets HypaV3 use the chat connection",
         async (stage) => {

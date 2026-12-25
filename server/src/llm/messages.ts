@@ -54,6 +54,8 @@ export const messages = {
             'The summary was cut off at the output limit, so it was not saved. Raise "Max Response Size" in the prompt preset.',
         translation: (step: string) =>
             `The translation was cut off at the output limit, so it was not saved. Raise "Translation Response Size" of the step "${step}" in the translator preset.`,
+        structuredMemory:
+            'The model\'s answer was cut off at the output limit, so it was not used. Raise "Max Response Size" in the prompt preset.',
     },
     /** The RisuAccess consent prompt (`language.mcpAccessPrompt`). */
     mcpAccessPrompt: '{{tool}} is trying to "{{action}}". Do you want to allow this?',

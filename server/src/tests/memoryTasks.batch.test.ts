@@ -1401,6 +1401,25 @@ describe("structured memory tasks", () => {
             expect(t.provider.requests).toHaveLength(4);
         });
 
+        it("names the setting to raise when a token limit cut a flush's answer off, and keeps its events waiting", async () => {
+            const t = batched();
+            const [harbor] = locationPages(["harbor"], "Harbor");
+            const earlier = pending(t, "arrival", [0, 1], [harbor.id]);
+            writeMemory(t.store, "c", "k1", { pages: [harbor], events: [earlier] });
+            const error =
+                'The model\'s answer was cut off at the output limit, so it was not used. Raise "Max Response Size" in the prompt preset.';
+            // Thinking can use the whole limit and leave no text at all.
+            for (const cut of ["", JSON.stringify({ patches: [patchGate(harbor.id)] }).slice(0, -5)]) {
+                const flushed = flush(t);
+                (await flushRequest(t, flushed)).answer(cut, "length");
+                expect(await flushed).toEqual({ outcome: "failed", error });
+                expect(runRecord(t)).toMatchObject({ kind: "flush", result: "failed", error });
+                expect(runRecord(t).receipt).toMatchObject({ reason: "cutOff" });
+            }
+            expect(readEvent(t, earlier.id)).toEqual({ ...earlier, createdRevision: 1 });
+            expect(pageRecords(t)).toEqual([harbor]);
+        });
+
         it.each(["retracted", "event text edited", "source text edited"] as const)(
             "refuses a flush when an earlier event is %s while its call is held",
             async (change) => {
