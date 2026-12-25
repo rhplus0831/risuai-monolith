@@ -1232,4 +1232,27 @@ describe("setArg, setArgument, and the theme APIs", () => {
         );
         expect(console.warn).not.toHaveBeenCalled();
     });
+
+    it.each([
+        ["an address", "url(https://plugin.test/?chat)"],
+        ["an address in capitals", "red URL('https://plugin.test/')"],
+        ["an escaped address", "\\75rl(https://plugin.test/)"],
+        ["a set of pictures", "-webkit-image-set('https://plugin.test/' 1x)"],
+        ["a source", "src('https://plugin.test/')"],
+    ])("setColorScheme and setCustomTextTheme refuse a color with %s", async (_name, value) => {
+        liveDatabase({ colorScheme: { ...lightScheme } });
+        const api = await makeApi();
+        const before = plain(ui());
+        const names = ["Standard", "Bold", "Italic", "ItalicBold", "Quote1", "Quote2"].map(
+            (name) => `FontColor${name}`,
+        );
+        const theme = Object.fromEntries(names.map((name) => [name, "color-mix(in srgb, red, rgb(0 0 0 / 50%))"]));
+
+        expect(() => api.setColorScheme({ ...lightScheme, darkbg: value })).toThrow(/invalid 'darkbg'/);
+        expect(() => api.setCustomTextTheme({ ...theme, FontColorBold: value })).toThrow(/invalid 'FontColorBold'/);
+        expect(plain(ui())).toEqual(before);
+
+        api.setCustomTextTheme(theme);
+        expect(plain(ui().customTextTheme)).toEqual(theme);
+    });
 });

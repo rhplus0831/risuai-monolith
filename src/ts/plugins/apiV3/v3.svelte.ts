@@ -3867,6 +3867,9 @@ const setPluginDatabase = async (
     );
 };
 
+/** Colors go into the page's styles, some as a `background`. A file loaded there can carry what the plugin has read. */
+const isPlainColor = (value: unknown) => typeof value === "string" && !/(url|src|image(-set)?)\(|\\/i.test(value);
+
 /**
  * The install handler where no dialog may open or hold the call (a chat instance, a hook): every installation
  * is answered as the user's "no" would answer it, so nothing is installed and the installed plugins stay.
@@ -4689,7 +4692,7 @@ export const makeRisuaiAPIV3 = (
                 "type",
             ] as const;
             for (const key of requiredKeys) {
-                if (typeof (scheme as any)[key] !== "string") {
+                if (!isPlainColor((scheme as any)[key])) {
                     throw new Error(`Invalid color scheme: missing or invalid '${key}'`);
                 }
             }
@@ -4734,7 +4737,7 @@ export const makeRisuaiAPIV3 = (
                 "FontColorQuote2",
             ] as const;
             for (const key of requiredKeys) {
-                if (typeof (theme as any)[key] !== "string") {
+                if (!isPlainColor((theme as any)[key])) {
                     throw new Error(`Invalid text theme: missing or invalid '${key}'`);
                 }
             }

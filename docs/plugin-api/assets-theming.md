@@ -98,6 +98,7 @@ await Risuai.setColorScheme({
 
 Use `changeTextTheme` with `"standard"` or `"highcontrast"`. An unknown name rejects.
 `setCustomTextTheme` requires all six color strings and selects the custom theme.
+Like `setColorScheme`, it throws for a color that can load a file (`url()`, `image-set()`, `src()`) or has a backslash.
 The theme setters are subject to the [read-only transform restrictions](hooks.md#read-only-transform-continuations).
 
 ```javascript
