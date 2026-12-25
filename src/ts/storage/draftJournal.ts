@@ -52,8 +52,9 @@ import { isJournalEligible } from "./journalEligibility";
  *   its stored rows, and a page that is gone sends nothing late.
  *   `write(items, removals, drafts)` applies captured-version removals and writes in one transaction.
  *   A replaced entry keeps its creation time.
- *   Conflict captures use stable draft ids and the source row's creation time, read
- *   before cleanup. These drafts cannot evict one another or be evicted by this transaction's writes.
+ *   Conflict captures use stable draft ids, and their creation time is the capture's own, however long
+ *   the change waited in its entry. These drafts cannot evict one another or be evicted by this
+ *   transaction's writes.
  *   An over-budget draft is skipped and reported while the surrounding cleanup still commits.
  *   Startup and adopted mutation keys are reserved until recovery installs them and calls
  *   `release`. A committed whole move to drafts or expiry also frees the reservation; a partial
@@ -73,9 +74,9 @@ import { isJournalEligible } from "./journalEligibility";
  *   nonnegative `size` is not counted. What leads a record layer back to its saved copy
  *   (`RecordBefore`) is left out of a row that fits only without it.
  * - Expiry: `JOURNAL_ENTRY_TTL_MS` after `createdAt`, which every change (the user's own composer edits
- *   and sends excepted), adoption, and conversion to a draft keeps. Reads for recovery leave expired rows
- *   out; `purgeExpired` deletes them and fences owned mutation keys through the version counter captured
- *   at the call.
+ *   and sends excepted), adoption, and conversion of an entry to a draft keeps. Reads for recovery leave
+ *   expired rows out; `purgeExpired` deletes them and fences owned mutation keys through the version
+ *   counter captured at the call.
  * - Ownership (Web Locks): a tab's id lives in `sessionStorage` (`risu-journal-tab`) and the tab holds
  *   `risu-journal-owner:<tabId>` for the page's life (`start`). A refused lock (a duplicated tab copied
  *   the id) mints a new id. Rows of a tab whose owner lock can be taken under `risu-journal-recover`
@@ -1430,7 +1431,8 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
             const taken: string[] = [];
             try {
                 const outcomes = await withDatabase("readwrite", async (store) => {
-                    // Read provenance before cleanup, including when the row is removed in full.
+                    // A draft's two days start with the conflict: a page can wait longer than that for its server,
+                    // and the notice points to the draft only now. A retry of the same draft keeps them.
                     const captures = [];
                     for (const draft of preparedDrafts) {
                         if (!draft) {
@@ -1438,17 +1440,10 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
                             continue;
                         }
                         const row = draft.row;
-                        const sourceKey = mutationKey(row.epoch, tabId!, row.scope, row.target);
-                        const source = checkJournalRow(await requestValue(store.get(sourceKey)));
                         const key = draftKey(row.id);
                         const raw: unknown = await requestValue(store.get(key));
                         const previous = checkJournalRow(raw);
-                        row.createdAt =
-                            previous?.type === "draft"
-                                ? previous.createdAt
-                                : source?.type === "mutation"
-                                  ? source.createdAt
-                                  : row.createdAt;
+                        if (previous?.type === "draft") row.createdAt = previous.createdAt;
                         row.size = sizeOf(row);
                         captures.push({
                             ...draft,

@@ -634,6 +634,35 @@ describe("the reload notice", () => {
         }
     });
 
+    it.each([47, 49])("keeps a change refused after %i hours without the server for two days", async (hours) => {
+        const { booted, journal } = await bootWithJournal();
+        const HOUR = 60 * 60 * 1000;
+        const listed = async () => {
+            const drafts = (await journal.listDrafts()) as any[];
+            return drafts.map((draft) => draft.layers.resend.value.ops.map((op: any) => op.text));
+        };
+        try {
+            booted.fake.failNext = { status: 0, times: 100 };
+            booted.chat.setMessageText(refK, "b", "Mine");
+            await vi.advanceTimersByTimeAsync(1000);
+            expect((await journal.readOwn()).map((row) => row.target)).toEqual(["c\0k"]);
+            // The page sleeps away from its server: the clock goes on without its timers.
+            vi.setSystemTime(Date.now() + hours * HOUR);
+            booted.fake.failNext = null;
+            await refuseEdit(booted, "Mine");
+            // As above: the draft's own write starts on the timer.
+            await listed();
+            await vi.advanceTimersByTimeAsync(500);
+            expect(alerts.normal).toHaveBeenCalledWith("Not saved in K:\n- Message text See Recovered changes");
+            expect(await listed()).toEqual([["Mine"]]);
+            vi.setSystemTime(Date.now() + 47 * HOUR);
+            expect(await listed(), "a day and 23 hours later").toEqual([["Mine"]]);
+        } finally {
+            booted.sync.stopResourceSync();
+            await journal.close();
+        }
+    });
+
     it.each(["a message edit", "a memory edit"])(
         "carries the text of %s once in a second notice when the browser has no room for the recovered change",
         async (kind) => {
