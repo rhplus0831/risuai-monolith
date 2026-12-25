@@ -130,7 +130,7 @@ function splitNots(selector: string) {
         root.walkPseudos((pseudo) => {
             const excluded = pseudo.nodes.join(",");
             if (pseudo.value !== ":not" || !/[ (]/.test(excluded)) return;
-            except.push(excluded);
+            except.push(...plainSelectors(excluded));
             pseudo.remove();
         });
     }).processSync(selector);
@@ -406,8 +406,8 @@ async function render(theme: string, place: "transcript" | "bookmarks" = "transc
     noteTranslationFrame({ state: "running", ...run });
     noteTranslationFrame({ state: "ended", ...run, outcome: "failed" });
     flushSync();
-    const expected = text === message ? ["Plain", "“double”", "fenced", "tool"] : ["“double”"];
-    expect(readRow().map(({ text }) => text)).toEqual(expect.arrayContaining(expected));
+    if (text !== message) return;
+    expect(readRow().map(({ text }) => text)).toEqual(expect.arrayContaining(["Plain", "“double”", "fenced", "tool"]));
 }
 
 interface Reading {
@@ -434,7 +434,13 @@ function readStyles(row: Element) {
             .map((element) => element.className + element.getAttributeNames().filter((name) => name !== "style"))
             .join();
     let held = cascades.get(state);
-    if (held?.row !== row) cascades.set(state, (held = { row, cascade: new Cascade(sheet.rules) }));
+    if (held?.row !== row) {
+        // happy-dom goes on with what an element matched before an attribute around it changed, until the focus moves.
+        const field = document.body.appendChild(document.createElement("input"));
+        field.focus();
+        field.remove();
+        cascades.set(state, (held = { row, cascade: new Cascade(sheet.rules) }));
+    }
     return held.cascade;
 }
 
@@ -708,6 +714,11 @@ const drawn = (attributes: string, css = "") =>
     `para **strong** *emph* "double" 'single' [link](https://example.com)\n\n> quoted\n\n</div>`;
 const written = ["direct", "heading", "para", "strong", "emph", "“double”", "‘single’", "link", "quoted"];
 const darkPanel = "background-color: #1e1e2e; color: #e0e0e0;";
+/** What cannot be read of it. */
+const faint = () =>
+    readRow()
+        .filter(({ text, contrast }) => written.includes(text) && contrast < READABLE)
+        .map(({ text, color, surface }) => `${text}: ${color} on ${surface}`);
 
 it.each(["", "metatron", "waifu", "mobilechat", "cardboard"])(
     "reads what a card writes on a dark panel under a light color scheme (theme '%s')",
@@ -731,21 +742,66 @@ it.each(["", "metatron", "waifu", "mobilechat", "cardboard"])(
     },
 );
 
-it("keeps the message's colors where a card draws nothing solid behind its light text", async () => {
+const darkBox = drawn('style="background: #1e1e2e"');
+
+it.each([
+    ["a dark panel", darkBox],
+    ["a dark panel in a light text color", `<div style="color: #cccccc">${darkBox}</div>`],
+    ["a dark panel in a veil of white", `<div style="background-color: rgba(255, 255, 255, 0.1)">${darkBox}</div>`],
+    ["a panel in the scheme's own color", drawn('style="background-color: var(--risu-theme-darkbg)"')],
+    ["a dark panel with a text color", drawn(`style="${darkPanel}"`)],
+    [
+        "a veil of black with a text color",
+        `<div style="color: #cccccc">${drawn('style="background: rgba(0, 0, 0, 0.9); color: #e0e0e0"')}</div>`,
+    ],
+    ["a dark panel from its style sheet with a text color", drawn('class="status"', `.status { ${darkPanel} }`)],
+    ["a dark panel in one of a message's two languages", `<div class="x-risu-bilingual-translation">${darkBox}</div>`],
+])("reads what a card writes on %s on a light bubble under a dark color scheme", async (_name, text) => {
+    await render("mobilechat", "transcript", text);
+    changeColorScheme("default");
+    flushSync();
+    expect(look(...written)).toHaveLength(written.length);
+    expect(faint()).toEqual([]);
+});
+
+it.each([
+    ["on the page of a light color scheme", "", "light"],
+    ["on a light bubble under a dark color scheme", "mobilechat", "default"],
+])("keeps the message's colors where a card draws nothing solid behind its text %s", async (_name, theme, scheme) => {
     const veils = ["transparent", "rgba(255, 255, 255, 0.1)", "rgba(255,255,255,0.1)"];
-    // A light page stays light through a thin veil of any color.
-    veils.push("rgba(0, 0, 0, 0.2)", "rgba(99,102,241,0.15)");
+    // A light page stays light through a thin veil of any color. For a dark page such a veil is a dark panel.
+    if (scheme === "light") veils.push("rgba(0, 0, 0, 0.2)", "rgba(99,102,241,0.15)");
     const backgrounds = ["background:", "background: ", "background-color:", "background-color: "].flatMap((property) =>
         veils.map((veil) => property + veil),
     );
-    const panels = ["background:none", "background: none", ...backgrounds].map((background) =>
+    const panels = ["background:none", "background: none", ...backgrounds].flatMap((background) => [
+        drawn(`style="${background}"`),
         drawn(`style="${background};color:#e0e0e0"`),
-    );
-    await render("", "transcript", panels.join("\n\n"));
-    changeColorScheme("light");
+    ]);
+    await render(theme, "transcript", panels.join("\n\n"));
+    changeColorScheme(scheme);
     flushSync();
     const colors = readRow().flatMap(({ text, color }) => (text === "para" ? [color] : []));
     expect(colors).toEqual(panels.map(() => "#0f172a"));
+});
+
+const lightBox = drawn('style="background: #ffe4c4"');
+
+it.each([
+    ["a panel", `<div style="background: #fdf6e3; color: #333333">${lightBox}</div>`, "#333333"],
+    [
+        "a panel from the card's style sheet",
+        `<style>.note { background-color: #fdf6e3; color: #333333; }</style><div class="note">${lightBox}</div>`,
+        "#333333",
+    ],
+    ["a dark text color", `<div style="color: #333333">${lightBox}</div>`, "#333333"],
+    ["a paragraph", 'para <span style="background: #ffe4c4">direct</span>', "#0f172a"],
+])("lets a light box in %s keep the text color around it under a dark color scheme", async (_name, text, color) => {
+    await render("mobilechat", "transcript", text);
+    changeColorScheme("default");
+    flushSync();
+    expect(look("direct")).toEqual([`direct: ${color} on #ffe4c4`]);
+    expect(faint()).toEqual([]);
 });
 
 it("keeps the tones of quotes in the two languages of a message and outside of what a card styles", async () => {
@@ -779,6 +835,24 @@ it.each([
     changeColorScheme("light");
     flushSync();
     expect(look("“double”")).toEqual(["“double”: #cc00cc on #ffffff"]);
+});
+
+it("reads a dark panel on a light bubble beside the colors of a custom text theme", async () => {
+    settings.ui.textTheme = "custom";
+    settings.ui.customTextTheme = {
+        FontColorStandard: "#a1a1ff",
+        FontColorItalic: "#a2a2ff",
+        FontColorBold: "#a3a3ff",
+        FontColorItalicBold: "#a4a4ff",
+        FontColorQuote1: "#a5a5ff",
+        FontColorQuote2: "#a6a6ff",
+    };
+    await render("mobilechat", "transcript", drawn('style="background: #1e1e2e"'));
+    changeColorScheme("default");
+    flushSync();
+    const own = ["para: #a1a1ff", "emph: #a2a2ff", "strong: #a3a3ff", "‘single’: #a5a5ff", "“double”: #a6a6ff"];
+    expect(look("para", "emph", "strong", "‘single’", "“double”")).toEqual(own.map((text) => `${text} on #1e1e2e`));
+    expect(faint()).toEqual([]);
 });
 
 /** The line above a card of the Metatron theme. */

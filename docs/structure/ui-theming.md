@@ -246,6 +246,10 @@ Look for component contracts in their `<script>` headers and module contracts in
 - A card can draw a panel of its own in a message. On a light surface the app's quotes and italics take the color of the
   text around them in every element with a class of the card, and all text takes the color of a panel whose `style` has
   a solid background and a text color (`[data-light-tones]` in `src/styles.css`).
+- On a bubble under a dark palette (`[data-dark-page]`), a translucent background counts as well unless it is white. A
+  panel whose `style` has no text color takes the one that a `style` around it sets, or else the page's colors, and in
+  every element with a class of the card all text takes the color around it. A dark panel without a text color of its
+  own that comes from a class, or stands in an element with one, is not recognized and is hard to read there.
 
 ## Flows
 

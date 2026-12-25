@@ -271,6 +271,14 @@ body {
     --risu-theme-meter-memory: #e11ed2;
     --risu-theme-meter-dynamic: #ea580c;
 
+    /* The page's text colors under a second name, because a message's row can have colors of its own. */
+    --risu-page-standard: var(--FontColorStandard);
+    --risu-page-italic: var(--FontColorItalic);
+    --risu-page-bold: var(--FontColorBold);
+    --risu-page-italic-bold: var(--FontColorItalicBold);
+    --risu-page-quote1: var(--FontColorQuote1);
+    --risu-page-quote2: var(--FontColorQuote2);
+
     /* The Metatron theme's cards, and the screen between a picture and the text. */
     --risu-message-card: #121212;
     --risu-message-card-border: #222222;
@@ -592,20 +600,48 @@ body {
 /* The app's text has darker tones on a light surface, but a card can draw a dark panel in a message. In what a card
    styles itself, quotes and italics take the color of the text around them. In a layer, so a card's own colors win. */
 @layer base {
-    /* A panel, not a background that lets the message's own through: none, or a translucent one. */
+    /* A panel, not a background that lets the message's own through: none, or a veil of white. */
     [style*="background"]:not(
         [style*=":transparent"],
         [style*=": transparent"],
         [style*="ground:none"],
         [style*="ground: none"],
-        [style*="ground:rgba"],
-        [style*="ground: rgba"],
-        [style*="ground-color:rgba"],
-        [style*="ground-color: rgba"]
+        [style*="ground:rgba(255"],
+        [style*="ground: rgba(255"],
+        [style*="ground-color:rgba(255"],
+        [style*="ground-color: rgba(255"]
     ) {
-        /* All text takes the panel's own text color, unless that is one of these variables. */
+        /* Drawn for a dark page and shown on a light bubble: the page's colors, unless the panel stands in something
+           that has a text color, or can get one from the card's style sheet. */
+        .chattext[data-dark-page]
+            &:not(
+                :where(
+                    .chattext p *,
+                    .chattext :is([style^="color:"], [style*=";color:"], [style*=" color:"]) *,
+                    .chattext [class*="x-risu-"]:not([class*="bilingual"]) *
+                )
+            ) {
+            @apply prose-invert;
+            --FontColorStandard: var(--risu-page-standard);
+            --FontColorItalic: var(--risu-page-italic);
+            --FontColorBold: var(--risu-page-bold);
+            --FontColorItalicBold: var(--risu-page-italic-bold);
+            --FontColorQuote1: var(--risu-page-quote1);
+            --FontColorQuote2: var(--risu-page-quote2);
+            color: var(--tw-prose-body);
+        }
+
+        /* All text takes the panel's own text color, unless that is one of these variables, or a light page shines
+           through the panel. On such a bubble the text color around the panel counts as well. */
         .chattext[data-light-tones]
-            &:is([style^="color:"], [style*=";color:"], [style*=" color:"]):not([style*="--FontColor"]) {
+            &:is([style^="color:"], [style*=";color:"], [style*=" color:"]):not(
+                [style*="--FontColor"],
+                .chattext:not([data-dark-page]) [style*="ground:rgba"],
+                .chattext:not([data-dark-page]) [style*="ground: rgba"],
+                .chattext:not([data-dark-page]) [style*="ground-color:rgba"],
+                .chattext:not([data-dark-page]) [style*="ground-color: rgba"]
+            ),
+        .chattext[data-light-tones][data-dark-page] :is([style^="color:"], [style*=";color:"], [style*=" color:"]) & {
             --FontColorStandard: currentColor;
             --FontColorItalic: currentColor;
             --FontColorBold: currentColor;
@@ -623,6 +659,15 @@ body {
         --FontColorItalicBold: currentColor;
         --FontColorQuote1: currentColor;
         --FontColorQuote2: currentColor;
+    }
+
+    /* On a light bubble under a dark scheme all other text does, too: the style sheet was written for the dark page. */
+    .chattext[data-light-tones][data-dark-page] [class*="x-risu-"]:not([class*="bilingual"]) {
+        --FontColorStandard: currentColor;
+        --FontColorBold: currentColor;
+        --tw-prose-headings: currentColor;
+        --tw-prose-links: currentColor;
+        --tw-prose-quotes: currentColor;
     }
 }
 

@@ -2372,6 +2372,7 @@
             class:hidden={editTranslationMode}
             class:prose-invert={surface.type === "dark"}
             data-light-tones={surface.lightTones}
+            data-dark-page={surface.darkPage}
             style={surface.boxStyle}
             bind:this={bodyRoot}
             onclick={(event) => {
