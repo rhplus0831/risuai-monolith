@@ -517,5 +517,10 @@ export function updateTextThemeAndCSS() {
     } else {
         CustomCSSStore.set("");
     }
-    root.toggleAttribute("data-light-message-cards", messageCards(get(CustomCSSStore)) === "light");
+    const css = get(CustomCSSStore);
+    root.toggleAttribute("data-light-message-cards", messageCards(css) === "light");
+    // Most schemes' text cannot be read on their `borderc`, which a message's button gets while it is pointed at.
+    const { borderc, textcolor } = settings.ui.colorScheme ?? defaultColorScheme;
+    const own = /-(?:borderc|textcolor)\s*:/.test(css);
+    root.style.setProperty("--risu-button-hover", own ? "var(--risu-theme-borderc)" : readableOn(textcolor, borderc));
 }

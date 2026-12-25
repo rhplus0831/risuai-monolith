@@ -144,7 +144,8 @@ function readRules(css: string): Rule[] {
             }
             // Tailwind writes a color mix twice: an opaque one, and for the browsers of today the real one in here.
             const isMix = node.type === "atrule" && node.name === "supports" && node.params.includes("in lab");
-            if (node.type !== "rule" && !isMix) continue;
+            const isHover = node.type === "atrule" && node.name === "media" && node.params === "(hover: hover)";
+            if (node.type !== "rule" && !isMix && !isHover) continue;
             const selectors =
                 node.type === "atrule"
                     ? parents
@@ -155,8 +156,10 @@ function readRules(css: string): Rule[] {
                       );
             for (const full of selectors) {
                 if (/::|:host|-moz-|-webkit-/.test(full)) continue;
-                // The typography plugin's opt-out class, which no row carries.
-                const selector = full.replaceAll(':not(:where([class~="not-prose"], [class~="not-prose"] *))', "");
+                // The typography plugin's opt-out class, which no row carries. A test points at an element with an attribute.
+                const selector = full
+                    .replaceAll(':not(:where([class~="not-prose"], [class~="not-prose"] *))', "")
+                    .replace(/(?<!\\):hover/g, "[data-hovered]");
                 for (const important of [true, false]) {
                     const declarations = new Map<string, string>();
                     for (const child of node.nodes ?? []) {
@@ -496,6 +499,21 @@ it.each([
     changeColorScheme("nature");
     flushSync();
     expect(look("italic")[0]).toContain("italic: #8C8D93");
+});
+
+it("reads the label of a message's button that is pointed at, under every color scheme", async () => {
+    await render("");
+    target.querySelector(".x-risu-button-default")!.setAttribute("data-hovered", "");
+    expect(unreadable(colorSchemeList, { labels: false })).toEqual([]);
+    // A color that the label can be read on stays, and so does one that a person's CSS chose.
+    changeColorScheme("dark");
+    flushSync();
+    const { textcolor, borderc } = colorSchemePresets.dark;
+    expect(look("press")).toEqual([`press: ${textcolor} on ${borderc}`]);
+    settings.ui.customCSS = ":root { --risu-theme-borderc: #123456 !important; }";
+    changeColorScheme("light");
+    flushSync();
+    expect(look("press")[0]).toContain("on #123456");
 });
 
 const bubbles = [

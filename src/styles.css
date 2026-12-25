@@ -275,6 +275,8 @@ body {
     --risu-message-card: #121212;
     --risu-message-card-border: #222222;
     --risu-text-screen: rgba(0, 0, 0, 0.8);
+    /* A message's button that is pointed at. */
+    --risu-button-hover: var(--risu-theme-borderc);
 }
 
 /* Set by updateTextThemeAndCSS: the text colors of a light scheme cannot be read on dark ones. */
@@ -456,7 +458,7 @@ body {
 }
 
 .x-risu-button-default {
-    @apply border text-textcolor rounded-md shadow-xs focus:outline-hidden focus:ring-2 transition-colors duration-200 border-darkborderc px-4 py-2 bg-darkbutton hover:bg-borderc focus:ring-borderc;
+    @apply border text-textcolor rounded-md shadow-xs focus:outline-hidden focus:ring-2 transition-colors duration-200 border-darkborderc px-4 py-2 bg-darkbutton hover:bg-(--risu-button-hover) focus:ring-borderc;
 }
 
 .loadmove {
