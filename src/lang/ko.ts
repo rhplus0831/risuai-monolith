@@ -2,6 +2,9 @@
 const memoryCostText = (calls: number, tokens: number) =>
     `예상 최소 비용: 모델 호출 ${calls}회 · 입력 약 ${tokens.toLocaleString()}토큰 (문서 업데이트·압축 호출이 추가될 수 있습니다.)`;
 
+const importedPins =
+    "가져온 백업본의 고정은 유지됩니다. 고정되지 않은 백업본은 보관 기간이나 용량 제한에 따라 정리될 수 있습니다.";
+
 /** Korean `DeepPartial` overrides of `src/lang/en.ts`; missing strings inherit English. */
 export const languageKorean = {
     characterCatalog: {
@@ -1017,6 +1020,7 @@ export const languageKorean = {
         appTitle: "로컬 변경 사항이 거부되었습니다",
         appSummary: (count: number) => `거부된 변경 (${count}개)`,
         export: "내보내기",
+        exportOperations: "보관된 작업 내보내기",
         retry: "재시도",
         discard: "버리기",
         open: "열기",
@@ -1067,6 +1071,7 @@ export const languageKorean = {
     },
     chatCreateRefused: "캐릭터가 더 이상 존재하지 않아 이 채팅을 저장하지 못했습니다.",
     resourceSaveTimedOut: "저장 요청 시간이 초과되었습니다. 잠시 후 다시 시도해 주세요.",
+    auxSettingsSaveFailed: "서비스 설정을 저장하지 못해 요청을 중단했습니다. 설정을 확인한 뒤 다시 시도해 주세요.",
     resourceSaveUnconfirmed:
         "저장이 아직 확인되지 않아 다시 시도하고 있습니다. 이 페이지를 열어 둔 상태로 기다려 주세요.",
     resourceRecordRefused:
@@ -1146,6 +1151,9 @@ export const languageKorean = {
     homeShowAllPinnedChats: (count: number) => `고정된 채팅 ${count}개 모두 보기`,
     homeShowFewerPinnedChats: "고정된 채팅 접기",
     removeChat: "이 메시지를 삭제할까요?",
+    removeMessageChoice: "어떤 메시지를 삭제할까요?",
+    removeMessageOnly: "이 메시지만 삭제",
+    removeMessageSuffix: "이 메시지와 이후 메시지 모두 삭제",
     loreBook: "로어북",
     character: "캐릭터",
     Chat: "채팅",
@@ -1246,6 +1254,13 @@ export const languageKorean = {
     pluginChatInstances: "채팅마다 이 플러그인의 별도 인스턴스 실행",
     pluginChatInstancesNeedKey:
         "아래에 키를 하나 이상 적을 때까지 채팅 인스턴스는 꺼져 있으며, 메인 인스턴스가 모든 작업을 처리합니다.",
+    pluginAllowLegacyUnsafeWrites: "안전하지 않은 구버전 쓰기 허용",
+    pluginAllowLegacyUnsafeWritesHelp:
+        "이 플러그인이 빠뜨린 캐릭터를 삭제하거나, 그사이 바뀐 내용을 확인하지 않고 데이터를 덮어쓰는 것을 허용합니다. 데이터가 손실될 수 있습니다.",
+    pluginAllowLegacyUnsafeWritesConfirm:
+        "“{name}” 플러그인의 안전하지 않은 구버전 쓰기를 허용할까요?\n\n이 플러그인이 빠뜨린 캐릭터가 삭제되거나, 그사이 바뀐 데이터를 확인 없이 덮어쓸 수 있습니다. 손실된 데이터는 되돌릴 수 없습니다.",
+    pluginUnsafeWriteBlocked:
+        "“{name}” 플러그인의 안전하지 않은 쓰기를 차단했습니다. 데이터가 손실될 위험을 감수한다면 플러그인 설정에서 허용할 수 있습니다.",
     pluginInstanceLocalKeys: "인스턴스 전용 저장소 키 (한 줄에 하나)",
     pluginInstanceLocalKeysHelp:
         "인스턴스마다 메모리에 따로 유지할 키입니다. 시작 가드가 있는 플러그인은 해당 가드 키를, 없으면 사용하지 않는 아무 키나 적어 주세요.",
@@ -1529,6 +1544,7 @@ export const languageKorean = {
     serverAuth: {
         loginFailed: (status: number) => `로그인에 실패했습니다 (${status})`,
         passwordSetupFailed: (status: number) => `비밀번호 설정에 실패했습니다 (${status})`,
+        passwordSetupCancelled: "비밀번호 설정이 취소되었거나 비밀번호가 비어 있습니다.",
         authenticationFailed: (status: number) => `인증에 실패했습니다 (${status})`,
         passwordCryptoFailed: (status: number) => `비밀번호 암호화에 실패했습니다 (${status})`,
     },
@@ -1645,6 +1661,13 @@ export const languageKorean = {
         halfStreaming: "하프 스트리밍",
         streamGeminiThoughts: "Gemini 추론 과정 스트리밍",
         saveSignatures: "Gemini 추론 서명 저장",
+    },
+    characterTrash: {
+        changed: "캐릭터가 변경되었습니다. 현재 상태를 확인한 뒤 다시 시도해 주세요.",
+        notSent: "요청을 보내지 못했습니다. 변경 사항이 저장되었는지 확인한 뒤 다시 시도해 주세요.",
+        saving: "캐릭터를 저장하고 있습니다. 끝난 뒤 다시 시도해 주세요.",
+        unknown: "요청이 이미 적용되었을 수 있습니다. 다시 시도하기 전에 캐릭터를 확인해 주세요.",
+        useTrash: "캐릭터가 휴지통에 있습니다. 영구 삭제하려면 휴지통을 열어 주세요.",
     },
     chatTrash: {
         open: "휴지통",
@@ -5449,10 +5472,13 @@ export const languageKorean = {
                 exporting: "자동 백업을 내보내는 중…",
                 importing: "가져오는 중…",
                 exported: "자동 백업을 내보냈습니다.",
-                importReplaceConfirm: (count: number) =>
-                    `기존 백업본 ${count.toLocaleString()}개를 이 파일로 교체할까요?\n\n고정된 항목을 포함한 기존 백업본이 삭제되고 가져온 항목은 고정 해제 상태로 저장됩니다. 보관 기간이 지난 백업본은 다음 정리 때 삭제되며, 되돌릴 수 없습니다.`,
-                imported: (captures: number, lineages: number) =>
-                    `채팅 ${lineages.toLocaleString()}개의 백업본 ${captures.toLocaleString()}개를 가져왔습니다. 보관 기간이 지난 항목은 다음 정리 때 삭제됩니다.`,
+                confirmImportReplacement: (count: number) =>
+                    count === 0
+                        ? `가져오는 동안 자동 백업이 변경되어 지금은 백업본이 없습니다. 이대로 가져올까요?\n\n${importedPins}`
+                        : `기존 백업본 ${count.toLocaleString()}개를 이 파일로 모두 교체할까요?\n\n고정된 항목을 포함한 기존 백업본이 삭제되며, 이 작업은 되돌릴 수 없습니다.\n\n${importedPins}`,
+                importComplete: (captures: number, lineages: number) =>
+                    `채팅 ${lineages.toLocaleString()}개의 백업본 ${captures.toLocaleString()}개를 가져왔습니다. ${importedPins}`,
+                importChanged: "가져오는 동안 자동 백업이 변경되어 기존 백업본을 교체하지 않았습니다.",
             },
             dialog: {
                 close: "닫기",
@@ -5481,6 +5507,7 @@ export const languageKorean = {
                 errors: {
                     characterGone: "캐릭터가 삭제되어 새 채팅을 만들지 못했습니다. 대신 파일로 저장해 주세요.",
                     groupArchived: "보관된 그룹이라 새 채팅을 만들지 못했습니다. 백업본을 파일로 저장해 주세요.",
+                    epochMismatch: "복원을 준비하는 동안 서버 데이터가 변경되었습니다. 백업본을 다시 복원해 주세요.",
                     missing: "이 백업본은 더 이상 존재하지 않습니다.",
                     corrupt: "손상되어 읽을 수 없는 백업본입니다. 목록에서 지우려면 삭제해 주세요.",
                     pinLimit: (max: number) =>

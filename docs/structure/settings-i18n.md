@@ -391,6 +391,7 @@ Pages live in `src/lib/Setting/Pages/`.
 - `src/lang/index.test.ts` controls locale imports. `languageSettingsData.svelte.test.ts` covers picker and export
   races.
 - `src/lang/triggerDescPlaceholders.test.ts` checks placeholder parity for `TriggerV2List`.
+- `src/lang/koreanTexts.test.ts` names the questions and failure notices that need a Korean text.
 - `MemorySettings.maxMemoryEstimate.test.ts` checks streaming and context edits.
   `MemorySettings.structuredMemory.test.ts` checks the editable settings and preset targeting.
   `MemorySettings.hypaV3Export.test.ts` covers [screening limits](structured-memory/read.md#reply-screening) on import.

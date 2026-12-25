@@ -5343,9 +5343,6 @@ export const languageEnglish = {
                 confirmImportReplacement,
                 importComplete,
                 importChanged: "Chat history changed during import. No backups were replaced.",
-                // Older locales still supply these keys with the previous pin policy.
-                importReplaceConfirm: confirmImportReplacement,
-                imported: importComplete,
             },
             dialog: {
                 close: "Close",
