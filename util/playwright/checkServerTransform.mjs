@@ -11,7 +11,15 @@ import { chatBindingFixture, modelFixtureOps, promptFixture } from "./modelProfi
 import http from "node:http";
 import { randomUUID } from "node:crypto";
 import { chromium } from "playwright-core";
-import { chromePath, isolateContext, openCharacterChat, startStack, unexpectedEgress } from "./stack.mjs";
+import {
+    chromePath,
+    clearSafeBootAttempts,
+    isolateContext,
+    openCharacterChat,
+    startStack,
+    unexpectedEgress,
+} from "./stack.mjs";
+import { readInitialUi, waitForApp } from "./tests/smoke.mjs";
 
 const results = [];
 const check = (name, ok, detail) => {
@@ -54,6 +62,7 @@ try {
     const run = async () => {
         const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
         // Only the app and the local mocks: anything else is refused and counted (`stack.mjs`).
+        await clearSafeBootAttempts(context);
         const blocked = await isolateContext(context);
         const page = await context.newPage();
         const pageErrors = [];
@@ -74,20 +83,7 @@ try {
         const open = async () => {
             auth = null;
             await page.goto(stack.baseURL);
-            for (let i = 0; i < 240; i++) {
-                const input = page.locator("input:visible").first();
-                const ok = page.getByRole("button", { name: "OK", exact: true });
-                if ((await ok.count()) > 0 && (await input.count()) > 0) {
-                    await input.fill("playwright");
-                    await ok.first().click();
-                }
-                if (auth && (await ok.count()) === 0) {
-                    await page.waitForTimeout(2500);
-                    return;
-                }
-                await page.waitForTimeout(500);
-            }
-            throw new Error("the app did not load");
+            await waitForApp(page, "playwright");
         };
         const api = async (p, init = {}) => {
             const r = await fetch(stack.baseURL + p, {
@@ -102,7 +98,7 @@ try {
                 .map((r) => ({ path: new URL(r.url).pathname, body: JSON.parse(r.body) }));
         const label = "server";
         await open();
-        const ui = (await api("/api/resources/ui/main")).body;
+        const ui = await readInitialUi(api);
         epoch = ui.epoch ?? epoch;
         const order = (await api("/api/resources/characterOrder/main")).body;
         const presets = (await api("/api/resources/presets/main")).body;
@@ -248,9 +244,13 @@ try {
                 })
             ).body?.chats?.[0]?.data;
         await page.waitForTimeout(1500);
-        const state = (await storedChat())?.scriptstate ?? {};
+        const stored = await storedChat();
         check("server: transform requests were made", transformPosts().length > 0, transformPosts().length);
-        check("server: the Lua variable was not stored", state.$lv === undefined, state);
+        check(
+            "server: the Lua variable was not stored",
+            stored?.message?.length === 2 && stored.scriptstate?.$lv === undefined,
+            stored ?? "the chat could not be read",
+        );
 
         // "Re-render" bypasses the cache: the server-evaluated {{random}} changes in a few tries.
         const before = lines("Plain");

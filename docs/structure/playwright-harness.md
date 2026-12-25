@@ -79,9 +79,10 @@ Run these `util/playwright/` scripts separately from the gate. Use disposable da
   `checkSidebarChatStatus.mjs` start a dev stack by default and accept `--base` and `--password` for a running server.
   Read each header for mock-provider options. `checkServerSend.mjs` prints open alerts before opening chats (`ALERT`)
   and runs its DevTool preview only on the dev stack.
-- `util/playwright/tests/smoke.mjs` provides `waitForApp` and `readInitialUi` for the records, send, button, trigger and
-  job matrix checks. Wait for the loaded UI and saved first-boot defaults before seeding. The records and matrix checks
-  use `watchDocument` to reject live updates observed only after a reload.
+- `util/playwright/tests/smoke.mjs` provides `waitForApp` and `readInitialUi` for the records, send, button, trigger,
+  transform and job matrix checks. Wait for the loaded UI and saved first-boot defaults before seeding: the first
+  request with a token precedes the password prompt. The records and matrix checks use `watchDocument` to reject live
+  updates observed only after a reload.
 - Use `pausedReply` with `streamReply` in `smoke.mjs` to hold the provider after its first chunk. The send check waits
   for the new socket to receive the same job ID and partial text after reload. The matrix waits for the other tab to
   show the checkpoint and have its own send refused. Release the stream in teardown too.
