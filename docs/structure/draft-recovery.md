@@ -354,8 +354,9 @@
   one message.
 - `src/ts/storage/tests/fakeLockManager.ts` models callback turns, `ifAvailable` and waiting-request signals.
   `src/ts/storage/tests/draftJournal.test.ts` and `draftJournal.durability.test.ts` use it with `fake-indexeddb`, an
-  injected clock and fake timers. Include `src/ts/process/composerDrafts.test.ts` for hand-offs and inlay claims, and
-  `src/lib/ChatScreens/DefaultChatScreen.unsentText.test.ts` for unsent text on the mounted chat screen.
+  injected clock and fake timers. Include `src/ts/process/composerDrafts*.test.ts` for hand-offs, inlay claims and
+  closed chat screens, and `src/lib/ChatScreens/DefaultChatScreen.unsentText.test.ts` for unsent text on the mounted
+  chat screen.
 - `src/ts/storage/tests/resourceSyncJournal.test.ts` uses `src/ts/storage/tests/mutationStoresHarness.ts`,
   `fake-indexeddb`, the lock fake, fake timers, captured lifecycle listeners, and a transaction-completion barrier for
   adapter journal writes.
