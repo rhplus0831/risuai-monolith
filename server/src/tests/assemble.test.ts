@@ -1800,6 +1800,28 @@ describe("the context report", () => {
         expect(texts).toEqual(["Hi!", "hello"]);
     });
 
+    // Claude 4.6 and later refuse a request that ends with the assistant's message. Earlier ones go on where it ends.
+    it.each([
+        ["dynamic_anthropic_claude-opus-5-5", true],
+        ["dynamic_anthropic_claude-sonnet-4-6", true],
+        ["dynamic_anthropic_claude-mythos-preview", true],
+        ["dynamic_anthropic_claude-haiku-4-5-20251001", false],
+        ["anthropic.claude-opus-4-6-v1", true],
+        ["anthropic.claude-sonnet-4-5-20250929-v1:0", false],
+        ["anthropic.claude-3-5-sonnet-20241022-v2:0", false],
+        ["dynamic_google_gemini-3.5-flash", false],
+    ])("a continue on %s asks for it in a message of its own: %s", async (aiModel, asks) => {
+        const { run } = contextAssembly({
+            messages: [
+                { chatId: "u1", data: "hello" },
+                { chatId: "c1", data: "yo", role: "char" },
+            ],
+            db: { aiModel },
+        });
+        const { texts } = await run({ continue: true, continueMessageId: "c1" });
+        expect(texts.slice(2)).toEqual(asks ? ["yo", "[Continue the last response]"] : ["yo"]);
+    });
+
     it("a continue records its target as the reply prefix and leaves that message out of the digest", async () => {
         const { run, chat } = contextAssembly({
             messages: [

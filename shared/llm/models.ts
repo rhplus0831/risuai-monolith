@@ -694,6 +694,15 @@ function claudeVersion(internalID: string): number {
 }
 
 /**
+ * Whether the Claude model behind a discovered or a Bedrock id refuses a request that ends with the assistant's
+ * message, as 4.6 and later do. False for every other id.
+ */
+export function refusesPrefill(id: string): boolean {
+    const claude = /^(?:dynamic_anthropic_|anthropic\.)(.+)$/.exec(id)?.[1];
+    return claude !== undefined && claudeVersion(claude) > 405;
+}
+
+/**
  * The one discovery template builder, shared by the tab registry (`src/ts/model/modellist.ts`
  * `registerModelDynamic`) and every server model scope. It answers `null` for any other id:
  * - `dynamic_google_<id>`: a Google model; the upstream id is the suffix without a leading `models/`.

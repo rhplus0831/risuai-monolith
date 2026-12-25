@@ -33,6 +33,7 @@ import {
 } from "../../../shared/hypaV3Presets.ts";
 import { LLMFlags, type LLMModel } from "../../../shared/llm.ts";
 import { interceptionMessages } from "../../../shared/llm/interception.ts";
+import { refusesPrefill } from "../../../shared/llm/models.ts";
 import type { LoreActivation, LoreActive, LoreScanned } from "../../../shared/lore/activation.ts";
 import type {
     GenerationErrorCode,
@@ -2741,6 +2742,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
     if (
         input.continue &&
         (db.aiModel.startsWith("claude") ||
+            refusesPrefill(db.aiModel) ||
             db.aiModel.startsWith("gpt") ||
             db.aiModel.startsWith("openrouter") ||
             db.aiModel.startsWith("reverse_proxy"))
