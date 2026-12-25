@@ -34,7 +34,8 @@
   independent of UI modules during boot.
 - Pass lowercase extensions without a leading dot to the pickers. `selectFileByDom` adds the dots for `accept` and
   lowercases extensions when filtering. Callers still receive the original filenames. The allow-all setting, iOS and a
-  leading `"*"` bypass the filter.
+  leading `"*"` bypass the filter. `accept` is only a hint on other devices, so `onRefused` tells the composer of each
+  file the filter drops. Other callers drop them silently.
 - The handle helpers return unread files for streaming or [queued reads](assets.md#asset-queues). The byte helpers read
   immediately. A cancelled or empty selection yields `null` from the single-file helpers and `[]` from the multiple-file
   helpers and `selectFileByDom`.

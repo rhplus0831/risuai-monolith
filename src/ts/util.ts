@@ -72,8 +72,8 @@ export async function selectSingleFileHandle(ext: string[]): Promise<File | null
  * Returns DOM-picked Files unread, or [] for an empty eligible change.
  * `src/ts/storage/assetQueue.ts`'s savePickedFiles reads each only after load admission.
  */
-export async function selectMultipleFileHandles(ext: string[]): Promise<File[]> {
-    return (await selectFileByDom(ext, "multiple")) ?? [];
+export async function selectMultipleFileHandles(ext: string[], onRefused?: (file: File) => void): Promise<File[]> {
+    return (await selectFileByDom(ext, "multiple", onRefused)) ?? [];
 }
 
 /** Reads eligible Files in selection order into `{ name, data: Uint8Array }` entries; [] for an empty change. */
@@ -140,10 +140,14 @@ export function getPersonaPrompt(chatRef?: { chaId: string; chatId: string } | n
 
 /**
  * Resolves eligible Files in selection order on change, or [] on cancel or an empty eligible selection.
- * Filtering is bypassed by allow-all, iOS, or `allowedExtensions[0] === "*"`.
+ * Filtering is bypassed by allow-all, iOS, or `allowedExtensions[0] === "*"`. `onRefused` hears of each file it drops.
  * Removes the input before settling.
  */
-export function selectFileByDom(allowedExtensions: string[], multiple: "multiple" | "single" = "single") {
+export function selectFileByDom(
+    allowedExtensions: string[],
+    multiple: "multiple" | "single" = "single",
+    onRefused?: (file: File) => void,
+) {
     return new Promise<null | File[]>((resolve) => {
         const fileInput = document.createElement("input");
         fileInput.type = "file";
@@ -168,7 +172,9 @@ export function selectFileByDom(allowedExtensions: string[], multiple: "multiple
                 ? Array.from(fileInput.files)
                 : Array.from(fileInput.files).filter((file) => {
                       const fileExtension = file.name.split(".").pop().toLowerCase();
-                      return !allowedExtensions || allowedExtensions.includes(fileExtension);
+                      const allowed = !allowedExtensions || allowedExtensions.includes(fileExtension);
+                      if (!allowed) onRefused?.(file);
+                      return allowed;
                   });
 
             resolve(files);

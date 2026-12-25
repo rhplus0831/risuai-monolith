@@ -228,10 +228,10 @@ type postFileResultText = {
  * Turns files into composer attachments, by extension: images, audio, and video become inlays
  * (`postInlayAsset`; its id as `asset`), `txt`, `pdf`, and `xml` become `text` for the caller to append
  * as a `{{file::name::data}}` tag, and a `po` file runs its translation sends and download (`void`).
- * Any other extension, a failed read, text conversion or inlay write shows an error that names the file and skips
- * it. TXT files share byte and line limits per selection. Files that do not fit are skipped whole
- * with a notice. A string `query` opens the picker and ranks retrieved text when nonblank. `wait` hears how many
- * files are meant for the composer as soon as they are known, and of each that will not reach it.
+ * Any other extension (also of a file that the picker filters out), a failed read, text conversion or inlay write
+ * shows an error that names the file and skips it. TXT files share byte and line limits per selection. Files that do
+ * not fit are skipped whole with a notice. A string `query` opens the picker and ranks retrieved text when nonblank.
+ * `wait` hears how many files are meant for the composer as soon as they are known, and of each that will not reach it.
  * The picker offers only media extensions stored by `postInlayAsset`, plus `po`
  * and `txt`. The picker's own list offers no `pdf` or `xml`, and the screen's other
  * caller passes only pasted images, so those arrive only when the picker accepts every extension
@@ -250,33 +250,38 @@ export async function postChatFile(
 ): Promise<postFileResult[]> {
     const owner = ref ? chatOwnerToken(ref.chaId) : undefined;
     const release = ref ? pinChat(ref) : undefined;
+    // Android devices and computers take the list of types as a hint and hand over other files too.
+    const refused: string[] = [];
     try {
         const files =
             typeof query === "string"
-                ? await selectMultipleFileHandles([
-                      //image format
-                      "jpg",
-                      "jpeg",
-                      "png",
-                      "webp",
-                      "gif",
-                      "avif",
+                ? await selectMultipleFileHandles(
+                      [
+                          //image format
+                          "jpg",
+                          "jpeg",
+                          "png",
+                          "webp",
+                          "gif",
+                          "avif",
 
-                      //audio format
-                      "wav",
-                      "mp3",
-                      "ogg",
-                      "flac",
+                          //audio format
+                          "wav",
+                          "mp3",
+                          "ogg",
+                          "flac",
 
-                      //video format
-                      "mp4",
-                      "webm",
+                          //video format
+                          "mp4",
+                          "webm",
 
-                      //other format
-                      "po",
-                      // 'pdf',
-                      "txt",
-                  ])
+                          //other format
+                          "po",
+                          // 'pdf',
+                          "txt",
+                      ],
+                      (file) => refused.push(file.name),
+                  )
                 : [query];
 
         if (!files) {
@@ -284,7 +289,11 @@ export async function postChatFile(
         }
         const extensionOf = (file: { name: string }) => file.name.split(".").at(-1)?.toLowerCase();
         const awaited = files.filter((file) => extensionOf(file) !== "po").length;
-        if (awaited) wait?.expect(awaited);
+        if (awaited || refused.length) wait?.expect(awaited);
+        if (refused.length)
+            alertError(
+                refused.map((name) => language.attachmentFailed(name, language.attachmentUnsupported)).join("\n"),
+            );
 
         const xquery = typeof query === "string" ? query : "";
         const results: postFileResult[] = [];

@@ -5,6 +5,7 @@ import { StoreBackedServer } from "../../../storage/tests/storeBackedServer";
 import type { InlayResource } from "../../../../../shared/resources.ts";
 import { downloadFile } from "src/ts/globalApi.svelte";
 import { sendChat } from "src/ts/process/index.svelte";
+import type { AttachmentWait } from "src/ts/process/inputTranslation.svelte";
 import { beginLocalSend } from "src/ts/process/localSends";
 import { appendMessage, findChat, selectChat, setChatMeta } from "src/ts/storage/chatStore.svelte";
 import { alertError } from "src/ts/alert";
@@ -77,9 +78,9 @@ beforeEach(() => {
     setMaskedSecrets(maskSecrets({ voyageApiKey: "voyage-key" }, "secrets"), [], "secrets");
 });
 
-async function pick(files: File[], query = "find a line") {
+async function pick(files: File[], query = "find a line", wait?: AttachmentWait) {
     const { postChatFile } = await import("../multisend");
-    const pending = postChatFile(query);
+    const pending = postChatFile(query, undefined, wait);
     const input = document.querySelector<HTMLInputElement>('input[type="file"]')!;
     Object.defineProperty(input, "files", { value: files });
     input.dispatchEvent(new Event("change"));
@@ -285,6 +286,24 @@ describe("postChatFile with inlays", () => {
             [language.attachmentFailed("clip.MKV", language.attachmentUnsupported)],
             [language.attachmentFailed("other.bin", language.attachmentUnsupported)],
         ]);
+    });
+
+    it("names files of a type that the picker does not offer, which many devices hand over all the same", async () => {
+        vi.mocked(util.selectMultipleFileHandles).mockRestore();
+        const wait = { signal: new AbortController().signal, expect: vi.fn(), fail: vi.fn() };
+        const unsupported = [new File(["clip"], "clip.mov"), new File(["photo"], "image:31")];
+        const results = await pick([unsupported[0], new File(["ok"], "ok.webm"), unsupported[1]], "", wait);
+        expect(
+            results.map((result) => result.type === "asset" && server.data<InlayResource>("inlays", result.data)?.name),
+        ).toEqual(["ok.webm"]);
+        const named = unsupported.map(({ name }) => language.attachmentFailed(name, language.attachmentUnsupported));
+        expect(alertError).toHaveBeenCalledExactlyOnceWith(named.join("\n"));
+        expect(wait.expect).toHaveBeenCalledExactlyOnceWith(1);
+
+        // The composer hears of a pick without any file for it too: it was made after a send that still waits.
+        await pick(unsupported, "", wait);
+        expect(wait.expect).toHaveBeenLastCalledWith(0);
+        expect(alertError).toHaveBeenCalledTimes(2);
     });
 
     it("stores picked media with mixed-case extensions and preserves the selected filenames", async () => {
