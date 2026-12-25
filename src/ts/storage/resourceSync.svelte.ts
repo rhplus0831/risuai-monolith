@@ -917,8 +917,11 @@ function journalBefore(
     if (!base || !local || local.text === null) return {};
     const from = local.parts ?? baseParts(kind, { revision: base.revision, text: local.text });
     const to = from && baseParts(kind, base);
+    // "" when the text is the saved copy itself, as after a change set back by hand behind an unanswered save.
     const before = to && recordPatchText(from, to);
-    return before && isJournalEligible({ scope: "record", kind, text: null, before }) ? { before } : {};
+    return typeof before === "string" && isJournalEligible({ scope: "record", kind, text: null, before })
+        ? { before }
+        : {};
 }
 
 /** One synchronous pass. Only build an index when the pass can need multiple lookups. */

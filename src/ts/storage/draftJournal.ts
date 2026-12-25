@@ -123,9 +123,9 @@ export type RecordOp = "create" | "update" | "delete";
 
 /**
  * What leads from a layer's text back to the saved copy its edit was made on: a record patch
- * (`shared/recordPatch.ts`) as JSON. Once the saved record has moved on, only this tells the edit from the
- * rest of a draft (`mergeRecordDraft`). Absent for a create, a delete, a record without patches, a copy that
- * may not be journaled, a row without room for it and a row of an older version.
+ * (`shared/recordPatch.ts`) as JSON, empty when the text is that copy. Once the saved record has moved on, only
+ * this tells the edit from the rest of a draft (`mergeRecordDraft`). Absent for a create, a delete, a record
+ * without patches, a copy that may not be journaled, a row without room for it and a row of an older version.
  */
 type RecordBefore = { before?: string };
 

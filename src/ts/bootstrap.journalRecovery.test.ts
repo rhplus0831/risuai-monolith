@@ -8,6 +8,7 @@ import {
     batchPath,
     drain,
     flush,
+    hideUnsent,
     latch,
     locks,
     openPage,
@@ -91,8 +92,10 @@ async function put(journal: DraftJournal, target: string, layers: LayerWrites<"r
     ).toEqual(["written"]);
 }
 
+type Page = Awaited<ReturnType<typeof boot>>;
+
 // An actual edit and unanswered network write produce the durable row on the first page.
-async function unanswered(page: Awaited<ReturnType<typeof boot>>, edit: () => void, landed = false) {
+async function unanswered(page: Page, edit: () => void, landed = false) {
     if (landed) server.dropNextBatchResponse = true;
     else server.failNext = { status: 0, times: 1, match: batchPath };
     edit();
@@ -101,6 +104,28 @@ async function unanswered(page: Awaited<ReturnType<typeof boot>>, edit: () => vo
     const rows = await page.journal.readOwn();
     expect(rows.some((row) => row.scope === "record" && row.layers.sent)).toBe(true);
     return rows;
+}
+
+/**
+ * An edit is saved without its answer and set back by hand, the page closes, and another device saves. After the next
+ * boot the draft is applied with a yes to all that is asked; returns what that was.
+ */
+async function applyUndone(edit: (page: Page) => void, undo: (page: Page) => void, elsewhere: () => void) {
+    const page = await boot();
+    await flush();
+    await unanswered(page, () => edit(page), true);
+    undo(page);
+    await hideUnsent();
+    elsewhere();
+    const second = await reload();
+    await flush();
+    expect(second.recoveryDrafts.entries).toHaveLength(1);
+    const [draft] = second.recoveryDrafts.entries;
+    const recovery = await import("./storage/journalRecovery");
+    const { units } = await recovery.recoveryDraftReplacements(draft);
+    await recovery.applyRecoveryDraft(draft, units);
+    await flush();
+    return units;
 }
 
 describe("boot journal recovery", () => {
@@ -496,6 +521,35 @@ describe("boot journal recovery", () => {
         expect(ops("characters")).toEqual([]);
         expect(server.record("ui", "main")).toEqual(remoteUi);
         expect(server.record("characters", "c")).toEqual(remoteCharacter);
+    });
+
+    it("applies a field set back by hand and leaves the field another device changed", async () => {
+        const asked = await applyUndone(
+            (page) => page.characters.updateCharacter("c", { desc: "typed" }),
+            (page) => page.characters.updateCharacter("c", { desc: "Server description" }),
+            () =>
+                server.set("characters", "c", {
+                    ...plain(server.record("characters", "c")!.data),
+                    firstMessage: "theirs",
+                }),
+        );
+        expect(server.record("characters", "c")!.data).toMatchObject({
+            desc: "Server description",
+            firstMessage: "theirs",
+        });
+        expect(asked).toEqual([]);
+    });
+
+    it("applies a module set back by hand and leaves the ones another device changed and deleted", async () => {
+        const item = (id: string, description = "old") => ({ id, name: id, description });
+        server.set("modules", "main", [item("m1"), item("m2"), item("m3")]);
+        const asked = await applyUndone(
+            (page) => (page.settings.modules[0].description = "typed"),
+            (page) => (page.settings.modules[0].description = "old"),
+            () => server.set("modules", "main", [item("m1", "typed"), item("m2", "theirs")]),
+        );
+        expect(server.record("modules", "main")!.data).toEqual([item("m1"), item("m2", "theirs")]);
+        expect(asked).toEqual([]);
     });
 
     it.each([false, true])("creates only an undispatched absent character (dispatched: %s)", async (dispatched) => {

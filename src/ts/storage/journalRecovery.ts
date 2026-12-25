@@ -876,6 +876,7 @@ function draftBase(kind: string, id: string, intent: ReturnType<typeof draftReco
     if (held && "baseRevision" in intent && intent.baseRevision === held.revision) return JSON.parse(held.text);
     if (typeof intent.before !== "string" || intent.text === null) return ABSENT;
     const draft: unknown = JSON.parse(intent.text);
+    if (intent.before === "") return draft;
     try {
         const patch: CheckedRecordWritePatch = checkRecordWritePatch(JSON.parse(intent.before));
         return patch.type === "fields" ? applyFieldPatch(draft, patch) : applyItemPatch(draft, patch);
