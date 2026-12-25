@@ -140,6 +140,7 @@
   `chatJournal.setConflictListener` and `captureChatConflict`. Those comments define which intent is abandoned; explicit
   `discardRefused` omits the chosen discard while capturing collateral losses. A chat held only as a window keeps its op
   layers without a `createSnapshot`, as a recovered resend does ([selection](chat-store.md#selection)).
+- A merge that gives up a value left as a [lost write](resource-sync.md#record-merge) sent it queues the same draft.
 - `flushJournal` writes conflict drafts in the transaction that removes replaced layers. Read `queueConflictDraft` and
   `flushJournal` for failure and retry behavior, including the stable ids shared with restore snapshots.
 - A draft that cannot be cloned fails alone (`journalFailed` `uncloneable`, answer `failed`). The cleanup, writes and

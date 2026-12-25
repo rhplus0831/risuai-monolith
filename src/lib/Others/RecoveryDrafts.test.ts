@@ -785,6 +785,27 @@ describe("recovery drafts", () => {
         for (const name of [language.description, language.firstMessage]) expect(question).not.toContain(name);
     });
 
+    it("offers a text that was saved without an answer and then replaced elsewhere; edits typed since are saved", async () => {
+        const server = () => plain(h.fake.record("characters", "c")!.data);
+        h.fake.dropNextBatchResponse = true;
+        h.characterStore.updateCharacter("c", { desc: "mine" });
+        const flushing = h.sync.flushResources();
+        await advanceUntil(() => server().desc === "mine");
+        h.characterStore.updateCharacter("c", { notes: "my note" });
+        h.fake.set("characters", "c", { ...server(), desc: "theirs" });
+        await settleFlush(flushing);
+        await advanceUntil(() => drafts.recoveryDrafts.entries.length > 0);
+        expect(server()).toMatchObject({ desc: "theirs", notes: "my note" });
+        // The notice leads to it.
+        await render(true);
+        button(language.recoveryDrafts.review).click();
+        await settle();
+
+        expect(await applyInDialog()).toBe(language.recoveryDrafts.applyReplaceConfirm("C", [language.description]));
+        expect(server()).toMatchObject({ desc: "mine", notes: "my note" });
+        expect(await journal.listDrafts()).toEqual([]);
+    });
+
     it("asks again when another device changed something else after the question", async () => {
         const { getLabel } = await import("src/ts/setting/utils");
         const { getFullSettingsData } = await import("src/ts/setting/searchIndex");

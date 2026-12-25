@@ -102,6 +102,22 @@ describe("merging after a write whose answer was lost", () => {
         ).toEqual(list("a", "theirs"));
     });
 
+    it("gives way where nothing was typed since, tells that this value may never have arrived, and keeps the rest", () => {
+        const base = { theme: "old", notes: "" };
+        const sent = { ...base, theme: "sent" };
+        const [theirs, ours] = [
+            { ...base, theme: "theirs" },
+            { ...sent, notes: "typed" },
+        ];
+        const replaced = vi.fn();
+        const merge = (lost: Parameters<typeof mergeSectionFields>[5]) =>
+            mergeSectionFields("ui", base, theirs, ours, undefined, lost);
+        expect(merge({ sent, replaced })).toEqual({ theme: "theirs", notes: "typed" });
+        expect(replaced.mock.calls).toEqual([[true]]);
+        // Applying a recovery draft (no `replaced`) asks about the field instead.
+        expect(merge({ sent })).toBeNull();
+    });
+
     it("never takes a pair of coupled fields apart: one the other device changed further counts as its own", () => {
         const base = { font: "old", customFont: "" };
         const sent = { font: "custom", customFont: "lost" };

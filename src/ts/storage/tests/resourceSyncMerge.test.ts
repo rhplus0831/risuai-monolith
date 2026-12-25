@@ -1766,6 +1766,30 @@ describe("edits after a save whose answer was lost, while another device saves t
             expect(alerts.normal.mock.calls).toEqual([["reloaded"]]);
         });
 
+        it.each([
+            ["", true],
+            [", although the lost save never arrived", false],
+        ])(
+            "gives way, reported as discarded, when nothing was typed since%s; other edits stay",
+            async (_how, landed) => {
+                const { stored, discarded, later } = await reconnectText(
+                    row,
+                    landed,
+                    (h) => {
+                        row.beside(h);
+                        // Two writes on, the server may have had the lost one: nothing tells.
+                        if (!landed) h.remote(...row.record, row.aside);
+                    },
+                    (data) => setText(row, data, "theirs"),
+                );
+                expect(text(row, stored)).toBe("theirs");
+                expect(JSON.stringify(stored)).toContain("mine");
+                expect(discarded).toEqual([target]);
+                expect(later.discarded).toEqual([]);
+                expect(alerts.normal.mock.calls).toEqual([["reloaded"]]);
+            },
+        );
+
         it("follows the other device, which made the same change among others, when the lost save never arrived", async () => {
             const { stored } = await reconnectText(
                 row,
@@ -1780,6 +1804,26 @@ describe("edits after a save whose answer was lost, while another device saves t
             expect(JSON.stringify(stored)).toContain("theirs");
             expect(alerts.normal).not.toHaveBeenCalled();
         });
+    });
+
+    it("tells the plugins which of their values gave way to the other device's, and only those", async () => {
+        const row = rows["a plugin's data"];
+        const discards: unknown[] = [];
+        await reconnectText(
+            row,
+            true,
+            (h) => {
+                h.sync.onPluginStorageDiscarded((lost) => discards.push(lost));
+                row.beside(h);
+            },
+            (data) => {
+                setText(row, data, "theirs");
+                row.aside(data);
+            },
+        );
+        expect(discards).toEqual([
+            { pluginStorage: ["key"], ownedPluginStorage: [], localPluginStorage: [], customStorage: false },
+        ]);
     });
 
     it("keeps text typed after a save that never arrived, beside the other device's change", async () => {

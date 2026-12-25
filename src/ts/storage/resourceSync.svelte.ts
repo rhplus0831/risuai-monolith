@@ -711,9 +711,9 @@ function captureJournalChat(projection: ReturnType<typeof chatJournal.project>) 
 /**
  * Snapshot potentially abandoned record intent before clearing inDoubt and attempting a 409 merge:
  * the sent/doubt value, newest local text or deletion, and exact refused text. Queue this capture
- * only if the merge fails and the remote copy is accepted, or hydration finds the character gone.
- * Recognized or adopted landed writes bypass capture; successful merges discard the candidate;
- * clean records yield none.
+ * only if the merge fails and the remote copy is accepted, if it gave up a value that may never have
+ * been saved (`LostWrite`), or if hydration finds the character gone. Recognized or adopted landed
+ * writes bypass capture; other successful merges discard the candidate; clean records yield none.
  */
 function captureRecordConflict(key: string, op?: PendingOp, gone = false): DraftInput | undefined {
     const view = journalView(key);
@@ -1691,7 +1691,7 @@ export function onRemoteRecordApplied(listener: RemoteChangeListener): () => voi
 /**
  * Registers a listener called after a conflict discarded unsaved `pluginStorage` edits of this
  * client (the record's entry in the discard report, `flushResources`), with what it lost; it is
- * not called when the conflict was merged (`mergeConcurrentChange`) or lost nothing.
+ * not called when the conflict lost nothing.
  */
 export function onPluginStorageDiscarded(listener: PluginStorageDiscardListener): () => void {
     pluginStorageDiscardListeners.add(listener);
@@ -4375,18 +4375,21 @@ function acceptRemote(item: RemoteItem, removeAbsentSingleton = false) {
             console.error("[Save]", error);
         }
     }
-    if (lost) {
-        for (const listener of pluginStorageDiscardListeners) {
-            try {
-                listener({
-                    ...lost,
-                    pluginStorage: [...lost.pluginStorage],
-                    ownedPluginStorage: [...lost.ownedPluginStorage],
-                    localPluginStorage: [...lost.localPluginStorage],
-                });
-            } catch (error) {
-                console.error("[Save]", error);
-            }
+    if (lost) announcePluginStorageLosses(lost);
+}
+
+/** Tells every discard listener what the plugins lost, each with its own copy of the keys. */
+function announcePluginStorageLosses(lost: PluginStorageDiscard) {
+    for (const listener of pluginStorageDiscardListeners) {
+        try {
+            listener({
+                ...lost,
+                pluginStorage: [...lost.pluginStorage],
+                ownedPluginStorage: [...lost.ownedPluginStorage],
+                localPluginStorage: [...lost.localPluginStorage],
+            });
+        } catch (error) {
+            console.error("[Save]", error);
         }
     }
 }
@@ -4587,9 +4590,9 @@ function lostKeys(base: Record<string, unknown>, theirs: Record<string, unknown>
 }
 
 /**
- * What replacing this client's `pluginStorage` with a server copy discards (`acceptRemote`): taken
- * from the saved base (empty when this client never saved the record: a create race), the mirror,
- * and the server copy. Null when nothing is lost.
+ * What replacing this client's `pluginStorage` with a server copy (`acceptRemote`) or a merge discards:
+ * taken from the saved base (empty when this client never saved the record: a create race), the
+ * mirror, and the item. Null when nothing is lost.
  */
 function pluginStorageLosses(key: string, item: RemoteItem): PluginStorageDiscard | null {
     const projected = projectRecord(item.kind, item.id);
@@ -4646,7 +4649,8 @@ function pluginStorageLosses(key: string, item: RemoteItem): PluginStorageDiscar
  * local intent as a draft and accepts the server record. Successful merges rebase through
  * `adoptMergedBase`, with no discard or reload notice. Character creates/deletes and taken fields
  * the mirror only inherits remain conflicts; item collections also support concurrent creation.
- * `lost`: the write of the key whose answer never came, if the server's record can hold it.
+ * `lost`: the write of the key whose answer never came, if the server's record can hold it. Only its
+ * units can give way in a merge, which `lost.replaced` hears.
  */
 function mergeConcurrentChange(item: RemoteItem, key: string, lost?: LostWrite): boolean {
     if (item.kind === RESOURCE_KIND.pluginStorage) {
@@ -4768,7 +4772,8 @@ function adoptMergedBase(item: RemoteItem, revision: string, key: string, announ
  * A conflicting `pluginStorage` record (`mergePluginStorage`): every plugin shares it, so two tabs
  * writing different keys meet here. The merge goes into the mirror raw, and the key stays dirty
  * (`adoptMergedBase`), so the next cycle writes it on the server's revision: no discard, no notice.
- * A record both tabs created (a plugin's first write creates it) merges against an empty base.
+ * A record both tabs created (a plugin's first write creates it) merges against an empty base. A key
+ * left as a lost write sent it can give way (`mergeUnit`): the discard listeners hear of that one.
  */
 function mergePluginStorageChange(item: RemoteItem, key: string, lost?: LostWrite): boolean {
     const projected = projectRecord(item.kind, item.id);
@@ -4786,8 +4791,11 @@ function mergePluginStorageChange(item: RemoteItem, key: string, lost?: LostWrit
         return false;
     }
     const taken = !isEqual(merged, JSON.parse(projected));
+    const losses =
+        lost && pluginStorageDiscardListeners.size > 0 ? pluginStorageLosses(key, { ...item, data: merged }) : null;
     applyRaw(RESOURCE_KIND.pluginStorage, merged);
     adoptMergedBase(item, item.revision, key, taken);
+    if (losses) announcePluginStorageLosses(losses);
     return true;
 }
 
@@ -5156,9 +5164,21 @@ async function recoverConflictedWork(
         }
         const abandoned = captureRecordConflict(key, op, item.revision === null);
         const doubt = inDoubt.get(key);
-        const lost = doubt && lostWrite(doubt, item, () => (notice.owed = true));
+        const gaveWay = { unsaved: false };
+        const lost =
+            doubt &&
+            lostWrite(doubt, item, (unsaved = false) => {
+                notice.owed = true;
+                gaveWay.unsaved ||= unsaved;
+            });
         inDoubt.delete(key);
         if (mergeConcurrentChange(item, key, lost)) {
+            if (gaveWay.unsaved) {
+                // The value may never have reached the server: a discard, although the rest was merged.
+                discardSequence += 1;
+                discarded.set(key, discardSequence);
+                if (abandoned) queueConflictDraft(abandoned);
+            }
             continue;
         }
         if (item.kind === RESOURCE_KIND.characters && item.revision !== null) {

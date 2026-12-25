@@ -170,8 +170,10 @@ wrappers.
 - After a lost answer the merge also gets the sent text (`lostWrite`). A unit the server holds exactly as sent is this
   client's own write, so newer local work stands. Any other unit keeps the saved base, since the write may never have
   landed; at the first revision after its base it certainly did not, unless the record is the sent one with the server's
-  defaults for emptied numbers (`keptAs`). A unit set back here and changed by another writer takes theirs with the
-  reload notice, without a discard.
+  defaults for emptied numbers (`keptAs`).
+- After such a write, a unit changed by another writer takes theirs with the reload notice, and the rest still merges,
+  when it was set back here or left as sent. One left as sent may never have been saved, so it also counts as a discard,
+  with a recovery draft and the plugin storage event. A unit typed further conflicts as usual.
 - `mergePluginStorage` and `mergePluginNamespace` distinguish whole keys from reserved dictionaries.
   `onPluginStorageDiscarded` reports replaced keys after settlement. `benignChanges` adds local `statics` increments to
   server counts on a best-effort basis.

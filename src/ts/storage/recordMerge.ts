@@ -31,9 +31,10 @@ type Overrule = (units: readonly string[]) => void;
  * What a write whose answer was lost held, or the unit of it being merged. A unit the server holds exactly as sent
  * is this client's own work, so what stands here since is newer. Everywhere else the saved copy stays the base,
  * for the write may never have landed: a value set back to the saved one then gives way to another writer's,
- * which `replaced` hears.
+ * which `replaced` hears. So does a value left as sent, which may never have been saved anywhere (`unsaved`).
+ * An applied recovery draft has no `replaced`: it asks about the latter.
  */
-export type LostWrite = { sent: unknown; replaced?: () => void };
+export type LostWrite = { sent: unknown; replaced?: (unsaved?: boolean) => void };
 
 /** Selector/configuration tuples are atomic; every unlisted field is an independent unit. */
 const SECTION_MERGE_GROUPS = {
@@ -149,8 +150,11 @@ export function lostUnit(lost: LostWrite | undefined, take: (sent: Fields) => un
 /** Unchanged or equal changes converge; different concurrent changes of one unit conflict. */
 export function mergeUnit(base: unknown, theirs: unknown, ours: unknown, lost?: LostWrite): unknown {
     if (isEqual(theirs, base) || isEqual(theirs, ours) || (lost && isEqual(theirs, lost.sent))) return ours;
-    if (!isEqual(ours, base)) return CONFLICT;
-    if (lost && !isEqual(ours, lost.sent)) lost.replaced?.();
+    const asSaved = isEqual(ours, base);
+    const asSent = lost !== undefined && isEqual(ours, lost.sent);
+    // A value left as sent was replaced by a later write or never landed: nothing typed here since is lost with it.
+    if (!asSaved && !(asSent && lost.replaced)) return CONFLICT;
+    if (asSaved !== asSent) lost?.replaced?.(asSent);
     return theirs;
 }
 
