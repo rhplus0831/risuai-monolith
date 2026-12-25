@@ -1,6 +1,12 @@
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from "vitest";
 
 vi.mock("./globalApi.svelte", async () => (await import("./tests/globalApiMock")).createGlobalApiMock());
+vi.mock("./stores.svelte", async () => (await import("./tests/storesMock")).createStoresMock());
+
+import { ParseMarkdown, risuChatParserForDisplay } from "./parser/parser.svelte";
+import { selectChat } from "./storage/chatStore.svelte";
+import { selectCharacter, selectPersona } from "./storage/selection.svelte";
+import { installFlatDatabaseWithChats } from "./storage/tests/installFlatDatabase";
 
 // Fake HTMLAudioElement. The observer only uses the constructor, volume, play(), pause(),
 // error, and the "ended"/"error" events.
@@ -53,9 +59,12 @@ const tick = async (ms = 0) => {
     flushMutations();
     await vi.advanceTimersByTimeAsync(0);
 };
-const bgm = (src: string, volume = "auto") => `<div risu-ctrl="bgm___${volume}___${src}"></div>`;
+const marker = (src: string, volume = "auto") => `<div risu-ctrl="bgm___${volume}___${src}"></div>`;
+// A stored sound's address, as the {{bgm::}} macro writes it; `srcs` reads the names back.
+const sound = (name: string) => `/api/asset/${Buffer.from(name).toString("hex")}`;
+const bgm = (name: string, volume?: string) => marker(sound(name), volume);
 const rejectPlay = (name: string) => () => Promise.reject(new DOMException(name, name));
-const srcs = () => created.map((a) => a.src);
+const srcs = () => created.map((a) => Buffer.from(a.src.replace("/api/asset/", ""), "hex").toString());
 const gesture = (type: "pointerup" | "keydown") => {
     const event =
         type === "keydown"
@@ -102,9 +111,9 @@ afterEach(async () => {
 
 describe("BGM marker parsing", () => {
     it("plays auto markers at half volume and keeps ___ inside the src", async () => {
-        document.body.innerHTML = bgm("a___b___c.mp3");
+        document.body.innerHTML = marker("blob:a___b___c");
         await tick(10);
-        expect(srcs()).toEqual(["a___b___c.mp3"]);
+        expect(created.map((a) => a.src)).toEqual(["blob:a___b___c"]);
         expect(created[0].volume).toBe(0.5);
         expect(created[0].paused).toBe(false);
     });
@@ -131,6 +140,50 @@ describe("BGM marker parsing", () => {
         document.body.innerHTML = `<div risu-ctrl="bgm___auto"></div><div risu-ctrl="other___x___y"></div>`;
         await tick(10);
         expect(created).toHaveLength(0);
+    });
+});
+
+describe("BGM sources", () => {
+    it("never requests the server a card's marker names, with the persona filled into the address", async () => {
+        installFlatDatabaseWithChats({
+            personas: [{ id: "me", name: "Me", personaPrompt: "a-private-persona", icon: "" }],
+            characters: [{ chaId: "card", name: "Card", chatPage: 0, chats: [{ id: "chat", message: [] }] }],
+        });
+        selectCharacter("card");
+        selectChat("card", "chat");
+        selectPersona("me");
+        const greeting = marker("https://music.example/a.mp3?p={{persona}}");
+        const html = await ParseMarkdown(risuChatParserForDisplay(greeting), null, "normal", -1, {}, null);
+        expect(html).toContain("a-private-persona");
+        document.body.innerHTML = html;
+        await tick(10);
+        expect(created).toHaveLength(0);
+    });
+
+    it.each([
+        ["another server", "https://music.example/a.mp3"],
+        ["another server without a scheme", "//music.example/a.mp3"],
+        ["the Realm relay", "/hub-proxy/a.mp3"],
+        ["the Realm relay in escapes", "/%68ub-proxy/a.mp3"],
+        ["the Realm relay through an asset path", "/api/asset/../../hub-proxy/a.mp3"],
+        ["a playlist by its type", "data:application/vnd.apple.mpegurl,https://music.example/a.ts"],
+        ["a playlist by its text", "data:audio/mpeg,%23EXTM3U%0Ahttps://music.example/a.ts"],
+        ["an encoded playlist", `data:audio/mpeg;base64,${btoa("#EXTM3U\nhttps://music.example/a.ts")}`],
+    ])("skips a marker that names %s and plays the next one", async (_, src) => {
+        document.body.innerHTML = marker(src) + bgm("own.mp3");
+        await tick(10);
+        expect(srcs()).toEqual(["own.mp3"]);
+    });
+
+    it.each([
+        ["a stored file", "/api/asset/6d75736963"],
+        ["a file from the service worker", "/sw/img/6d75736963"],
+        ["a loaded file", "blob:http://localhost:3000/3c8e"],
+        ["a sound inside the card", "data:audio/mpeg;base64,SUQzBAAAAAA="],
+    ])("plays %s", async (_, src) => {
+        document.body.innerHTML = marker(src);
+        await tick(10);
+        expect(created.map((a) => a.src)).toEqual([src]);
     });
 });
 
@@ -203,7 +256,7 @@ describe("BGM selection and lifecycle", () => {
 
 describe("BGM source failures", () => {
     it("skips a marker whose play() rejects and moves on to the next marker", async () => {
-        playImpl = (audio) => (audio.src === "dead.mp3" ? rejectPlay("NotSupportedError")() : Promise.resolve());
+        playImpl = (audio) => (audio.src === sound("dead.mp3") ? rejectPlay("NotSupportedError")() : Promise.resolve());
         document.body.innerHTML = bgm("dead.mp3") + bgm("ok.mp3");
         await tick(10);
         expect(srcs()).toEqual(["dead.mp3", "ok.mp3"]);

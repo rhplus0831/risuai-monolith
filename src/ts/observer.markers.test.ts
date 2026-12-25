@@ -40,7 +40,7 @@ let scan: ReturnType<typeof vi.spyOn>;
 const markerScans = () => scan.mock.calls.filter(([selector]) => selector === "[risu-ctrl]");
 const marker = () => {
     const element = document.createElement("div");
-    element.setAttribute("risu-ctrl", "bgm___auto___music.mp3");
+    element.setAttribute("risu-ctrl", "bgm___auto___/api/asset/6d75736963");
     return element;
 };
 
@@ -94,7 +94,7 @@ describe("BGM mutation filtering", () => {
         document.body.append(subtree);
         await settle();
         expect(markerScans()).toHaveLength(1);
-        expect(audio.map((item) => item.src)).toEqual(["music.mp3"]);
+        expect(audio.map((item) => item.src)).toEqual(["/api/asset/6d75736963"]);
         expect(audio[0].paused).toBe(false);
         scan.mockClear();
         subtree.remove();
@@ -109,17 +109,17 @@ describe("BGM mutation filtering", () => {
         document.body.append(element);
         await settle();
         scan.mockClear();
-        element.setAttribute("risu-ctrl", "bgm___auto___first.mp3");
+        element.setAttribute("risu-ctrl", "bgm___auto___/api/asset/01");
         await settle();
         expect(markerScans()).toHaveLength(1);
-        expect(audio.map((item) => item.src)).toEqual(["first.mp3"]);
+        expect(audio.map((item) => item.src)).toEqual(["/api/asset/01"]);
         scan.mockClear();
-        element.setAttribute("risu-ctrl", "bgm___auto___second.mp3");
+        element.setAttribute("risu-ctrl", "bgm___auto___/api/asset/02");
         await settle();
         expect(markerScans()).toHaveLength(1);
         await settle(1100);
         expect(audio[0].paused).toBe(true);
-        expect(audio.at(-1)!.src).toBe("second.mp3");
+        expect(audio.at(-1)!.src).toBe("/api/asset/02");
         scan.mockClear();
         element.removeAttribute("risu-ctrl");
         await settle();

@@ -1,7 +1,8 @@
 /**
  * The document observers: the Copy/Download menu of highlighted code blocks, and the BGM that message markers ask for.
  *
- * - A BGM marker is an element with `risu-ctrl="bgm___<volume|auto>___<src>"`. One track plays at a time. When none
+ * - A BGM marker is an element with `risu-ctrl="bgm___<volume|auto>___<src>"`, where `<src>` is one of this app's own
+ *   sounds, as `{{bgm::}}` writes it (`isOwnSound`); any other marker is ignored. One track plays at a time. When none
  *   plays, the first eligible marker in document order starts (the newest message, since the chat body is
  *   column-reversed), skipping markers that do not parse and markers whose playback failed. A playing track keeps
  *   playing while its marker stays in the DOM, even if a newer marker appears, and stops `BGM_STOP_GRACE_MS` after its
@@ -14,6 +15,8 @@
  * - A sync is queued only for a `risu-ctrl` attribute change or an added or removed subtree matching or containing
  *   `[risu-ctrl]`, so streamed text stays out of the document-wide scan; queued syncs coalesce into one macrotask.
  */
+
+import { isDataPlaylist } from "./parser/remoteMedia";
 
 // Grace period before stopping BGM whose marker left the DOM. Re-rendering a message can
 // briefly remove its markers (remount, async re-parse) without meaning "stop the music".
@@ -86,17 +89,33 @@ function onDocumentContextMenu(e: MouseEvent) {
     codeContextMenu = menu;
 }
 
+// A card can write a marker itself, with private text in the address of any server, and nothing shows that it plays.
+function isOwnSound(src: string) {
+    let url: URL;
+    try {
+        url = new URL(src, location.href);
+    } catch {
+        return false;
+    }
+    if (url.protocol === "data:") {
+        return !isDataPlaylist(url);
+    }
+    const stored = url.origin === location.origin && /^\/(?:api\/asset|sw\/img)\/[\da-f]+$/i.test(url.pathname);
+    return url.protocol === "blob:" || stored;
+}
+
 // Marker format: bgm___<volume|auto>___<src>. The src itself may contain "___".
 function parseBgmMarker(marker: string) {
     const [kind, volumeText, ...srcParts] = marker.split("___");
-    if (kind !== "bgm" || srcParts.length === 0) {
+    const src = srcParts.join("___");
+    if (kind !== "bgm" || !isOwnSound(src)) {
         return null;
     }
     const volume = volumeText === "auto" ? 0.5 : parseFloat(volumeText);
     return {
         // HTMLMediaElement.volume throws outside [0, 1]
         volume: Number.isFinite(volume) ? Math.min(1, Math.max(0, volume)) : 0.5,
-        src: srcParts.join("___"),
+        src,
     };
 }
 
