@@ -89,6 +89,7 @@ const HANDLERS = "measure-display-handler-v1";
 // Mirror server/src/prompt/transform.ts MAX_SNAPSHOT_BYTES; observed counts do not use this value.
 const MAX_SNAPSHOT_BYTES = 8 * 1024 * 1024;
 
+await import(path.join(repoRoot, "server/src/v8Flags.ts"));
 const { createServerContext } = await import(path.join(repoRoot, "server/src/app.ts"));
 
 const results = [];

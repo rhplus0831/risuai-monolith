@@ -821,6 +821,7 @@ try {
     delete process.env.RISU_DIAGNOSTICS_DIR;
     delete process.env.RISU_DIAGNOSTICS_MAX_BYTES;
     const installed = await installPrototypeMeters();
+    await import(pathToFileURL(path.join(ROOT, "server/src/v8Flags.ts")).href);
     const { createServerContext } = await import(pathToFileURL(path.join(ROOT, "server/src/app.ts")).href);
     phase = "building the server context";
     silenceServer();

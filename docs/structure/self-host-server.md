@@ -24,6 +24,8 @@ strictly checks the server and `shared/`.
 
 - `server/src/main.ts` the process entry (HTTP or HTTPS, upgrades, shutdown): `startServer`, `REQUEST_TIMEOUT_MS`,
   `SHUTDOWN_GRACE_MS`, `TRUST_PROXY`.
+- `server/src/v8Flags.ts` V8 options that keep Node 24 from crashing while workers run WebAssembly. It is the first
+  import of `main.ts`, so they hold for every start command and worker. Its header explains them.
 - `server/src/listenConfig.ts` bind, storage, and development-auth settings: `readListenConfig`, `ListenConfig` (`PORT`,
   `RISU_HOST`, `RISU_SAVE_DIR`, `RISU_AGENT_DEV_AUTH_BYPASS`), `isLoopbackHost`, `parsePasswordSeed`,
   `parseAssetClockOffset`. See `parsePasswordSeed` for `RISU_PASSWORD_SHA256`. `--local-only`

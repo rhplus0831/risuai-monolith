@@ -1,3 +1,4 @@
+import "./v8Flags.ts"; // First, before any other module of the server runs.
 import fs from "node:fs/promises";
 import type http from "node:http";
 import https from "node:https";

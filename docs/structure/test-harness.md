@@ -335,6 +335,7 @@ case stays in `triggerRuntime.test.ts` ("ends an endless loop with the limit").
 | `manualTriggers.test.ts` "ends the job with an error past..."        | production limit   | `server/src/{prompt/triggers.ts,jobs/}`                              |
 | `cbsLimits.test.ts` "the stuck...", "a non-adv...", "an ordinary..." | fresh Node process | `shared/cbs/`, `server/src/jobs/cbsHost.ts`                          |
 | `shutdown.test.ts` (the whole file)                                  | fresh Node process | `server/src/main.ts`, `server/src/app.ts` (`beginShutdown`)          |
+| `v8Flags.test.ts` "has set the V8 options..."                        | fresh Node process | `server/src/{main,v8Flags}.ts`                                       |
 | `sharedImports.test.ts` "imports every shared/..."                   | fresh Node process | `shared/`                                                            |
 | `hypaV3Limits.test.ts` "the %s loop..."                              | fresh Node process | `server/src/prompt/memory/hypav3.ts`                                 |
 | `hypaV3Limits.test.ts` "ends a catastrophic pattern..."              | real 100 ms limit  | `server/src/{prompt/memory/hypav3.ts,scripts/}`                      |
