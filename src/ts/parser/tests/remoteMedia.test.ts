@@ -76,6 +76,8 @@ const ways: Record<string, string> = {
     "a string across lines": `<style>.a{background:url("https://far.ex\\\nample/leak")}</style>`,
     "no scheme": `<img src="//far.example/leak">`,
     "no slashes": `<img src="https:far.example/leak">`,
+    "a server that only a file elsewhere reads": `<img src="http:far.example/leak">`,
+    "a server behind one slash that only a file elsewhere reads": `<img src=" ht&#10;tp:\\far.example/leak">`,
     backslashes: `<img src="/\\far.example/leak">`,
     "a scheme across lines": `<img src="ht&#10;tps://far.example/leak">`,
     "space before the scheme": `<img src=" &#1;https://far.example/leak">`,
