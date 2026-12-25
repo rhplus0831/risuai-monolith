@@ -106,7 +106,8 @@ export function hasNoRetry(error: unknown): error is { noRetry: true } {
  * complete, a missing one included: compatible servers write what they like, and a finished answer must stay one.
  */
 const cutOffReasons: ReadonlySet<unknown> = new Set([
-    "length", // OpenAI, Mistral, Ollama and most compatible servers
+    "length", // OpenAI Chat, Mistral, Ollama and most compatible servers
+    "max_output_tokens", // OpenAI Responses
     "model_length", // Mistral, the model's own limit
     "max_tokens", // Anthropic
     "model_context_window_exceeded", // Anthropic, the model's own limit

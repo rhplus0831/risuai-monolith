@@ -15,6 +15,7 @@ import {
     type StreamResponseChunk,
 } from "../request.ts";
 import {
+    answerEnd,
     applyAdditionalParameters,
     applyParameters,
     getAdditionalParameters,
@@ -435,6 +436,12 @@ async function incompleteResponseError(data: any, arg: RequestDataArgumentExtend
     });
 }
 
+/** Reports the usage of an answer, also of an incomplete one: the provider charges for it all the same. */
+function reportResponsesUsage(data: any, arg: RequestDataArgumentExtended) {
+    const parsedUsage = parseOpenAIUsage(data?.usage);
+    if (parsedUsage) arg.ctx.reportUsage?.(parsedUsage);
+}
+
 function collectResponsesReasoningText(value: any): string[] {
     if (!value) {
         return [];
@@ -598,6 +605,7 @@ async function appendResponsesToolOutputs(
 type ResponsesFailResponse = {
     type: "fail";
     result: string;
+    endReason?: "length";
     noRetry?: boolean;
     failByServerError?: boolean;
 };
@@ -644,14 +652,11 @@ async function fetchResponsesRound(
             },
         };
     }
+    reportResponsesUsage(data, arg);
+    const end = answerEnd(data?.incomplete_details?.reason);
     if (data?.status === "incomplete") {
         const error = await incompleteResponseError(data, arg);
-        return { kind: "fail", response: { type: "fail", result: error.message, noRetry: true } };
-    }
-
-    if (data?.usage) {
-        const parsedUsage = parseOpenAIUsage(data.usage);
-        if (parsedUsage) arg.ctx.reportUsage?.(parsedUsage);
+        return { kind: "fail", response: { type: "fail", result: error.message, noRetry: true, ...end } };
     }
 
     const calls = extractResponsesFunctionCalls(data);
@@ -664,7 +669,7 @@ async function fetchResponsesRound(
         const incomplete = data?.incomplete_details?.reason
             ? `Incomplete response: ${data.incomplete_details.reason}`
             : "";
-        return { kind: "fail", response: { type: "fail", result: incomplete || JSON.stringify(data) } };
+        return { kind: "fail", response: { type: "fail", result: incomplete || JSON.stringify(data), ...end } };
     }
 
     return { kind: "text", result };
@@ -902,12 +907,10 @@ function getResponsesTranStream(
                 providerFailureOptions(event),
             );
         } else if (type === "response.incomplete" || event.response?.status === "incomplete") {
+            reportResponsesUsage(event.response, arg);
             throw await incompleteResponseError(event.response, arg, currentText());
         } else if (type === "response.completed") {
-            if (event.response?.usage) {
-                const parsedUsage = parseOpenAIUsage(event.response.usage);
-                if (parsedUsage) arg.ctx.reportUsage?.(parsedUsage);
-            }
+            reportResponsesUsage(event.response, arg);
             for (const [index, item] of (event.response?.output ?? []).entries()) retainOutput(item, index);
             // Preserve the full answer like the deltas above. Only emit applies the JSON path.
             const finalText = await extractResponsesText(event.response, { ...arg, extractJson: undefined });

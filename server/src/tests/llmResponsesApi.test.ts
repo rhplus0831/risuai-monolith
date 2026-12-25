@@ -577,11 +577,38 @@ describe("OpenAI Responses API helpers", () => {
                 type: "fail",
                 result: `Incomplete response: ${reason}\n{"truncated":`,
                 noRetry: true,
+                ...(reason === "max_output_tokens" ? { endReason: "length" } : {}),
             });
             expect(transport.fetchBuffered).toHaveBeenCalledTimes(1);
             expect(tools.call).not.toHaveBeenCalled();
         }
     });
+
+    it.each([{ useStreaming: false }, { useStreaming: true }])(
+        "counts the tokens of an incomplete answer once (streaming: $useStreaming)",
+        async ({ useStreaming }) => {
+            const response = {
+                status: "incomplete",
+                incomplete_details: { reason: "max_output_tokens" },
+                output_text: "Half a sen",
+                usage: { input_tokens: 12, output_tokens: 500, total_tokens: 512 },
+            };
+            transport.fetchBuffered.mockResolvedValue({ ok: true, status: 200, data: response });
+            transport.fetchStream.mockResolvedValue(
+                streamResponse([`data: ${JSON.stringify({ type: "response.incomplete", response })}\n\n`]),
+            );
+            const reportUsage = vi.fn();
+
+            const answer = await requestOpenAIResponseAPI(baseArg({ ctx: { ...ctx, reportUsage }, useStreaming }));
+            if (answer.type === "streaming") {
+                await expect(collectStreamingText(answer.result)).rejects.toThrow("max_output_tokens");
+            } else {
+                expect(answer.type).toBe("fail");
+            }
+
+            expect(reportUsage.mock.calls).toMatchObject([[{ inputTokens: 12, outputTokens: 500 }]]);
+        },
+    );
 
     it("fails streaming Responses on response.incomplete with noRetry and preserves partial text diagnostics", async () => {
         db.requestRetrys = 2;
