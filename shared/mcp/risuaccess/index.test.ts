@@ -337,6 +337,15 @@ describe("a field the user changed after the model read it", () => {
         expect(records).not.toEqual(edited);
     });
 
+    it("is refused with the advice to wait for the read, since the calls of one reply run before the model sees an answer", async () => {
+        const { records, call } = editable();
+        await call("risu-get-character-info", { id: "c" });
+        records.character.desc = "edited";
+        expect(await call("risu-set-character-info", { id: "c", data: { description: "model" } })).toMatch(
+            /^Error: .*Read them again and wait for the answer, then repeat the call/,
+        );
+    });
+
     it("is not replaced when the change comes while the question is open", async () => {
         const { records, confirm, call } = editable();
         await call("risu-get-character-info", { id: "c" });

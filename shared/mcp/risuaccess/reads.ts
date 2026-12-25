@@ -57,10 +57,11 @@ export class ReadMemory {
         const known = this.targets.get(JSON.stringify(target));
         const changed = fields.filter((field) => known?.has(field) && known.get(field) !== hashOf(stored[field]));
         if (changed.length === 0) return null;
+        // The calls of one reply run in order: with the read in the same one, the repeated write would pass unseen.
         return [
             {
                 type: "text",
-                text: `Error: Not done, because these fields were edited after you last read or wrote them: ${changed.join(", ")}. Read them again, then repeat the call based on their current values.`,
+                text: `Error: Not done, because these fields were edited after you last read or wrote them: ${changed.join(", ")}. Read them again and wait for the answer, then repeat the call based on their current values.`,
             },
         ];
     }
