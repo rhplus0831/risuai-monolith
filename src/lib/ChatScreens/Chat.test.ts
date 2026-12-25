@@ -1467,6 +1467,23 @@ describe("the stored path: the full editor", () => {
         expect(held()!.translation).toMatchObject({ text: "My translation", edited: true });
     });
 
+    it("neither saves nor closes the translation while the pointer rests on its text", async () => {
+        vi.useFakeTimers();
+        const { held } = boot("held-translation", { autoTranslate: true, translation: tr("Stored", "A") });
+        settings.ui.disableAutoPopupMessageEditor = true;
+        const ui = render();
+        await ui.instance.whenRendered();
+        ui.click(ui.button(language.editTranslation));
+        const box = ui.textarea()!;
+        box.value = "My unfinished translation";
+        box.dispatchEvent(new Event("input", { bubbles: true }));
+        box.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, isPrimary: true, pointerId: 1 }));
+        await vi.advanceTimersByTimeAsync(500);
+        flushSync();
+        expect(held()!.translation?.text).toBe("Stored");
+        expect(ui.textarea()?.value).toBe("My unfinished translation");
+    });
+
     it("opens on the fresh translation, keeps the draft when the text changed since, cancels without writing, and writes `edited: true` on save", async () => {
         const { ref, held } = boot("k7", { autoTranslate: true, translation: tr("ㄱ", "A", { presetId: "tp" }) });
         const ui = render();

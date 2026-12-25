@@ -23,7 +23,6 @@ import TextAreaResizable from "./TextAreaResizable.svelte";
 
 type Props = {
     value: string;
-    handleLongPress?: (event: MouseEvent) => void;
     popupEditor?: boolean;
     stableHeight?: boolean;
     readonly?: boolean;
@@ -70,54 +69,6 @@ afterEach(async () => {
     Object.assign(popUpEditorStore, initialPopup);
     for (const record of editorDrafts.records) discardEditorDraft(record.id);
     vi.useRealTimers();
-});
-
-describe("TextAreaResizable long press", () => {
-    function pointer(node: Element, type: string, pointerType = "touch", clientY = 0) {
-        node.dispatchEvent(
-            new PointerEvent(type, { bubbles: true, isPrimary: true, pointerType, pointerId: 1, clientY }),
-        );
-    }
-
-    it.each(["touch", "mouse"])("fires once for a %s hold without also clicking, then allows taps", (kind) => {
-        const hold = vi.fn();
-        const click = vi.fn();
-        const node = render({ value: "edit", handleLongPress: hold }).textarea();
-        node.addEventListener("click", click);
-        pointer(node, "pointerdown", kind);
-        // Pressing the field may take focus from another control.
-        document.body.dispatchEvent(new FocusEvent("blur"));
-        if (kind === "touch") pointer(node, "pointermove", kind, 2);
-        vi.advanceTimersByTime(499);
-        expect(hold).not.toHaveBeenCalled();
-        vi.advanceTimersByTime(501);
-        expect(hold).toHaveBeenCalledTimes(1);
-        pointer(node, "pointerup", kind);
-        node.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
-        expect(click).not.toHaveBeenCalled();
-
-        pointer(node, "pointerdown", kind);
-        pointer(node, "pointerup", kind);
-        node.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
-        vi.advanceTimersByTime(500);
-        expect(click).toHaveBeenCalledTimes(1);
-        expect(hold).toHaveBeenCalledTimes(1);
-    });
-
-    it("cancels touch holds on scrolling, cancellation, release outside the control and unmount", async () => {
-        const hold = vi.fn();
-        const node = render({ value: "edit", handleLongPress: hold }).textarea();
-        for (const event of ["pointermove", "pointercancel", "pointerup"]) {
-            pointer(node, "pointerdown");
-            pointer(document.body, event, "touch", 30);
-            vi.advanceTimersByTime(500);
-            expect(hold).not.toHaveBeenCalled();
-        }
-        pointer(node, "pointerdown");
-        await unmount(mounted.pop()!);
-        vi.advanceTimersByTime(500);
-        expect(hold).not.toHaveBeenCalled();
-    });
 });
 
 describe("TextAreaResizable popup editor", () => {

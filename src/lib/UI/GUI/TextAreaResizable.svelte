@@ -13,8 +13,6 @@
         popupEditorSessionValue,
     } from "src/ts/popupEditorSession.svelte";
 
-    import { longpress } from "src/ts/gui/longtouch";
-
     /**
      * A textarea that grows with its text, or with `stableHeight` keeps a fixed height and scrolls. The popup editor
      * (button and hotkey) is opt-in with `popupEditor`. Its text is written back only while the value is the one it
@@ -30,7 +28,6 @@
     let initialPopupValue: string;
     interface Props {
         value?: string;
-        handleLongPress?: any;
         popupEditor?: boolean;
         popupLanguage?: string;
         onchange?: () => void;
@@ -44,7 +41,6 @@
 
     let {
         value = $bindable(""),
-        handleLongPress = (e: MouseEvent) => {},
         popupEditor = false,
         popupLanguage = "markdown",
         onchange = () => {},
@@ -165,9 +161,6 @@
                 e.preventDefault();
                 void openPopupEditor();
             }
-        }}
-        use:longpress={(event) => {
-            if (!readonly) handleLongPress(event);
         }}
         bind:value
         class="rounded-md p-2 text-textcolor bg-transparent resize-none border border-darkborderc w-full message-edit-area"

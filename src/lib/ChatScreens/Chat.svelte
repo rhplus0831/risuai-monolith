@@ -2195,6 +2195,18 @@
     {/if}
 {/snippet}
 
+{#snippet cancelEditButton(onclick: () => void)}
+    <button
+        class="text-sm p-1 text-textcolor2 border-darkborderc float-end mr-2 my-1 rounded-md transition-all flex justify-center items-center hover:ring-darkbutton hover:ring-3 hover:text-textcolor"
+        {onclick}
+    >
+        {@render lucideIcon("x", 20)}
+        <span class="ml-1">
+            {language.cancel}
+        </span>
+    </button>
+{/snippet}
+
 {#snippet genInfo()}
     <div class="flex flex-col items-end">
         {#if messageGenerationInfo?.model && (settings.ui.requestInfoInsideChat || aiLawApplies())}
@@ -2245,15 +2257,7 @@
         <!-- An open translation editor keeps its Save and Cancel whatever the settings do meanwhile (it writes to its captured target). -->
         {#if editTranslationMode || (settings.memoryTranslateMedia.translatorType === "llm" && (storedPath ? storedWanted : translated))}
             {#if editTranslationMode}
-                <button
-                    class="text-sm p-1 text-textcolor2 border-darkborderc float-end mr-2 my-1 rounded-md transition-all flex justify-center items-center hover:ring-darkbutton hover:ring-3 hover:text-textcolor"
-                    onclick={cancelTranslationEdit}
-                >
-                    {@render lucideIcon("x", 20)}
-                    <span class="ml-1">
-                        {language.cancel}
-                    </span>
-                </button>
+                {@render cancelEditButton(cancelTranslationEdit)}
             {/if}
             {#if !isOptimizedStreamingMessage && !streaming}
                 <button
@@ -2308,13 +2312,11 @@
             popupEditor
             ariaLabel={language.editTranslation}
             stableHeight={useStableTranslationEditor}
-            handleLongPress={() => {
-                saveTranslationEdit();
-            }}
         />
     {/if}
     {#if editMode}
         {@render messageEditorNotice()}
+        <div class="flex justify-end">{@render cancelEditButton(cancelOriginalEdit)}</div>
         {#each messageDraft ? [messageDraft] : [] as original (original)}
             <AutoresizeArea
                 bind:value={
@@ -2329,7 +2331,6 @@
                 popupEditor
                 ariaLabel={language.input}
                 stableHeight={useStableMessageEditor}
-                handleLongPress={cancelOriginalEdit}
             />
         {/each}
     {:else if isComment}
@@ -3115,6 +3116,7 @@
                                 class="grow h-138 sm:h-96 overflow-y-auto bg-transparent text-black p-2 mb-2 resize-none message-edit-area"
                                 readonly={locked}
                                 bind:value={() => draft, setOriginalDraft}></textarea>
+                            <div class="self-start">{@render cancelEditButton(cancelOriginalEdit)}</div>
                         {:else}
                             <div class="grow h-138 sm:h-96 overflow-y-auto p-2 mb-2 sm:mb-0">
                                 {@render textBox()}

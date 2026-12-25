@@ -79,13 +79,6 @@ vi.mock("src/ts/storage/chatStore.svelte", async (importOriginal) => {
     const actual = await importOriginal<typeof import("src/ts/storage/chatStore.svelte")>();
     return { ...actual, setMessageText: vi.fn(actual.setMessageText) };
 });
-// Drive the longpress action without a wall-clock wait; Chat supplies the real cancel callback.
-vi.mock("src/ts/gui/longtouch", () => ({
-    longpress: (node: HTMLElement, callback: (event: Event) => void) => {
-        node.addEventListener("test-longpress", callback);
-        return { destroy: () => node.removeEventListener("test-longpress", callback) };
-    },
-}));
 
 import { ParseMarkdown, risuChatParserForDisplay } from "src/ts/parser/parser.svelte";
 import { captureTransform, type CapturedTransform } from "src/ts/parser/transformClient";
@@ -184,7 +177,15 @@ function bootDraftChat(theme = "") {
 type RowOverrides = Partial<
     Pick<
         Parameters<typeof Chat>[1],
-        "message" | "idx" | "isComment" | "onOpenInlineEditor" | "chatRef" | "messageId" | "absoluteChatIndex" | "role"
+        | "message"
+        | "idx"
+        | "isComment"
+        | "onOpenInlineEditor"
+        | "chatRef"
+        | "messageId"
+        | "bookmarkMessageId"
+        | "absoluteChatIndex"
+        | "role"
     >
 >;
 
@@ -218,6 +219,12 @@ function mountRow(overrides: RowOverrides = {}) {
     };
     const textarea = () => target.querySelector<HTMLTextAreaElement>(".message-edit-area")!;
     const save = () => target.querySelector<HTMLButtonElement>(".button-icon-edit")!;
+    const cancel = () => {
+        [...target.querySelectorAll("button")]
+            .find(({ textContent }) => textContent?.trim() === language.cancel)!
+            .click();
+        flushSync();
+    };
     const type = (value: string) => {
         textarea().value = value;
         textarea().dispatchEvent(new Event("input", { bubbles: true }));
@@ -230,6 +237,7 @@ function mountRow(overrides: RowOverrides = {}) {
         instance,
         toggle,
         save,
+        cancel,
         textarea,
         type,
         text,
@@ -611,8 +619,7 @@ describe("original message draft", () => {
 
         it("opens the continued text when the editor was cancelled before", async () => {
             const ui = editReply(standalone);
-            ui.textarea().dispatchEvent(new Event("test-longpress"));
-            flushSync();
+            ui.cancel();
             finishContinue("Original, continued");
             const continuedRow = await ui.remount();
             continuedRow.toggle();
@@ -718,14 +725,64 @@ describe("original message draft", () => {
         expect(editorDrafts.records).toMatchObject([{ label, value: "Typed text", state: "preserved" }]);
     });
 
-    it("long-press cancel preserves the draft for reopening without storing or displaying it", async () => {
+    it.each([
+        { place: "the chat", preview: {} },
+        { place: "a bookmark preview", preview: { messageId: undefined, bookmarkMessageId: "a" } },
+    ])("keeps the editor of $place open while the pointer rests on its text", ({ preview }) => {
+        vi.useFakeTimers();
+        const ui = render("", { chatRef: ref, ...preview });
+        settings.ui.disableAutoPopupMessageEditor = true;
+        ui.toggle();
+        ui.type("Typed text");
+        ui.textarea().dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, isPrimary: true, pointerId: 1 }));
+        vi.advanceTimersByTime(500);
+        flushSync();
+        expect(ui.textarea()?.value).toBe("Typed text");
+    });
+
+    it.each(["", "mobilechat", "cardboard", "customHTML"])(
+        "closes the editor by a visible Cancel in the theme '%s' and brings the text back with the next edit",
+        async (theme) => {
+            const ui = render(theme);
+            Object.assign(settings.ui, {
+                disableAutoPopupMessageEditor: true,
+                clickToEdit: true,
+                guiHTML: "<div><risutextbox></risutextbox></div>",
+            });
+            flushSync();
+            const open = async () => {
+                await ui.instance.whenRendered();
+                ui.target.querySelector<HTMLElement>(".chattext")!.click();
+                flushSync();
+            };
+            await open();
+            ui.type("Typed text");
+            ui.cancel();
+            expect(ui.textarea()).toBeNull();
+            expect(ui.stored()).toBe("Original");
+            await open();
+            expect(ui.textarea().value).toBe("Typed text");
+        },
+    );
+
+    it("discards the text on Cancel in a bookmark preview", () => {
+        const ui = render("", { chatRef: ref, messageId: undefined, bookmarkMessageId: "a" });
+        settings.ui.disableAutoPopupMessageEditor = true;
+        ui.toggle();
+        ui.type("Typed text");
+        ui.cancel();
+        expect(ui.textarea()).toBeNull();
+        ui.toggle();
+        expect(ui.textarea().value).toBe("Original");
+    });
+
+    it("Cancel preserves the draft for reopening without storing or displaying it", async () => {
         let ui = render();
         await ui.instance.whenRendered();
         expect(ui.text()).toBe("Original");
         ui.toggle();
         ui.type("Unsent draft");
-        ui.textarea().dispatchEvent(new Event("test-longpress"));
-        flushSync();
+        ui.cancel();
         expect(ui.instance.isEditing()).toBe(false);
         expect(ui.textarea()).toBeNull();
         expect(setMessageText).not.toHaveBeenCalled();
