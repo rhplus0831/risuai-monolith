@@ -1083,7 +1083,12 @@ function prepareTextExpectation(raw: Record<string, unknown>): TextEditExpectati
 }
 
 /** Whether a stored message is still the one its writer saw. */
-function meetsTextExpectation(message: Message, expected: TextEditExpectation): boolean {
+function meetsTextExpectation(stored: Message, expected: TextEditExpectation): boolean {
+    // The writer saw the row as `readMessage` gives it, without rerolls that are invalid as stored.
+    const message =
+        expected.expectCandidateId === undefined && expected.expectCandidatesRevision === undefined
+            ? stored
+            : normalizeCandidateFields(stored);
     return (
         (expected.expectBaseLength === undefined || message.data.length === expected.expectBaseLength) &&
         (expected.expectBaseHash === undefined || textHash(message.data) === expected.expectBaseHash) &&

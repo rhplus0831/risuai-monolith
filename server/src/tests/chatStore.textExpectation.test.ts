@@ -1,11 +1,13 @@
 // @vitest-environment node
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, onTestFinished } from "vitest";
 import type { ResourceBatchResult, ResourceReadRefsResult } from "../../../shared/resources.ts";
 import type { ChatOp } from "../../../shared/chats.ts";
 import type { Message } from "../../../shared/database.ts";
 import { textHash } from "../../../shared/textHash.ts";
 import { ResourceBatchConflictError } from "../data/resourceStore.ts";
-import { chat, group, memoryStore, registerChatStoreHooks, seed } from "./chatStoreHarness.ts";
+import { chat, fileStore, group, memoryStore, registerChatStoreHooks, seed, tempDir } from "./chatStoreHarness.ts";
 
 import { createResourceTestClient } from "./testSupport.ts";
 
@@ -216,6 +218,34 @@ describe("manual text expectations", () => {
             disabled: true,
         });
     });
+
+    it.each(["remove", "setText"] as const)(
+        "takes a %s made on a message as it was read, without stored rerolls that a read leaves out as invalid",
+        (op) => {
+            const dir = tempDir();
+            const first = fileStore(dir);
+            const base = seed(first).chat;
+            first.close();
+            // No write accepts a single reroll, but a row can come from another version of the server.
+            const db = new DatabaseSync(path.join(dir, "live.sqlite"));
+            const rerolls = JSON.stringify([{ id: "only", data: "C" }]);
+            db.prepare("UPDATE messages SET data = json_set(data, '$.candidates', json(?)) WHERE id = 'c'").run(
+                rerolls,
+            );
+            db.close();
+            const store = fileStore(dir);
+            const [, , read] = chat(store, "k")!.data.message;
+            expect(read).toEqual({ role: "user", data: "C", chatId: "c" });
+
+            const seen = { expectBaseLength: 1, expectBaseHash: textHash("C"), expectCandidateId: null };
+            const edit: ChatOp =
+                op === "remove" ? { op, ids: ["c"], ...seen } : { op, id: "c", text: "Edited", ...seen };
+            store.applyChanges({ chats: [group("k", base, [edit])] });
+            expect(chat(store, "k")!.data.message.map(({ data }) => data)).toEqual(
+                op === "remove" ? ["A", "B"] : ["A", "B", "Edited"],
+            );
+        },
+    );
 
     it.each(["edit", "reroll", "switch back to the first of its rerolls"])(
         "keeps a message whose delete was made before its latest %s",
