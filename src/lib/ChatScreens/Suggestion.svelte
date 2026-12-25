@@ -151,6 +151,7 @@
     import { chatAutoTranslate } from "src/ts/translator/chatTranslation.svelte";
     import { CopyIcon, LanguagesIcon, RefreshCcwIcon } from "@lucide/svelte";
     import { alertConfirm } from "src/ts/alert";
+    import { keepClear } from "src/ts/gui/keepClear.svelte";
     import { language } from "src/lang";
     import { onDestroy, untrack } from "svelte";
     import { withoutHiddenCalls } from "../../../shared/cbs/comments.ts";
@@ -696,7 +697,7 @@
     }
 </script>
 
-<div class="chat-screen-content-width ml-4 flex flex-wrap">
+<div class="chat-screen-content-width ml-4 flex flex-wrap" {@attach keepClear}>
     {#if progress}
         <div class="flex bg-textcolor2 p-2 rounded-lg items-center">
             <div class="loadmove mx-2"></div>

@@ -7,6 +7,7 @@
     import { alertConfirm, alertError, doingAlert, terminalNotice } from "src/ts/alert";
     import { topBindingLayer } from "src/ts/gui/dialogLayers";
     import { useEditorDraft } from "src/ts/gui/editorDrafts.svelte";
+    import { keepClear } from "src/ts/gui/keepClear.svelte";
     import { ColorSchemeTypeStore } from "src/ts/gui/colorscheme";
     import { messageSearchPanel } from "src/ts/messageSearch.svelte";
     import { closeOocPanel, oocPanel } from "src/ts/ooc/oocPanel.svelte";
@@ -506,6 +507,7 @@
                     event.preventDefault();
                     void send();
                 }}
+                {@attach keepClear}
             >
                 {#if session.error && session.error.exchangeId === undefined}
                     <p class="mb-2 text-sm text-textcolor2" role="alert" data-ooc-notice>{session.error.message}</p>

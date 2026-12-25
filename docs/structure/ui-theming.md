@@ -129,6 +129,9 @@ Look for component contracts in their `<script>` headers and module contracts in
 - `src/lib/Others/UnsavedEditorDrafts.svelte`, which `App` mounts, lists preserved and conflicted drafts for copying or
   discarding. Popup editor sessions, [message editors](chat-store.md#message-editor-drafts), `MemoPanel`, the Structured
   Memory tabs, HypaV3 reroll previews, `TriggerV2List`, and `PluginSettings` use the registry.
+- Its box stands at the lower right in the lowest gap that it fits into between elements marked with
+  `{@attach keepClear}` (`src/ts/gui/keepClear.svelte.ts`). Mark what a person types into or presses there: the message
+  box, whatever stands or opens over it, the OOC question box and the progress windows are.
 
 ### GUI primitives
 
@@ -407,6 +410,8 @@ Look for component contracts in their `<script>` headers and module contracts in
   `src/ts/tests/pointerPress.ts`.
 - `e2e/promptCacheInspector.spec.ts` measures the inspector's diff tab in wide, short and narrow windows and its jump to
   the first break. `PromptCacheInspectorModal.test.ts` checks its content in happy-dom, which computes no layout.
+- `mountDraftBox` in `src/ts/tests/draftBox.ts` lists an unsaved draft beside elements whose place the test gives, and
+  returns how far its box stands above the lower edge.
 - `installFlatDatabase.ts` ([persistence](persistence.md#tests)) gives most component tests their records.
 - `changeSelect` in `src/lib/UI/tests/changeSelect.ts` dispatches a single-select change in happy-dom. During dispatch
   it answers Svelte's `:checked` lookup from `selectedIndex`. Callers flush component updates as needed.

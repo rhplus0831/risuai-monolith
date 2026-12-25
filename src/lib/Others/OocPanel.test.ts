@@ -15,6 +15,7 @@ import { guardEditorDrafts } from "src/ts/storage/editorDraftGuard.svelte";
 import { readPresetFieldOf, writePresetField } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
 import { bookmarkListOpen } from "src/ts/stores.svelte";
+import { mountDraftBox } from "src/ts/tests/draftBox";
 import { typeWithPendingChange } from "../UI/tests/pendingChange";
 import { reactiveProps } from "../UI/tests/reactiveProps.svelte";
 import OocPanel from "./OocPanel.svelte";
@@ -100,7 +101,7 @@ vi.mock("src/ts/stores.svelte", async () => (await import("src/ts/tests/storesMo
 vi.mock("src/ts/gui/colorscheme", async () => ({
     ColorSchemeTypeStore: (await import("svelte/store")).writable("dark"),
 }));
-vi.mock("src/ts/gui/dialogLayers", () => ({ topBindingLayer: () => null }));
+vi.mock("src/ts/gui/dialogLayers", () => ({ dialogLayerZ: { panel: 50 }, topBindingLayer: () => null }));
 vi.mock("src/ts/messageSearch.svelte", () => ({ messageSearchPanel: { open: false } }));
 vi.mock("../ChatScreens/ChatBody.svelte", async () => ({
     default: (await import("./tests/OocChatBodyStub.svelte")).default,
@@ -456,6 +457,12 @@ it("opens media in its rows, and asks about their servers where the panel covers
     flushSync();
     expect(question()?.textContent).toContain("a.example");
     expect(question()?.parentElement?.classList.contains("lg:hidden")).toBe(true);
+});
+
+it("keeps the box of unsaved editor drafts off the question box and its button", async () => {
+    render();
+    const box = await mountDraftBox({ "[data-ooc-panel] form": [640, 800] });
+    expect(box()).toBe(160);
 });
 
 it("renders live text through ChatBody in the newest answer row", () => {

@@ -23,6 +23,7 @@ import { INTERACTION_SETTINGS_MENU } from "src/ts/settingsMenu";
 import { forgetCharacter, findChat, patchMessage, removeMessages, setChatMeta } from "src/ts/storage/chatStore.svelte";
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import { SettingsMenuIndex, settingsOpen } from "src/ts/stores.svelte";
+import { mountDraftBox } from "src/ts/tests/draftBox";
 import {
     CHIP,
     chip,
@@ -720,6 +721,16 @@ describe("the popover", () => {
         expect(opened.style.top).toBe(`${64 + 8}px`);
         expect(opened.style.bottom).toBe("auto");
         expect(opened.style.maxHeight).toBe(`${height - 64 - 16}px`);
+    });
+
+    it("keeps the box of unsaved editor drafts off the open panel", async () => {
+        install([reply("m1", { context: report() })]);
+        render();
+        const opened = await openPanel();
+        const box = await mountDraftBox({ ".context-meter-panel": [300, 760] });
+        expect(box()).toBe(500);
+        keydown(opened, "Escape");
+        expect(box()).toBe(0);
     });
 
     it("closes when the chip scrolls out of view, not on a scroll while it is visible", async () => {

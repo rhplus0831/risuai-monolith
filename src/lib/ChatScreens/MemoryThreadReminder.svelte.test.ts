@@ -14,6 +14,7 @@ import { authFetch } from "src/ts/storage/serverAuth";
 import { chatWindowFixture } from "src/ts/storage/tests/chatWindowFixture";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 import { alertStore, hypaV3ModalOpen } from "src/ts/stores.svelte";
+import { mountDraftBox } from "src/ts/tests/draftBox";
 import type { ContextReport } from "../../../shared/contextReport.ts";
 import type { MemoryThread } from "../../../shared/structuredMemory.ts";
 import MemoryThreadReminder from "./MemoryThreadReminder.svelte";
@@ -429,6 +430,14 @@ it("shows an edit refusal and rereads the current thread", async () => {
     } finally {
         alertStore.answer("");
     }
+});
+
+it("keeps the box of unsaved editor drafts off the open popover", async () => {
+    render();
+    fetch.mockResolvedValueOnce(threadRead([key]));
+    await open();
+    const box = await mountDraftBox({ "[role=dialog]": [300, 760] });
+    expect(box()).toBe(500);
 });
 
 it("closes on Escape or an outside press and returns focus to the chip on Escape", async () => {

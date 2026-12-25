@@ -7,6 +7,7 @@ vi.mock("src/ts/stores.svelte", async () => (await import("src/ts/tests/storesMo
 import { language } from "src/lang";
 import { alertConfirm, alertSelect } from "src/ts/alert";
 import UnsavedEditorDrafts from "src/lib/Others/UnsavedEditorDrafts.svelte";
+import { mountDraftBox, type Rows } from "src/ts/tests/draftBox";
 import {
     chooseDraftLeave,
     createEditorDraft,
@@ -23,6 +24,7 @@ import {
     type DraftIdentity,
     type LeaveChoice,
 } from "./editorDrafts.svelte";
+import { keepClear } from "./keepClear.svelte";
 
 const identity = (): DraftIdentity => ({ owner: "page", lifetime: { row: Symbol("row") }, field: "section" });
 const mounted: ReturnType<typeof mount>[] = [];
@@ -30,6 +32,7 @@ afterEach(async () => {
     for (const instance of mounted.splice(0)) await unmount(instance);
     for (const record of editorDrafts.records) discardEditorDraft(record.id);
     document.body.replaceChildren();
+    vi.unstubAllGlobals();
     vi.restoreAllMocks();
     vi.mocked(alertConfirm).mockReset();
     vi.mocked(alertSelect).mockReset();
@@ -235,4 +238,94 @@ it("keeps a draft that its editor took back while Discard was asking", async () 
     answer(true);
     await tick();
     expect(editorDrafts.records).toMatchObject([{ id, value: "recover me", state: "editing" }]);
+});
+
+describe("the box of unsaved drafts", () => {
+    /** Something at the lower right that the box keeps off, until the returned function is called. */
+    function show(id: string) {
+        const element = document.body.appendChild(document.createElement("div"));
+        element.id = id;
+        return keepClear(element) as () => void;
+    }
+
+    it("takes the lowest gap that it fits into, and its corner with nothing there", async () => {
+        const rows: Rows = {};
+        const box = await mountDraftBox(rows);
+        expect(box()).toBe(0);
+        rows["#progress"] = [690, 740];
+        const hideProgress = show("progress");
+        expect(box()).toBe(0);
+        rows["#message"] = [745, 800];
+        const hideMessage = show("message");
+        expect(box()).toBe(110);
+        hideProgress();
+        expect(box()).toBe(55);
+        hideMessage();
+        expect(box()).toBe(0);
+    });
+
+    it("follows a message box that grows, scrolls away, or stands in a window of another height", async () => {
+        let resized!: () => void;
+        const observed: Element[] = [];
+        const disconnect = vi.fn<() => void>();
+        vi.stubGlobal(
+            "ResizeObserver",
+            class {
+                constructor(callback: () => void) {
+                    resized = callback;
+                }
+                observe = (element: Element) => observed.push(element);
+                disconnect = disconnect;
+            },
+        );
+        const rows: Rows = { "#message": [740, 800] };
+        show("message");
+        const message = document.querySelector("#message")!;
+        const box = await mountDraftBox(rows);
+        expect(box()).toBe(60);
+        expect(observed).toEqual([message]);
+        rows["#message"] = [600, 800];
+        resized();
+        expect(box()).toBe(200);
+        rows["#message"] = [780, 980];
+        message.dispatchEvent(new Event("scroll"));
+        expect(box()).toBe(20);
+        rows["#message"] = [900, 1100];
+        message.dispatchEvent(new Event("scroll"));
+        expect(box()).toBe(0);
+        rows["#message"] = [540, 600];
+        vi.spyOn(document.documentElement, "clientHeight", "get").mockReturnValue(600);
+        window.dispatchEvent(new Event("resize"));
+        expect(box()).toBe(60);
+
+        // With something else on the screen, one event still measures once.
+        show("menu");
+        box();
+        expect(disconnect).toHaveBeenCalledOnce();
+        const { mock } = vi.mocked(message.getBoundingClientRect);
+        const before = mock.contexts.length;
+        message.dispatchEvent(new Event("scroll"));
+        expect(mock.contexts.slice(before).filter((element) => element === message)).toHaveLength(1);
+    });
+
+    it("stays in the part of the screen that an open keyboard leaves visible", async () => {
+        const visible = Object.assign(new EventTarget(), { scale: 1, offsetTop: 0 });
+        vi.stubGlobal("visualViewport", visible);
+        show("message");
+        const box = await mountDraftBox({ "#message": [740, 800] });
+        const height = () => {
+            expect(box()).toBe(60);
+            return document.querySelector("details")!.style.maxHeight;
+        };
+        expect(height()).toBe("min(740px - 1.5rem, 70vh)");
+        for (const type of ["scroll", "resize"]) {
+            Object.assign(visible, { scale: 1, offsetTop: 336 });
+            visible.dispatchEvent(new Event(type));
+            expect(height()).toBe("min(404px - 1.5rem, 70vh)");
+            // Zoomed in, the visible part moves as well.
+            visible.scale = 2;
+            visible.dispatchEvent(new Event(type));
+            expect(height()).toBe("min(740px - 1.5rem, 70vh)");
+        }
+    });
 });

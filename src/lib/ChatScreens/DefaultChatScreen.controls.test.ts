@@ -7,6 +7,7 @@ import { get } from "svelte/store";
 import { expect, it, vi } from "vitest";
 import { language } from "src/lang";
 import { deferred } from "src/ts/storage/tests/fakeResourceServer";
+import { mountDraftBox } from "src/ts/tests/draftBox";
 import {
     a,
     b,
@@ -353,6 +354,52 @@ it("labels the floating jump button and renders the right-center label verticall
     );
     expect((label as HTMLElement)?.style.getPropertyValue("writing-mode")).toBe("vertical-rl");
 });
+
+it("keeps the box of unsaved editor drafts above the message box and all that opens over it", async () => {
+    const ui = await stickerPicker();
+    const { settings } = await import("src/ts/storage/settingsViews.svelte");
+    const { selection } = await import("src/ts/storage/selection.svelte");
+    const { chatPanelStore } = await import("src/ts/stores.svelte");
+    vi.spyOn(await import("src/ts/process/files/multisend"), "postChatFile").mockResolvedValue([
+        { type: "asset", data: "map-file" },
+    ]);
+    vi.spyOn(await import("src/ts/process/files/inlays"), "getInlayMedia").mockResolvedValue(null);
+    const attached = `button[aria-label="${language.removeAttachment}"]`;
+    const box = await mountDraftBox({
+        ".text-input-area": [740, 790],
+        [`input[placeholder="${language.search}"]`]: [500, 730],
+        ".lucide-package": [400, 720],
+        "#messageInputTranslate": [680, 730],
+        [attached]: [600, 670],
+        "[data-plugin-chat-panel]": [450, 590],
+    });
+    expect(box()).toBe(300);
+    ui.click(ui.target.querySelector("svg.lucide-laugh")!.parentElement);
+    expect(box()).toBe(60);
+    Object.assign(settings.memoryTranslateMedia, { translator: "en", useAutoTranslateInput: true });
+    expect(box()).toBe(120);
+    ui.menu();
+    expect(box()).toBe(400);
+    ui.click(ui.menuItem(language.postFile));
+    await until(() => ui.target.querySelector(attached) !== null);
+    ui.menu();
+    expect(box()).toBe(200);
+    chatPanelStore.push({ id: "panel", pluginName: "Panel", html: "<p>Text</p>" });
+    expect(box()).toBe(350);
+    selection.chatOpen = false;
+    expect(box()).toBe(0);
+});
+
+it.each(["bottom-center", "bottom-right", "floating-circle"])(
+    "keeps the box of unsaved editor drafts off the %s button to the latest message",
+    async (style) => {
+        await partialNavComposer();
+        const { settings } = await import("src/ts/storage/settingsViews.svelte");
+        settings.ui.newMessageButtonStyle = style;
+        const box = await mountDraftBox({ ".text-input-area": [740, 790], "button.absolute.bg-blue-500": [690, 730] });
+        expect(box()).toBe(110);
+    },
+);
 
 it("keeps the historical end mounted when full hydration reveals an existing tail, then follows a new append", async () => {
     const { ui, chat, read, full, revision, epoch } = await partialNavComposer();
@@ -1009,6 +1056,12 @@ async function suggestionComposer() {
         sent: () => io.createJob.mock.calls.map(([job]) => job.context.input),
     };
 }
+
+it("keeps the box of unsaved editor drafts off the suggestions", async () => {
+    await suggestionComposer();
+    const box = await mountDraftBox({ ".text-input-area": [740, 790], ".lucide-copy": [620, 730] });
+    expect(box()).toBe(180);
+});
 
 it("adds a copied suggestion on a new line below the typed text", async () => {
     const ui = await suggestionComposer();

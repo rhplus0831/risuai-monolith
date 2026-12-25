@@ -29,6 +29,7 @@ import { selectCharacter } from "src/ts/storage/selection.svelte";
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 import { DynamicGUI, gridOpenStore, settingsOpen, sideBarStore } from "src/ts/stores.svelte";
+import { mountDraftBox } from "src/ts/tests/draftBox";
 import { registerRenderedTranslation, resetRenderedTranslations } from "src/ts/translator/translationBusy.svelte";
 import { noteTranslationFrame, resetTranslationRuns } from "src/ts/translator/translationRuns.svelte";
 import GenerationProgressWindow from "./GenerationProgressWindow.svelte";
@@ -217,6 +218,14 @@ it("defaults to bottom-right, follows progressIndicatorPosition, and stacks away
     flushSync();
     expect(aside()?.className).toContain("top-[4.5rem]");
     expect(aside()?.className).toContain("right-4");
+});
+
+it("keeps the box of unsaved editor drafts off the window, except on the left", async () => {
+    replaceGenerations([selected]);
+    const box = await mountDraftBox({ aside: [680, 760] });
+    expect(box()).toBe(120);
+    settings.ui.progressIndicatorPosition = "bottom-left";
+    expect(box()).toBe(0);
 });
 
 it("lists active stored and rendered translations alongside generations, with Cancel on stored translations", async () => {

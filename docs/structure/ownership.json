@@ -932,7 +932,7 @@
     { "match": "src/ts/tests/{alertMock,globalApiMock}.ts", "guide": "global-api" },
     { "match": "src/ts/tests/lowLevelAccessDialog.ts", "guide": "characters-modules" },
     { "match": "src/ts/tests/{characterCatalogMock,importMocks}.ts", "guide": "characters-modules" },
-    { "match": "src/ts/tests/pointerPress.ts", "guide": "ui-theming" },
+    { "match": "src/ts/tests/{draftBox,pointerPress}.ts", "guide": "ui-theming" },
     { "match": "src/ts/promptInspector.svelte.ts", "guide": "ui-theming" },
     { "match": "src/ts/globalApiDisclosure.test.ts", "guide": "global-api" },
     { "match": "src/etc/Airisu.webp", "guide": "global-api" },

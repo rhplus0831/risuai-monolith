@@ -51,6 +51,7 @@
         chatPanelStore,
         chatBindingDialog,
     } from "../../ts/stores.svelte";
+    import { keepClear } from "../../ts/gui/keepClear.svelte";
     import { chatBinding } from "../../ts/storage/chatBinding.svelte";
     import { loadOverrideOwner, overrideOwnerUnloaded, refuseOrphanedOverrides } from "src/ts/process/loreOverrides";
     import { findDynamicSlotMismatch, refuseDynamicSlotMismatch } from "src/ts/process/dynamicSlotGuard";
@@ -2688,6 +2689,7 @@
             <button
                 class="absolute bottom-16 left-1/2 -translate-x-1/2 bg-blue-500 text-white px-4 py-2 rounded-full shadow-lg z-50 flex items-center gap-2 hover:bg-blue-600 transition-colors"
                 onclick={scrollToBottom}
+                {@attach keepClear}
             >
                 <ArrowDown size={16} />
                 <span>{latestLabel}</span>
@@ -2698,6 +2700,7 @@
             <button
                 class="absolute bottom-20 right-4 bg-blue-500 text-white px-4 py-2 rounded-full shadow-lg z-50 flex items-center gap-2 hover:bg-blue-600 transition-colors"
                 onclick={scrollToBottom}
+                {@attach keepClear}
             >
                 <ArrowDown size={16} />
                 <span>{latestLabel}</span>
@@ -2720,6 +2723,7 @@
                 onclick={scrollToBottom}
                 title={latestLabel}
                 aria-label={latestLabel}
+                {@attach keepClear}
             >
                 <ArrowDown size={20} />
             </button>
@@ -2898,6 +2902,7 @@
                     ? 'sticky pt-2 pb-2 right-0 bottom-0 bg-bgcolor'
                     : 'relative mt-2 mb-2'} chat-screen-content-width flex flex-col w-full"
                 style={settings.ui.fixedChatTextarea ? "z-index:29;" : ""}
+                {@attach keepClear}
             >
                 <!-- On narrow screens the reminder and meter wrap together above the left-hand badges. -->
                 <div class="flex min-w-0 flex-wrap-reverse items-center">
@@ -3236,6 +3241,7 @@
                             onclick={(e) => {
                                 e.stopPropagation();
                             }}
+                            {@attach keepClear}
                         >
                             <!-- svelte-ignore block_empty -->
                             {#if currentCharacter.ttsMode}
@@ -3434,7 +3440,7 @@
                 </div>
             </div>
             {#if translatesInput && currentCharacter?.chaId !== "§playground"}
-                <div class="chat-screen-content-width relative flex items-center mt-2 mb-2">
+                <div class="chat-screen-content-width relative flex items-center mt-2 mb-2" {@attach keepClear}>
                     <label for="messageInputTranslate" class="text-textcolor ml-4">
                         {#if composerTranslating.current !== null}
                             <LoaderCircleIcon class="animate-spin motion-reduce:animate-none" aria-hidden="true" />
@@ -3480,6 +3486,7 @@
             {#if composer.files.length > 0}
                 <div
                     class="chat-screen-content-width flex items-center ml-4 flex-wrap p-2 m-2 border-darkborderc border rounded-md"
+                    {@attach keepClear}
                 >
                     {#each composer.files as file, i}
                         <div class="relative">
@@ -3525,7 +3532,7 @@
             {/if}
 
             {#if toggleStickers}
-                <div class="chat-screen-content-width ml-4 flex flex-wrap">
+                <div class="chat-screen-content-width ml-4 flex flex-wrap" {@attach keepClear}>
                     <AssetInput
                         {currentCharacter}
                         onSelect={(additionalAsset) => {
@@ -3568,7 +3575,7 @@
             {/if}
 
             {#if chatPanelStore.length > 0}
-                <div class="chat-screen-content-width mx-4 my-2 flex flex-col gap-2">
+                <div class="chat-screen-content-width mx-4 my-2 flex flex-col gap-2" {@attach keepClear}>
                     {#each chatPanelStore as panel (panel.id)}
                         <!-- Keep plugin positioning inside the panel and plugin attributes off its containment boundary. -->
                         <section

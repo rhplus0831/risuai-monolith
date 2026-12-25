@@ -3,8 +3,10 @@
     import { alertConfirm, alertError } from "src/ts/alert";
     import { discardEditorDraft, draftText, editorDrafts } from "src/ts/gui/editorDrafts.svelte";
     import { dialogLayerZ } from "src/ts/gui/dialogLayers";
+    import { freeSpace } from "src/ts/gui/keepClear.svelte";
 
     const drafts = $derived(editorDrafts.records.filter((record) => record.state !== "editing"));
+    const space = freeSpace();
     let copied = $state<number | null>(null);
     async function copy(id: number, value: unknown) {
         try {
@@ -23,8 +25,10 @@
 
 {#if drafts.length > 0}
     <details
-        class="fixed bottom-3 right-3 max-w-lg max-h-[70vh] overflow-auto rounded-lg border border-darkborderc bg-darkbg p-3 text-textcolor shadow-lg"
+        class="fixed right-3 max-w-lg overflow-auto rounded-lg border border-darkborderc bg-darkbg p-3 text-textcolor shadow-lg"
         style:z-index={dialogLayerZ.panel}
+        style:bottom="calc({space.bottom}px + 0.75rem)"
+        style:max-height="min({space.height}px - 1.5rem, 70vh)"
     >
         <summary class="cursor-pointer text-sm">{language.unsavedEditorDrafts.title} ({drafts.length})</summary>
         <div class="flex flex-col gap-3 pt-3">

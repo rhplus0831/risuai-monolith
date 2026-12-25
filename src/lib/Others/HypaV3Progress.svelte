@@ -1,5 +1,6 @@
 <script lang="ts">
     import { language } from "src/lang";
+    import { keepClear } from "src/ts/gui/keepClear.svelte";
     import { settings } from "src/ts/storage/settingsViews.svelte";
     import { hypaV3ProgressStore, type MemoryProgressEntry } from "src/ts/stores.svelte";
     import { resolveProgressIndicatorPosition } from "../../../shared/database.ts";
@@ -139,6 +140,7 @@
         onclick={toggleExpand}
         onmouseenter={(e) => (e.currentTarget.style.opacity = "1")}
         onmouseleave={(e) => (e.currentTarget.style.opacity = "0.8")}
+        {@attach position !== "bottom-left" && keepClear}
     >
         <div class="w-8 h-8 relative">
             <div class="absolute inset-0 border-t-2 border-red-500 rounded-full animate-spin"></div>

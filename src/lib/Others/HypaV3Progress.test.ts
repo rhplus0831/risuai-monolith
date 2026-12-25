@@ -70,6 +70,7 @@ import { selectCharacter } from "src/ts/storage/selection.svelte";
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 import { hypaV3ProgressStore, memoryProgressStore, type MemoryProgressEntry } from "src/ts/stores.svelte";
+import { mountDraftBox } from "src/ts/tests/draftBox";
 
 type App = typeof import("src/App.svelte").default;
 
@@ -336,5 +337,13 @@ describe("the memory progress overlay in App", () => {
         expect(collapsed()?.dataset.progressPosition).toBe("top-right");
         expect(collapsed()?.className).toContain("top-4");
         expect(collapsed()?.className).toContain("right-4");
+    });
+
+    it("keeps the box of unsaved editor drafts off the collapsed memory pill, except on the left", async () => {
+        setRuns(run("A", "r1", chatK, { done: 1, total: 3 }));
+        const box = await mountDraftBox({ "button[data-progress-position]": [680, 760] });
+        expect(box()).toBe(120);
+        settings.ui.progressIndicatorPosition = "bottom-left";
+        expect(box()).toBe(0);
     });
 });

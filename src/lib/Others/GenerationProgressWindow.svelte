@@ -3,6 +3,7 @@
     import { ChevronDownIcon, ChevronUpIcon } from "@lucide/svelte";
     import { language } from "src/lang";
     import { openPinnedChat } from "src/ts/globalApi.svelte";
+    import { keepClear } from "src/ts/gui/keepClear.svelte";
     import { connectedClients } from "src/ts/network/handoff";
     import { generationClientId } from "src/ts/network/generationJobs";
     import {
@@ -180,6 +181,7 @@
         class="fixed z-40 max-w-[calc(100vw-2rem)] border border-darkborderc bg-darkbg text-textcolor shadow-lg {positionClass} {collapsed
             ? 'rounded-full'
             : 'rounded-lg'}"
+        {@attach position !== "bottom-left" && keepClear}
     >
         {#if collapsed}
             <button

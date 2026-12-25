@@ -11,6 +11,7 @@
     import { language } from "src/lang";
     import { alertError, doingAlert, terminalNotice } from "src/ts/alert";
     import { topBindingLayer } from "src/ts/gui/dialogLayers";
+    import { keepClear } from "src/ts/gui/keepClear.svelte";
     import type { SettingHit } from "src/ts/setting/searchIndex";
     import { memoryHealthFacts } from "src/ts/process/chatStatus.svelte";
     import { cancelMemoryTask, memoryTaskRequestPending, memoryTaskStatus } from "src/ts/process/memoryTasks.svelte";
@@ -1226,6 +1227,7 @@
             style:width="{place.width}px"
             style:max-height="{place.maxHeight}px"
             onfocusout={onFocusOut}
+            {@attach keepClear}
         >
             <div class="flex items-start justify-between gap-2">
                 <div class="flex flex-col">

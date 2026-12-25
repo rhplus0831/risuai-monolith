@@ -5,6 +5,7 @@
     import { language } from "src/lang";
     import { alertError, doingAlert, terminalNotice } from "src/ts/alert";
     import { topBindingLayer } from "src/ts/gui/dialogLayers";
+    import { keepClear } from "src/ts/gui/keepClear.svelte";
     import {
         chatStatusKey,
         generatingChatKeys,
@@ -376,6 +377,7 @@
             style:width="{place.width}px"
             style:max-height="{place.maxHeight}px"
             onfocusout={onFocusOut}
+            {@attach keepClear}
         >
             <h2 id="{panelId}-title" class="text-base font-semibold">{text.reminder.title}</h2>
             {#if rebuild}
