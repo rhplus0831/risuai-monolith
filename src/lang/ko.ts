@@ -4721,7 +4721,7 @@ export const languageKorean = {
     personaNotePlaceholder:
         "같은 이름의 페르소나를 구분하기 위한 개인 메모입니다. AI 프롬프트에는 포함되지 않습니다.\n페르소나 목록(첫 줄만 표시)과 사이드바 채팅 탭에 표시됩니다.\n예: [판타지 세계관용 페르소나]",
     mcpAccessPrompt: '{{tool}} 도구가 "{{action}}" 작업을 실행하려고 합니다. 허용할까요?',
-    rememberToolUsage: "이 도구 권한 선택 저장하기",
+    rememberToolUsage: "도구 사용 기억하기",
     simplifiedToolUse: "간소화된 도구 호출 모드",
     toolCalled: "'{{tool}}' 도구 호출됨",
     static: "정적",

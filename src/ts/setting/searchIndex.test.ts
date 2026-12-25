@@ -205,6 +205,17 @@ describe("searchSettings", () => {
         });
     });
 
+    it("finds the setting that stores tool calls by what it does, not as a permission", async () => {
+        for (const [locale, query, label, permission] of [
+            ["en", "tool usage", "Remember tool usage", "permission"],
+            ["ko", "도구 사용", "도구 사용 기억하기", "권한"],
+        ] as const) {
+            await changeLanguage(locale);
+            expect(hit(query, "adv.toolUsage")?.label, locale).toBe(label);
+            expect(hit(permission, "adv.toolUsage"), locale).toBeUndefined();
+        }
+    });
+
     it("resolves dotted section titles in Korean and matches their English titles too", async () => {
         await changeLanguage("ko");
         for (const query of ["소유자별 사용량", "Usage by owner"]) {

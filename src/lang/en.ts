@@ -4864,7 +4864,7 @@ export const languageEnglish = {
     personaNotePlaceholder:
         "A memo to tell this persona apart. It is not sent to the AI.\nShown in the persona list (first line only) and in the chat tab of the sidebar.\nExample: [Alternate Hunters persona]",
     mcpAccessPrompt: '{{tool}} wants to "{{action}}". Allow this?',
-    rememberToolUsage: "Remember this permission choice",
+    rememberToolUsage: "Remember tool usage",
     simplifiedToolUse: "Simplified tool usage",
     toolCalled: "Tool '{{tool}}' Called",
     static: "Static",

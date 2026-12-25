@@ -102,7 +102,7 @@ Keep these layers distinct so prompt history, server backups, and local backup f
 | Browser log / Diagnostic report | `브라우저 로그` / `진단 보고서`   | Keep distinct                                           |
 | Chat trash                      | `채팅 휴지통` _(short: `휴지통`)_ | Settings title `채팅 휴지통`, sidebar/actions `휴지통`  |
 | Draft / Recovery draft          | `초안` / `복구 초안`              | Keep as-is                                              |
-| Remember permission choice      | `선택 저장하기`                   | Prefer `저장하기` over `기억하기` to avoid `기억` in UI |
+| Remember tool usage             | `도구 사용 기억하기`              | Stores tool calls for later requests; not a permission  |
 
 ## Before and After Examples
 
