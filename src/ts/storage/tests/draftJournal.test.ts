@@ -1384,6 +1384,22 @@ describe("budgets and expiry", () => {
         });
     });
 
+    it("evicts a newer recovery draft rather than the text of an editor, whose page no longer asks before it closes", async () => {
+        const h = harness();
+        const { journal } = await started(h);
+        expect(await journal.putEditorText("page:1", "Note", "typed text")).toBe("written");
+        h.clock.now = T0 + HOUR;
+        const layers = { latest: latest(big(4096)) };
+        expect(await journal.putDraft({ epoch: EPOCH, scope: "record", target: CHARACTER, layers })).not.toBeNull();
+        await fillBudget(h);
+        const write = characterWrite(journal.nextVersion(), { latest: latest("an unsaved edit") });
+        expect(await writeEntries(journal, [write])).toEqual(["written"]);
+
+        await journal.close();
+        const next = await started(h);
+        expect(await next.journal.listDrafts()).toMatchObject([{ value: { editor: "Note", input: "typed text" } }]);
+    });
+
     it("drops and fences only the replaced layer when reclaiming drafts would still exceed the total budget", async () => {
         const h = harness();
         const { journal, events } = await started(h);

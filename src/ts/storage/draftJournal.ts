@@ -68,7 +68,7 @@ import { isJournalEligible } from "./journalEligibility";
  *   `MAX_JOURNAL_ENTRY_BYTES`, or a write that would take the store over `MAX_JOURNAL_TOTAL_BYTES` after
  *   eviction, is not written (`journalSkipped` `tooLarge` or `budget`; the layers it named are
  *   removed, except that same-key removals paired with a replacement are retained if it cannot fit).
- *   Eviction for space removes recovery drafts and expired composer drafts, oldest first;
+ *   Eviction for space removes recovery drafts, and expired editor texts and composer drafts, oldest first;
  *   never a mutation entry (its owner is alive or its rows wait for adoption) and never an unreadable
  *   row. `putDraft` and `putEditorText` reclaim only expired drafts and composer drafts. A row without a finite,
  *   nonnegative `size` is not counted. What leads a record layer back to its saved copy
@@ -1273,8 +1273,8 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
     }
 
     /**
-     * Evicts recovery drafts and expired composer drafts, oldest first, until at least `needed` bytes are
-     * freed; answers the bytes freed. Evicts nothing when they cannot free that much. `keep` is never
+     * Evicts recovery drafts, and expired editor texts and composer drafts, oldest first, until at least `needed`
+     * bytes are freed; answers the bytes freed. Evicts nothing when they cannot free that much. `keep` is never
      * evicted; `expiredOnly` also protects live recovery drafts.
      */
     async function evict(
@@ -1295,7 +1295,9 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
             eachCursor(store.openCursor(IDBKeyRange.bound(prefix, `${prefix}\uffff`)), (cursor) => {
                 const row = checkJournalRow(cursor.value);
                 const key = String(cursor.primaryKey);
-                if (row && !keep.has(key) && (!expiredOnly || isExpired(row.createdAt, time))) {
+                // The page that filed an editor's text no longer asks before it closes.
+                const editor = row?.type === "composer" && row.value.editor !== undefined;
+                if (row && !keep.has(key) && (!(expiredOnly || editor) || isExpired(row.createdAt, time))) {
                     candidates.push({ key, createdAt: row.createdAt, size: row.size });
                     available += row.size;
                 }
