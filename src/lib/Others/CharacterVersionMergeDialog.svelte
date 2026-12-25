@@ -139,7 +139,7 @@
         }
         busy = true;
         try {
-            // The catalog's action: its two confirmations, then the trash route. Declining keeps this state.
+            // The catalog's action: its question, then the trash route. Declining keeps this state.
             await removeChar(sourceChaId, view.sourceName);
         } catch (error) {
             console.error("[CharacterVersions]", error);

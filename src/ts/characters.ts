@@ -5,7 +5,7 @@ import { writable } from "svelte/store";
 import escapeRegExp from "lodash/escapeRegExp";
 import { saveImage, type character, type Chat, type ChatFolder, defaultSdDataFunc } from "./storage/database.svelte";
 import { plainClone } from "../../shared/presets.ts";
-import { isValidCharacterTrashTime } from "../../shared/characters.ts";
+import { CHARACTER_TRASH_RETENTION_MS, isValidCharacterTrashTime } from "../../shared/characters.ts";
 import { normalizeIdList } from "../../shared/ids.ts";
 import { withoutCandidateCheckpoints } from "../../shared/rerollCandidates.ts";
 import { expandLegacyHypa } from "../../shared/legacyHypa.ts";
@@ -1144,7 +1144,10 @@ export async function removeChar(
             return;
         }
     }
-    if (type !== "permanentForce") {
+    if (type === "normal") {
+        const days = CHARACTER_TRASH_RETENTION_MS / (24 * 60 * 60 * 1000);
+        if (!(await alertConfirm(language.characterTrash.confirm(name, days)))) return;
+    } else if (type === "permanent") {
         if (!(await alertConfirm(language.removeConfirm + name))) return;
         if (!(await alertConfirm(language.removeConfirm2 + name))) return;
     }

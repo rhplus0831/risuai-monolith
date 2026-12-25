@@ -1663,6 +1663,8 @@ export const languageKorean = {
         saveSignatures: "Gemini 추론 서명 저장",
     },
     characterTrash: {
+        confirm: (name: string, days: number) =>
+            `"${name}" 캐릭터를 휴지통으로 이동할까요?\n\n휴지통에서 ${days}일 동안 복원할 수 있습니다. 그 뒤에는 모든 채팅과 함께 영구 삭제됩니다.`,
         changed: "캐릭터가 변경되었습니다. 현재 상태를 확인한 뒤 다시 시도해 주세요.",
         notSent: "요청을 보내지 못했습니다. 변경 사항이 저장되었는지 확인한 뒤 다시 시도해 주세요.",
         saving: "캐릭터를 저장하고 있습니다. 끝난 뒤 다시 시도해 주세요.",

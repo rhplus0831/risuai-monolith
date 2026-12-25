@@ -41,6 +41,7 @@ vi.mock("src/lang", () => ({
         characterCatalog: { duplicateFailed: "Could not duplicate" },
         characterVersions: { duplicateLeftOut: (count: number) => `Left out ${count} pinned chats` },
         characterTrash: {
+            confirm: (name: string, days: number) => `Trash ${name} for ${days} days?`,
             changed: "changed",
             unknown: "unknown",
             notSent: "not sent",
@@ -171,6 +172,22 @@ afterEach(() => {
 });
 
 describe("trash and restore", () => {
+    it("asks once before the trash, saying how long the character can be restored, and twice before deleting for good", async () => {
+        const { characters, characterList } = await boot();
+        const trashed = () => characterList().find(({ chaId }) => chaId === "b")?.trashTime !== undefined;
+        alerts.confirm.mockResolvedValueOnce(false);
+        await characters.removeChar("b", "Bob");
+        expect(alerts.confirm.mock.calls).toEqual([["Trash Bob for 3 days?"]]);
+        expect(trashed()).toBe(false);
+        await characters.removeChar("b", "Bob");
+        expect(alerts.confirm).toHaveBeenCalledTimes(2);
+        expect(trashed()).toBe(true);
+        alerts.confirm.mockClear();
+        await characters.removeChar("b", "Bob", "permanent");
+        expect(alerts.confirm.mock.calls).toEqual([["?Bob"], ["?Bob"]]);
+        expect(characterList().map(({ chaId }) => chaId)).toEqual(["a"]);
+    });
+
     it("keeps the active character selected when trashing a background character", async () => {
         const { characters, characterList } = await boot();
         const { selection, selectCharacter } = await import("./storage/selection.svelte");

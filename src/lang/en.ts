@@ -2348,6 +2348,8 @@ export const languageEnglish = {
                 : `${count} chats still use this version. Switch them to another version before deleting.`,
     },
     characterTrash: {
+        confirm: (name: string, days: number) =>
+            `Move "${name}" to the trash?\n\nYou can restore it there for ${days} days. After that it is deleted forever, with all its chats.`,
         changed: "The character changed. Check its current state and try again.",
         notSent: "The request was not sent. Check that your changes have been saved and try again.",
         saving: "This character is still saving. Try again when it finishes.",
