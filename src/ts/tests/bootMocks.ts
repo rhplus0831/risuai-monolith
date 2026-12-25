@@ -155,7 +155,7 @@ const factories: BootFactories = {
             hasPermissionGrant: vi.fn<BootModules["permissionStore"]["hasPermissionGrant"]>(),
             hasStandingGrant: vi.fn<BootModules["permissionStore"]["hasStandingGrant"]>(),
             hasPermissionRefusal: vi.fn<BootModules["permissionStore"]["hasPermissionRefusal"]>(),
-            hasPermissionRefusals: vi.fn<BootModules["permissionStore"]["hasPermissionRefusals"]>(),
+            listPermissionKeys: vi.fn<BootModules["permissionStore"]["listPermissionKeys"]>(() => []),
             getLastGrantTime: vi.fn<BootModules["permissionStore"]["getLastGrantTime"]>(),
             getPermissionResetCount: vi.fn<BootModules["permissionStore"]["getPermissionResetCount"]>(),
             StalePermissionListError: class StalePermissionListError extends Error {},

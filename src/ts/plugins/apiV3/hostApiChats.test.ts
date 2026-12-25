@@ -1141,8 +1141,8 @@ describe("lazy loading", () => {
             installDatabase({ characters: liveCharacters(), pluginCustomStorage: undefined }, ["c"]);
             chatStore.initializeChats();
             selectCharacter("c");
-            const api = await makeApi();
             const { started, release } = holdReads();
+            const api = await makeApi();
             let pinnedInParse: boolean | undefined;
             onTestFinished(() => void vi.mocked(risuChatParser).mockReset());
             vi.mocked(risuChatParser).mockImplementationOnce((text) => {

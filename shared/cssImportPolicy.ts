@@ -1,7 +1,7 @@
 /** Policy for message CSS imports. No browser or persistence dependencies. */
 export const MAX_ALLOWED_CSS_IMPORT_HOSTS = 100;
 
-const FONT_HOSTS = new Set([
+export const FONT_HOSTS: ReadonlySet<string> = new Set([
     "fonts.googleapis.com",
     "fonts.gstatic.com",
     "fonts.bunny.net",

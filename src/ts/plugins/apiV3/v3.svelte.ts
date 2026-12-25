@@ -221,10 +221,11 @@ import {
     getPermissionResetCount,
     hasPermissionGrant,
     hasPermissionRefusal,
-    hasPermissionRefusals,
     hasStandingGrant,
+    listPermissionKeys,
     onPermissionAnswersAdded,
     onPermissionGrantsRemoved,
+    onPluginPrivateNetworkChange,
     recordPermissionGrants,
     recordPermissionRefusal,
     revokePermissionGrants,
@@ -233,6 +234,7 @@ import {
 } from "./permissionStore";
 import { isRestrictedNetworkUrl } from "../../../../shared/localNetwork.ts";
 import { hasher, risuChatParser, risuChatParserScoped, type CbsConditions } from "src/ts/parser/parser.svelte";
+import { canNameFileServer, MAX_FILE_SERVERS } from "./pluginFramePolicy";
 import { customV3ProviderMetaStore } from "./providerMeta";
 import { registerV3Runtime } from "./runtime";
 import { cleanPluginPermissionGrants, permissionTimeKeys, pluginPermissions } from "./permissionIdentity";
@@ -1335,7 +1337,8 @@ export async function reviewPluginPermissions(
     const message =
         language.pluginPermissionsReview.replace("{name}", plugin.displayName ?? name) +
         (pluginPermissions.some(carriedOver) ? `\n\n${language.pluginPermissionsCarriedOver}` : "") +
-        (installing ? `\n\n${language.pluginPermissionsInstallNote}` : "");
+        (installing ? `\n\n${language.pluginPermissionsInstallNote}` : "") +
+        `\n\n${language.pluginPermissionLimits}`;
     const answer = await alertConfirmWithChecklist(
         message,
         pluginPermissions.map((permission) => ({
@@ -1360,7 +1363,7 @@ export async function reviewPluginPermissions(
               permissionAnswers.get(permissionAnswerKey(name, permission))?.granted !== true,
     );
     const declined =
-        [...hashes].some((each) => hasPermissionRefusals(`${each}_`)) ||
+        [...hashes].some((each) => listPermissionKeys("refused", `${each}_`).length > 0) ||
         [...declinedQuestions.keys()].some((key) => key.startsWith(`${name}\u0000`));
     if (saved && !declined) return false;
 
@@ -1535,6 +1538,7 @@ async function confirmPluginConsent(
         return await Promise.race([answer(), settled]);
     } finally {
         openQuestions.delete(question);
+        makeNewFrames();
     }
 }
 
@@ -1683,6 +1687,93 @@ function resolvePluginFetchUrl(url: string): URL {
     }
 }
 
+/** A server as questions and grants name it. */
+const pluginFetchHost = (url: URL) =>
+    url.hostname
+        .toLowerCase()
+        .replace(/^\[|\]$/g, "")
+        .replace(/\.+$/, "");
+
+/** Whether a plugin's frame may load files from this server once it is allowed. */
+function canAllowFileServer(host: string): boolean {
+    const url = `http://${host}`;
+    try {
+        assertPluginUrlAllowed(url);
+        return canNameFileServer(host) && (allowPluginPrivateNetwork() || !isRestrictedNetworkUrl(url));
+    } catch {
+        return false;
+    }
+}
+
+/** The servers a frame made now may load files from: those allowed for the script. */
+async function allowedFileServers(plugin: PluginIdentity): Promise<string[]> {
+    const prefix = `${await plugin.permissionHash()}_fetch_`;
+    return listPermissionKeys("grants", prefix)
+        .map((key) => key.slice(prefix.length))
+        .filter(canAllowFileServer)
+        .slice(-MAX_FILE_SERVERS);
+}
+
+/** The server of a file that a frame refused; null when no answer could let the file in. */
+function refusedFileServer(origin: unknown): string | null {
+    try {
+        const url = new URL(origin as string);
+        const host = pluginFetchHost(url);
+        if (!/^https?:$/.test(url.protocol) || url.origin === location.origin) return null;
+        return canAllowFileServer(host) ? host : null;
+    } catch {
+        return null;
+    }
+}
+
+/** At most this many questions about refused files, per plugin and page load. */
+const MAX_FILE_QUESTIONS = 5;
+const fileQuestions = new Map<string, number>();
+
+/** Asks for the server of a file the plugin's frame refused, and holds nothing. After a Yes the file needs a new frame. */
+async function askForFileServer(plugin: PluginIdentity, host: string, frame: HTMLIFrameElement) {
+    const grantKey = `${await plugin.permissionHash()}_fetch_${host}`;
+    if (!hasPermissionGrant(grantKey)) {
+        if (declinedQuestions.has(permissionAnswerKey(plugin.name, grantKey)) || hasPermissionRefusal(grantKey)) return;
+        const asked = fileQuestions.get(plugin.name) ?? 0;
+        if (asked >= MAX_FILE_QUESTIONS) return;
+        fileQuestions.set(plugin.name, asked + 1);
+    }
+    if (!(await getPluginFetchPermission(plugin, host, "start"))) return;
+    if (!(await allowedFileServers(plugin)).includes(host)) return;
+    if (windowOpen({ iframe: frame })) pluginAlerts.alertToast?.(language.pluginFilesLater.replace("{host}", host));
+    newFramesNeeded = true;
+    makeNewFrames();
+}
+
+const windowOpen = ({ iframe }: Pick<V3PluginInstance, "iframe">) => iframe.style.display !== "none";
+/** A server was allowed for files since the frames were made. */
+let newFramesNeeded = false;
+let newFramesTimer: ReturnType<typeof setTimeout> | undefined;
+
+/**
+ * Restarts the plugins for servers allowed meanwhile, once no plugin window and no question is open. The wait lets a
+ * plugin save what it saves as it closes its window.
+ */
+function makeNewFrames() {
+    clearTimeout(newFramesTimer);
+    if (!newFramesNeeded) return;
+    newFramesTimer = setTimeout(() => {
+        if (!newFramesNeeded || openQuestions.size > 0 || v3PluginInstances.some(windowOpen)) return;
+        // A restart that waited for running work would close a window opened meanwhile.
+        if (!pluginWorkIdle()) return makeNewFrames();
+        newFramesNeeded = false;
+        void reloadPluginsWhenIdle();
+    }, 3_000);
+}
+
+onPluginPrivateNetworkChange(() => {
+    // The frames made before the switch was turned off would go on loading files from there.
+    if (v3PluginInstances.some(({ fileServers }) => !fileServers.every(canAllowFileServer))) {
+        void reloadPluginsWhenIdle();
+    }
+});
+
 async function ensurePluginFetchAllowed(identity: PluginIdentity, url: string, mode: ConsentMode): Promise<void> {
     const parsed = resolvePluginFetchUrl(url);
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
@@ -1693,10 +1784,7 @@ async function ensurePluginFetchAllowed(identity: PluginIdentity, url: string, m
             "Access to local, private, or metadata network addresses is blocked for plugins unless enabled in Plugin Settings.",
         );
     }
-    const normalizedHost = parsed.hostname
-        .toLowerCase()
-        .replace(/^\[|\]$/g, "")
-        .replace(/\.+$/, "");
+    const normalizedHost = pluginFetchHost(parsed);
     const allowed = await getPluginFetchPermission(identity, normalizedHost, mode);
     if (!allowed) {
         throw new Error(`Permission denied for plugin "${identity.name}" to access host "${normalizedHost}".`);
@@ -4816,6 +4904,7 @@ export const makeRisuaiAPIV3 = (
         hideContainer: () => {
             if (chat) return;
             iframe.style.display = "none";
+            makeNewFrames();
         },
         getRootDocument: async () => {
             // A chat instance has no root document, whatever `mainDom` answers.
@@ -5457,6 +5546,9 @@ export type V3PluginInstance = PluginIdentity & {
     executableScript: string;
     host: SandboxHost;
     record: PluginInstanceRecord;
+    iframe: HTMLIFrameElement;
+    /** The servers its frame may load files from, and its chat instances' frames too. */
+    fileServers: readonly string[];
 };
 
 const v3PluginInstances: V3PluginInstance[] = [];
@@ -5696,6 +5788,7 @@ export function startChatInstance(main: V3PluginInstance, chatRef: ChatRef): Cha
             // After the refused call returned: tearing down inside it would run unload callbacks in its stack.
             targetGone: () => queueMicrotask(() => void disposeChatInstance(instance)),
         }),
+        main.fileServers,
     );
     let settleStart!: (startup: GuestStartup | Promise<GuestStartup>) => void;
     const start = new Promise<GuestStartup>((resolve) => (settleStart = resolve));
@@ -6015,8 +6108,13 @@ export async function loadV3Plugins(plugins: RisuPlugin[]) {
             pluginUnloadsRunning--;
         }
 
-        const loadPromises = plugins.map((plugin) => executePluginV3(plugin, fingerprints.get(plugin.name)));
-        await Promise.all(loadPromises);
+        newFramesNeeded = false;
+        // A frame needs its script's hash. With all of them known first the frames start in list order.
+        const identities = plugins.map((plugin) =>
+            capturePluginIdentity(plugin, plugin.scriptLanguage, fingerprints.get(plugin.name)),
+        );
+        await Promise.allSettled(identities.map((identity) => identity.permissionHash()));
+        await Promise.all(plugins.map((plugin, index) => executePluginV3(plugin, identities[index])));
     } finally {
         pluginLoadsRunning--;
     }
@@ -6034,11 +6132,19 @@ const databaseReads =
  * that guest startup settled; boot observes `SandboxHost.startup` separately. A script that names a hook
  * and a database read asks for `db` now, so that the first send does not run without what the hook reads.
  */
-export async function executePluginV3(plugin: RisuPlugin, previous?: ScriptFingerprint) {
+export async function executePluginV3(
+    plugin: RisuPlugin,
+    // Both the API and instance retain the script actually loaded, even if settings change later.
+    identity: PluginIdentity = capturePluginIdentity(plugin, plugin.scriptLanguage),
+) {
     const executableScript =
         plugin.scriptLanguage === "typescript"
             ? await (await import("./transpiler")).pluginCodeTranspiler(plugin.script)
             : plugin.script;
+    const fileServers = await allowedFileServers(identity).catch((error): string[] => {
+        console.error(`[RisuAI Plugin: ${plugin.name}] Could not read its allowed servers:`, error);
+        return [];
+    });
     if (v3PluginInstances.some(({ name }) => name === plugin.name)) {
         debugLog(`[RisuAI Plugin: ${plugin.name}] Plugin is already running. Skipping load.`);
         return;
@@ -6046,15 +6152,20 @@ export async function executePluginV3(plugin: RisuPlugin, previous?: ScriptFinge
     const iframe = document.createElement("iframe");
     iframe.style.display = "none";
     document.body.appendChild(iframe);
-    // Both the API and instance retain the script actually loaded, even if settings change later.
-    const identity = capturePluginIdentity(plugin, plugin.scriptLanguage, previous);
     const record = createPluginInstanceRecord();
-    const host = new SandboxHost(makeRisuaiAPIV3(iframe, plugin, identity, record));
+    const host = new SandboxHost(makeRisuaiAPIV3(iframe, plugin, identity, record), fileServers);
     host.onActivityChanged?.(() => {
         notifyPluginWork();
         notifyPluginActivity(identity.name);
     });
     host.onDocumentReplaced?.(() => endReplacedPlugin(identity.name, host));
+    const knownServers = new Set(fileServers);
+    host.onFileRefused?.((origin) => {
+        const server = refusedFileServer(origin);
+        if (server === null || knownServers.has(server)) return;
+        knownServers.add(server);
+        askForFileServer(identity, server, iframe).catch(console.error);
+    });
     try {
         // Developer diagnostics are selected at load time; changing the setting applies on the next load.
         host.run(
@@ -6080,6 +6191,8 @@ export async function executePluginV3(plugin: RisuPlugin, previous?: ScriptFinge
         executableScript,
         host,
         record,
+        iframe,
+        fileServers,
     });
     if (hookCalls.test(plugin.script) && databaseReads.test(plugin.script)) {
         getPluginPermission(identity, "db", "once", "start").catch(console.error);

@@ -200,9 +200,9 @@ export function hasPermissionRefusal(key: string): boolean {
     return current.data.refused !== undefined && Object.hasOwn(current.data.refused, key);
 }
 
-/** Whether a No is kept for any permission or server under this key prefix (a script's hash). */
-export function hasPermissionRefusals(prefix: string): boolean {
-    return Object.keys(current.data.refused ?? {}).some((key) => key.startsWith(prefix));
+/** The keys of the grants or refusals under this prefix, for example a script's servers (`<hash>_fetch_`). */
+export function listPermissionKeys(answers: "grants" | "refused", prefix: string): string[] {
+    return Object.keys(current.data[answers] ?? {}).filter((key) => key.startsWith(prefix));
 }
 
 /** The plugin's persisted reset count as this tab last read it; 0 when it was never reset. */

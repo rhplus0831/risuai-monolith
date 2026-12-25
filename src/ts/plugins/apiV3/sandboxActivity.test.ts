@@ -142,8 +142,8 @@ async function startGuest() {
     const guest = {
         parent,
         postMessage() {},
-        addEventListener: (_name: string, listener: typeof receive) => {
-            receive = listener;
+        addEventListener: (type: string, listener: typeof receive) => {
+            if (type === "message") receive = listener;
         },
     };
     vi.spyOn(guestWindow!, "postMessage").mockImplementation((message) => {

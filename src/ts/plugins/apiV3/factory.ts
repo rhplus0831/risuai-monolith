@@ -22,6 +22,7 @@
 
 import { PLUGIN_DATABASE_READ, PLUGIN_STORAGE_REVISION, RPC_DATABASE_INPUT } from "./pluginReadBaselines";
 import { chatOutputArguments } from "../pluginHooks";
+import { fileServerPolicy } from "./pluginFramePolicy";
 
 // These API reads return JSON data. Other APIs and arbitrary IPC callbacks can carry nested buffers.
 const jsonReads = new Set([
@@ -42,7 +43,8 @@ type MsgType =
     | "RELEASE_INSTANCE"
     | "RELEASE_CALLBACK"
     | "ABORT_SIGNAL"
-    | "SCRIPT_SETTLED";
+    | "SCRIPT_SETTLED"
+    | "FILE_REFUSED";
 
 interface RpcMessage {
     type: MsgType;
@@ -59,6 +61,8 @@ interface RpcMessage {
     databaseRead?: string;
     // `SCRIPT_SETTLED`: the top-level script threw, or never ran.
     failed?: boolean;
+    // `FILE_REFUSED`: the server of a file that the frame's policy blocked.
+    origin?: string;
 }
 
 /**
@@ -542,6 +546,21 @@ await (async function() {
 
 
 
+    // The policy of this frame blocked a file. The host may ask for its server, and learns nothing else of the address.
+    const refusedServers = new Set();
+    window.addEventListener('securitypolicyviolation', (event) => {
+        if (!/^(img|media|font|style)-src/.test(event.effectiveDirective)) return;
+        let origin;
+        try {
+            origin = new URL(event.blockedURI).origin;
+        } catch (_) {
+            return;
+        }
+        if (refusedServers.has(origin)) return;
+        refusedServers.add(origin);
+        send({ type: 'FILE_REFUSED', origin });
+    });
+
     const propertyCache = new Map();
 
     window.risuai = new Proxy({}, {
@@ -624,7 +643,7 @@ export class SandboxHost {
     private iframe: HTMLIFrameElement;
     private apiFactory: any;
     private nonce = crypto.randomUUID();
-    private csp = `connect-src 'none'; script-src 'nonce-${this.nonce}' 'wasm-unsafe-eval'; frame-src 'none'; object-src 'none'; style-src * 'unsafe-inline'; default-src 'none'; img-src * data: blob:; font-src * data: blob:; media-src * data: blob:; base-uri 'none';`;
+    private csp: string;
 
     private instanceRegistry = new Map<string, any>();
     private refIdCounter = 0;
@@ -660,6 +679,7 @@ export class SandboxHost {
     // The srcdoc has loaded: the frame's next load is another document.
     private documentLoaded = false;
     private replacedListener: (() => void) | null = null;
+    private fileRefusedListener: ((origin: unknown) => void) | null = null;
 
     // Plugin activity: a plugin reload waits until every host is idle.
     // Guest-to-host calls still running (a `nativeFetch` awaiting headers included).
@@ -671,8 +691,10 @@ export class SandboxHost {
     /** Resolves once the guest's start ended; a thrown script still counts as settled for `isIdle`. */
     public readonly startup: Promise<GuestStartup> = new Promise((resolve) => (this.settleStartup = resolve));
 
-    constructor(apiFactory: any) {
+    /** `fileServers`: where the frame may load pictures, sounds, fonts and styles from (`fileServerPolicy`). */
+    constructor(apiFactory: any, fileServers: readonly string[] = []) {
         this.apiFactory = apiFactory;
+        this.csp = `connect-src 'none'; script-src 'nonce-${this.nonce}' 'wasm-unsafe-eval'; frame-src 'none'; object-src 'none'; default-src 'none'; base-uri 'none'; ${fileServerPolicy(fileServers)};`;
     }
 
     /** The guest waits for an answer that may never come: for whoever waits for its start, it has started. */
@@ -693,6 +715,11 @@ export class SandboxHost {
     /** Called once when this host ended itself because its frame loaded another document (see `run`). */
     public onDocumentReplaced(listener: () => void) {
         this.replacedListener = listener;
+    }
+
+    /** Called with the origin of each server a file of which the frame's policy blocked, as the guest reports it. */
+    public onFileRefused(listener: (origin: unknown) => void) {
+        this.fileRefusedListener = listener;
     }
 
     /**
@@ -1237,6 +1264,11 @@ export class SandboxHost {
                 this.scriptSettled = true;
                 this.settleStartup(data.failed ? "failed" : "ready");
                 this.activityChanged();
+                return;
+            }
+
+            if (data.type === "FILE_REFUSED") {
+                this.fileRefusedListener?.(data.origin);
                 return;
             }
 

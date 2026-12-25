@@ -120,6 +120,8 @@ beforeEach(async () => {
         return run.apply(this, args);
     });
     pluginName = `native-fetch-abort-${++pluginCount}`;
+    // Its frame starts without the hash then, and a test can hold the one of a call.
+    vi.mocked(hasher).mockRejectedValueOnce(new Error("no digest"));
     await executePluginV3({ name: pluginName, version: "3.0", script: "" } as never);
     send({ type: "SCRIPT_SETTLED" });
 });

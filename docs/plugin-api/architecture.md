@@ -12,6 +12,19 @@ See [DOM access](dom.md#accessing-the-main-document) and [chat instances](lifecy
 The iframe's content security policy blocks direct network connections such as `fetch` and WebSocket. Use
 [`Risuai.nativeFetch()`](network.md#nativefetch) for HTTP requests through the host.
 
+The iframe loads pictures, sounds, fonts and styles only from `data:` and `blob:` addresses, the app's own assets and
+the servers the user allowed for your script. Fonts and font styles also load from a few well-known font servers such
+as `fonts.googleapis.com`. A file from another server stays blocked and asks the user for that server, for at most five
+servers per page load. The policy is fixed when the iframe is made: after a Yes, plugins restart once no plugin window
+is open, and the file loads the next time your window opens. A file that its server redirects elsewhere stays blocked.
+A file in an `<iframe>` inside your own loads from allowed servers too, but it does not ask for others.
+To show a picture at once, fetch it and use a `blob:` address:
+
+```javascript
+const response = await Risuai.nativeFetch("https://cdn.example.com/picture.png");
+image.src = URL.createObjectURL(await response.blob());
+```
+
 Keep the iframe on its own document. The host ends the plugin when another document loads there, for example after
 `location.href = url`, `location.reload()`, `document.open()` with `document.close()`, or a plain link to a website.
 

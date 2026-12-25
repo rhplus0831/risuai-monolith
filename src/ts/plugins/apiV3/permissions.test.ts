@@ -307,6 +307,8 @@ describe("chat instance permissions and dialogs", () => {
 
     beforeEach(async () => {
         vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+        // Its frame starts without the hash then, and the first check computes it.
+        vi.mocked(hasher).mockRejectedValueOnce(new Error("no digest"));
         const { api, plugin } = await makeApi("chat-script");
         main = api;
         const ref = { chaId: "c", chatId: "chat" };
@@ -800,7 +802,7 @@ describe("the question about the database at a plugin's start", () => {
         confirm.mockResolvedValue(answered === "granted");
         const script = `${hook}\n${read}`;
         const { plugin } = await makeApi(script);
-        await vi.waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+        await vi.waitFor(() => expect(answered === "granted" ? recorded : refused).toHaveBeenCalledTimes(1));
         if (answered === "granted") grants.add(`h(${script})_db`);
         await loadV3Plugins([plugin]);
         await vi.dynamicImportSettled();

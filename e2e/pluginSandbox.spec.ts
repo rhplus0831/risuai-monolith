@@ -1,4 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import type { Frame } from "@playwright/test";
 import { expect, settle, test as base, type Page } from "./fixtures";
 import { isolateContext, openApp, openCharacterChat } from "../util/playwright/stack.mjs";
@@ -66,9 +68,10 @@ async function findSandboxFrame(page: Page): Promise<Frame> {
     return frame!;
 }
 
-const test = base.extend<{ sandbox: Sandbox; grantDatabase: boolean }>({
+const test = base.extend<{ sandbox: Sandbox; grantDatabase: boolean; allowLocalServer: boolean }>({
     grantDatabase: [true, { option: true }],
-    sandbox: async ({ page, baseURL, grantDatabase }, use) => {
+    allowLocalServer: [false, { option: true }],
+    sandbox: async ({ page, baseURL, grantDatabase, allowLocalServer }, use) => {
         await isolateContext(page.context());
         let auth = "";
         let epoch = "";
@@ -108,7 +111,8 @@ const test = base.extend<{ sandbox: Sandbox; grantDatabase: boolean }>({
         // Stop the old tab before seeding so it cannot save over the fixture or reload a partial seed.
         await page.goto("about:blank");
         const chaId = randomUUID();
-        const grant = createHash("sha256").update(pluginScript).digest("hex") + "_db";
+        const script = createHash("sha256").update(pluginScript).digest("hex");
+        const grant = `${script}_db`;
         const plugins = originals.get("plugins");
         const permissions = originals.get("pluginPermissions");
         const ui = originals.get("ui");
@@ -138,7 +142,12 @@ const test = base.extend<{ sandbox: Sandbox; grantDatabase: boolean }>({
                     id: "main",
                     baseRevision: permissions.revision,
                     data: {
-                        grants: { ...permissions.data.grants, ...(grantDatabase ? { [grant]: true } : {}) },
+                        ...(allowLocalServer ? { allowPrivateNetwork: true } : {}),
+                        grants: {
+                            ...permissions.data.grants,
+                            ...(grantDatabase ? { [grant]: true } : {}),
+                            ...(allowLocalServer ? { [`${script}_fetch_127.0.0.1`]: true } : {}),
+                        },
                         lastGrantTime: {
                             ...permissions.data.lastGrantTime,
                             ...(grantDatabase ? { [`${pluginName}_db_lastGrantTime`]: Date.now() } : {}),
@@ -260,6 +269,42 @@ test("the plugin iframe installs a CSP that blocks dynamic JavaScript", async ({
         message: expect.stringContaining("Content Security Policy"),
     });
 });
+
+for (const allowed of [false, true]) {
+    test.describe(`a picture from a server ${allowed ? "allowed" : "nobody allowed"}`, () => {
+        test.use({ allowLocalServer: allowed });
+
+        test(
+            allowed ? "loads in the plugin's window" : "stays blocked, and its address never leaves",
+            async ({ sandbox: { frame } }) => {
+                const asked: (string | undefined)[] = [];
+                const server = createServer((request, response) => {
+                    asked.push(request.url);
+                    response.writeHead(200, { "content-type": "image/svg+xml" });
+                    response.end('<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>');
+                });
+                await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+                try {
+                    const { port } = server.address() as AddressInfo;
+                    const loaded = await frame.evaluate(
+                        (src) =>
+                            new Promise<boolean>((resolve) => {
+                                const image = new Image();
+                                image.onload = () => resolve(true);
+                                image.onerror = () => resolve(false);
+                                image.src = src;
+                            }),
+                        `http://127.0.0.1:${port}/picture.svg?text=chat`,
+                    );
+                    expect(asked).toEqual(allowed ? ["/picture.svg?text=chat"] : []);
+                    expect(loaded).toBe(allowed);
+                } finally {
+                    server.close();
+                }
+            },
+        );
+    });
+}
 
 test("an RPC that resolves after plugin unload sends no reply and the app reloads cleanly", async ({
     page,

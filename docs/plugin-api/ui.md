@@ -39,6 +39,9 @@ When shown in fullscreen mode, your iframe:
 - Has z-index of 1000
 - Border removed
 
+Pictures, fonts and styles from another server need the user's permission. See
+[the iframe sandbox](architecture.md#the-iframe-sandbox).
+
 The host dialog helpers `alert(message)` and `alertError(message)` open messages in the app.
 `alertConfirm(message)` resolves to the user's boolean answer. In a chat instance, messages go to the
 console and confirmations resolve to `false`.

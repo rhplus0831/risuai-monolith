@@ -1238,6 +1238,8 @@ export const languageKorean = {
         '"{name}" 플러그인의 권한\n\n체크한 권한은 스크립트가 바뀔 때까지 묻지 않고 허용하며, 체크하지 않은 권한은 처음 필요할 때 묻습니다. 저장하면 플러그인을 다시 시작합니다.\n\n이 권한으로 저장할까요?',
     pluginPermissionsCarriedOver: "이전 버전에 허용했던 권한이 체크되어 있습니다.",
     pluginPermissionsInstallNote: "어느 쪽을 선택해도 플러그인은 설치됩니다.",
+    pluginPermissionLimits:
+        "이 권한이 모든 것을 막지는 못합니다. 플러그인은 자기 창에서 웹 주소를 열 수 있고, 그 주소에 플러그인이 읽은 내용이 담길 수 있습니다. 신뢰하는 플러그인만 설치해 주세요.",
     pluginPermissionRefused: "(거부함)",
     pluginConsentNote: "NO를 누르면 다시 묻지 않습니다. 설정 > 플러그인 > 권한에서 바꿀 수 있습니다.",
     pluginPermissionSaveError: "플러그인 권한을 저장하지 못했습니다: {error}",
@@ -1246,7 +1248,8 @@ export const languageKorean = {
         "플러그인이 서버 프록시를 통해 localhost, 사설망 서비스, 클라우드 메타데이터 주소에 접근할 수 있게 됩니다(SSRF 위험). 설치된 모든 플러그인을 신뢰할 때만 켜 주세요.",
     pluginAllowPrivateNetworkSaveError: "플러그인 네트워크 설정을 저장하지 못했습니다: {error}",
     pluginFetchConsent: (plugin: string, host: string) =>
-        `플러그인 "${plugin}"이(가) "${host}" 호스트로 네트워크 요청을 보내려고 합니다.\n\n이 호스트에 대한 접근을 허용할까요?`,
+        `플러그인 "${plugin}"이(가) "${host}" 서버에 연결하려고 합니다. 요청을 보내거나 이미지, 글꼴, 소리를 불러올 때 필요합니다. 보내는 내용에 채팅이 포함될 수 있습니다.\n\n이 서버를 허용할까요?`,
+    pluginFilesLater: "이 창이 {host}에서 불러오는 내용은 창을 다음에 열 때 표시됩니다.",
     pluginImportSavePending:
         "플러그인 저장이 끝나기를 기다리는 중입니다. 저장이 완료되면 페이지를 새로고침해야 새 버전이 실행됩니다.",
     pluginImportUnconfirmed:

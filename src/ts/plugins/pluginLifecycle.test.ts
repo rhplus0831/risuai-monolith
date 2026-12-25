@@ -795,9 +795,9 @@ describe("plugin reload lifecycle", () => {
         await executePluginV3(plugin("old-owner"));
         const old = host("old-owner");
         // Spawn the successor during unload: it is not in this reload's old-instance snapshot.
-        old.api.onUnload(() => {
-            void executePluginV3(plugin("new-owner"));
-            void register(host("new-owner").api, "new");
+        old.api.onUnload(async () => {
+            await executePluginV3(plugin("new-owner"));
+            await register(host("new-owner").api, "new");
         });
         await register(old.api, "old");
         harness.mcps = [metadata.identifier];

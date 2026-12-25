@@ -122,6 +122,8 @@ async function startGuest(userCode = "", options: { throws?: boolean; sharedGlob
     const calls: HostMessage[] = [];
     const posts: { message: HostMessage; ports: MessagePort[] }[] = [];
     const initialized = deferred<void>();
+    /** Reports a file the frame's policy blocked, as the browser does. */
+    let blockFile!: (event: { effectiveDirective: string; blockedURI: string }) => void;
     // The host's messages come from the guest's parent window, as `SandboxHost` posts them.
     const deliver = (data: unknown, ports: MessagePort[] = [], source: unknown = guestWindow.parent) => {
         return Promise.all(listeners.map((listener) => listener({ data, ports, source })));
@@ -145,6 +147,7 @@ async function startGuest(userCode = "", options: { throws?: boolean; sharedGlob
         },
         addEventListener(type: string, listener: (typeof listeners)[number]) {
             if (type === "message") listeners.push(listener);
+            if (type === "securitypolicyviolation") blockFile = listener as unknown as typeof blockFile;
         },
         postMessage() {},
     };
@@ -167,7 +170,17 @@ async function startGuest(userCode = "", options: { throws?: boolean; sharedGlob
     if (options.sharedGlobal) runParsed(fallback);
     await initialized.promise;
     const { nonce } = main;
-    return { risuai: guestWindow.risuai, calls, posts, deliver, window: guestWindow, scripts, errors, nonce };
+    return {
+        risuai: guestWindow.risuai,
+        calls,
+        posts,
+        deliver,
+        window: guestWindow,
+        scripts,
+        errors,
+        nonce,
+        blockFile,
+    };
 }
 
 /** Connects both real RPC halves over in-memory windows, including structured cloning. */
@@ -1031,6 +1044,41 @@ describe("the plugin's code in the srcdoc", () => {
         expect([...declared].filter((name) => runInContext(`typeof ${name}`, guest.window) !== "undefined")).toEqual(
             [],
         );
+    });
+});
+
+describe("files the policy blocked", () => {
+    it("reaches the host as the server's origin alone, once for each server", async () => {
+        const { calls, blockFile } = await startGuest();
+        const before = calls.length;
+        for (const [effectiveDirective, blockedURI] of [
+            ["img-src", "https://a.example.com/picture.png?text=secret"],
+            ["media-src", "https://a.example.com/again.mp3"],
+            ["font-src", "http://b.example.com:8080/font.woff2"],
+            ["style-src-elem", "https://c.example.com/style.css"],
+            ["connect-src", "https://d.example.com/data"],
+            ["script-src-elem", "https://e.example.com/code.js"],
+            ["style-src-attr", "inline"],
+            ["img-src", "blob"],
+        ]) {
+            blockFile({ effectiveDirective, blockedURI });
+        }
+        expect(calls.slice(before)).toEqual(
+            ["https://a.example.com", "http://b.example.com:8080", "https://c.example.com"].map((origin) => ({
+                type: "FILE_REFUSED",
+                origin,
+            })),
+        );
+    });
+
+    it("are told apart by the host from a page's messages", async () => {
+        const guest = await startGuest();
+        const refused = vi.fn();
+        const host = connectHost(guest, {});
+        host.onFileRefused(refused);
+        guest.blockFile({ effectiveDirective: "img-src", blockedURI: "https://a.example.com/x.png" });
+        expect(refused).toHaveBeenCalledExactlyOnceWith("https://a.example.com");
+        host.terminate();
     });
 });
 

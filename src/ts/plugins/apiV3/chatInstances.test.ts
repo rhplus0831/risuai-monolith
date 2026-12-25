@@ -404,8 +404,8 @@ it("defers reload through a chat binding and pending sandbox work, then replaces
     });
     old.idle = true;
     old.listener?.();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(during).toHaveBeenCalledExactlyOnceWith(true, 0);
+    // The new guest starts once its script is hashed.
+    await vi.waitFor(() => expect(during).toHaveBeenCalledExactlyOnceWith(true, 0));
     expect(old.terminate).toHaveBeenCalledOnce();
     expect(await reload).toBe("applied");
     expect(sandboxes).toHaveLength(3);

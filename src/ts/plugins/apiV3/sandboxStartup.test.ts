@@ -4,6 +4,7 @@ import { additionalSettingsMenu } from "src/ts/stores.svelte";
 import { alertConfirm } from "src/ts/alert";
 import { SandboxHost } from "./factory";
 import { seedPluginPermissions } from "./permissionStore";
+import { fileServerPolicy } from "./pluginFramePolicy";
 import {
     disposeChatInstance,
     executePluginV3,
@@ -185,6 +186,40 @@ it("allows modals only in the main instance's sandbox", async () => {
     } finally {
         await disposeChatInstance(chat);
         await loadV3Plugins([]);
+    }
+});
+
+it("limits the files of every frame to the servers allowed for the script", async () => {
+    const ref = { chaId: "c", chatId: "chat" };
+    installFlatDatabaseWithChats({
+        characters: [{ chaId: ref.chaId, name: "C", type: "character", chats: [{ id: ref.chatId, message: [] }] }],
+    });
+    // The SHA-256 of the empty script.
+    const grant = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855_fetch_cdn.example.com";
+    seedPluginPermissions({ revision: "r", data: { grants: { [grant]: true }, lastGrantTime: {} } } as any);
+    const name = "sandbox-files";
+    await executePluginV3({
+        name,
+        script: "",
+        version: "3.0",
+        arguments: {},
+        realArg: {},
+        argMeta: {},
+        customLink: [],
+    });
+    const mainFrame = document.body.querySelector("iframe")!;
+    const chat = startChatInstance(getV3PluginInstance(name)!, ref);
+    try {
+        for (const frame of [mainFrame, chat.iframe]) {
+            const policy = frame.getAttribute("csp")!;
+            expect(policy).toContain(fileServerPolicy(["cdn.example.com"]));
+            expect(policy).toContain("default-src 'none'; ");
+            expect(policy).not.toMatch(/ \*[ ;]/);
+        }
+    } finally {
+        await disposeChatInstance(chat);
+        await loadV3Plugins([]);
+        seedPluginPermissions(undefined);
     }
 });
 

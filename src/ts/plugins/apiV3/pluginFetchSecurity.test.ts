@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { language } from "src/lang";
 import { FakeResourceServer } from "src/ts/storage/tests/fakeResourceServer";
 import * as client from "src/ts/storage/resourceClient";
@@ -8,26 +8,46 @@ type CapturedApi = {
     addRisuReplacer: (name: string, func: () => unknown) => Promise<void>;
     risuFetch: (url: string, options?: Record<string, unknown>) => Promise<unknown>;
     nativeFetch: (url: string, options?: RequestInit) => Promise<Response>;
+    showContainer: () => void;
+    hideContainer: () => void;
 };
 
-const { server, captured, confirm, cancels } = vi.hoisted(() => ({
+/** A frame as the host makes it: the servers its files may come from, and the report of a refused file. */
+type Frame = { servers: readonly string[]; refuse: (origin: unknown) => void };
+
+const { server, captured, frames, confirm, cancels, restart } = vi.hoisted(() => ({
     server: { current: null as FakeResourceServer | null },
     captured: { api: null as CapturedApi | null },
+    frames: [] as Frame[],
     confirm: vi.fn(async (_msg: string) => true),
     cancels: [] as ReturnType<typeof vi.fn>[],
+    restart: vi.fn(async () => "applied" as const),
 }));
 
 vi.mock("./factory", () => ({
     hostCallSignal: () => undefined,
     SandboxHost: class {
         startup = Promise.resolve("ready");
-        constructor(api: CapturedApi) {
+        refuse: Frame["refuse"] = () => {};
+        constructor(
+            api: CapturedApi,
+            readonly servers: readonly string[],
+        ) {
             captured.api = api;
+            frames.push(this);
+        }
+        onFileRefused(listener: Frame["refuse"]) {
+            this.refuse = listener;
         }
         run() {}
         dispose() {}
         terminate() {}
     },
+}));
+
+vi.mock("../plugins.svelte", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("../plugins.svelte")>()),
+    reloadPluginsWhenIdle: restart,
 }));
 
 vi.mock("src/ts/storage/serverAuth", async () =>
@@ -68,7 +88,9 @@ vi.mock("src/ts/process/modules", () => ({
     getModuleMcps: () => [],
 }));
 
+import { alertToast } from "src/ts/alert";
 import { fetchNative, globalFetch } from "src/ts/globalApi.svelte";
+import { hasher } from "src/ts/parser/parser.svelte";
 import { pluginHooks } from "../pluginHooks";
 import { loadPluginPermissions, setAllowPluginPrivateNetwork } from "./permissionStore";
 import {
@@ -99,6 +121,8 @@ beforeEach(async () => {
     await loadPluginPermissions();
     confirm.mockReset().mockResolvedValue(true);
     cancels.length = 0;
+    frames.length = 0;
+    restart.mockClear();
     vi.mocked(globalFetch).mockClear();
     vi.mocked(fetchNative).mockClear();
     vi.spyOn(location, "href", "get").mockReturnValue("https://app.example.test/plugins");
@@ -282,5 +306,131 @@ describe.each(["risuFetch", "nativeFetch"] as const)("plugin %s destination & pe
         expect(confirm).toHaveBeenCalledTimes(1);
         expect(confirm).toHaveBeenLastCalledWith(language.pluginFetchConsent(plugin.name, "127.0.0.1"));
         expect(method === "risuFetch" ? globalFetch : fetchNative).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe("files in a plugin's window", () => {
+    /** Saves grants as an earlier page or version of the app left them, and reads them. */
+    async function allowed(...keys: string[]) {
+        fake.set("pluginPermissions", "main", {
+            grants: Object.fromEntries(keys.map((key) => [key, true])),
+            lastGrantTime: {},
+        });
+        await loadPluginPermissions();
+    }
+    const asked = () => confirm.mock.calls.map(([question]) => question);
+
+    it("may come from the servers allowed for its script, but not from private, blocked or unnameable ones", async () => {
+        const script = "h(script-files)";
+        const servers = ["cdn.example.com", "192.168.0.9", "2001:db8::1", "sionyw.com", "a.sionyw.com", "a b"];
+        await allowed(...servers.map((host) => `${script}_fetch_${host}`), `${script}_db`, "h(x)_fetch_x.example.com");
+        const { plugin } = await startPlugin("script-files");
+        const chat = startChatInstance(getV3PluginInstance(plugin.name)!, { chaId: "c", chatId: "chat" });
+        await disposeChatInstance(chat);
+        expect(frames.map((frame) => frame.servers)).toEqual([["cdn.example.com"], ["cdn.example.com"]]);
+
+        await setAllowPluginPrivateNetwork(true);
+        expect(restart).not.toHaveBeenCalled();
+        await loadV3Plugins([plugin as any]);
+        expect(frames.at(-1)!.servers).toEqual(["cdn.example.com", "192.168.0.9"]);
+        // Its frame would go on loading from there.
+        await setAllowPluginPrivateNetwork(false);
+        expect(restart).toHaveBeenCalledTimes(1);
+        await loadV3Plugins([plugin as any]);
+        await setAllowPluginPrivateNetwork(true);
+        await setAllowPluginPrivateNetwork(false);
+        expect(restart).toHaveBeenCalledTimes(1);
+    });
+
+    it("start in list order with their servers, and without any when the script cannot be hashed", async () => {
+        await allowed("h(slow)_fetch_slow.example.com", "h(fast)_fetch_fast.example.com");
+        const digest = vi.mocked(hasher).getMockImplementation()!;
+        onTestFinished(() => void vi.mocked(hasher).mockImplementation(digest));
+        vi.mocked(hasher).mockImplementation(async (bytes) => {
+            const hash = await digest(bytes);
+            if (hash === "h(broken)") throw new Error("no digest");
+            if (hash === "h(slow)") for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+            return hash;
+        });
+        const plugins = ["slow", "fast", "broken"].map((script) => ({ name: script, version: "3.0" as const, script }));
+        await loadV3Plugins(plugins as any);
+        expect(frames.map((frame) => frame.servers)).toEqual([["slow.example.com"], ["fast.example.com"], []]);
+    });
+
+    it("bring up the question for a new server once, and a restart when no plugin window or question is open", async () => {
+        const { api, plugin } = await startPlugin("script-new-server");
+        await executePluginV3({ name: "other-window", version: "3.0", script: "other" } as any);
+        const other = captured.api!;
+        const [frame] = frames;
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        onTestFinished(() => void vi.useRealTimers());
+        api.showContainer();
+        frame.refuse("https://cdn.example.com");
+        frame.refuse("https://cdn.example.com:8443");
+        await vi.waitFor(() =>
+            expect(alertToast).toHaveBeenCalledExactlyOnceWith(
+                language.pluginFilesLater.replace("{host}", "cdn.example.com"),
+            ),
+        );
+        expect(asked()).toEqual([language.pluginFetchConsent(plugin.name, "cdn.example.com")]);
+
+        // What the plugin saves as it closes its window comes first, and another plugin's window stays open.
+        other.showContainer();
+        api.hideContainer();
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(restart).not.toHaveBeenCalled();
+        let answer!: (allowed: boolean) => void;
+        confirm.mockReturnValueOnce(new Promise<boolean>((resolve) => (answer = resolve)));
+        frame.refuse("https://refused.example.com");
+        await vi.waitFor(() => expect(confirm).toHaveBeenCalledTimes(2));
+        other.hideContainer();
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(restart).not.toHaveBeenCalled();
+        // A window opened while plugins still work would close with a restart that waited for them.
+        const busy = Object.assign(getV3PluginInstance(plugin.name)!.host, { isIdle: (): boolean => false });
+        answer(false);
+        await vi.advanceTimersByTimeAsync(60_000);
+        busy.isIdle = () => true;
+        expect(restart).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(3_000);
+        expect(restart).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(restart).toHaveBeenCalledTimes(1);
+
+        // The next frame may load from the new server alone, and the No is not asked again.
+        await loadV3Plugins([plugin as any]);
+        expect(frames.at(-1)!.servers).toEqual(["cdn.example.com"]);
+        frames.at(-1)!.refuse("https://refused.example.com");
+        // A file its own server sends elsewhere is refused too. A new frame would not change that.
+        frames.at(-1)!.refuse("https://cdn.example.com");
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(confirm).toHaveBeenCalledTimes(2);
+        expect(restart).toHaveBeenCalledTimes(1);
+    });
+
+    it("ask at most five times in a page load, and never for a server that no answer could allow", async () => {
+        confirm.mockResolvedValue(false);
+        const { plugin } = await startPlugin("script-many-servers");
+        const chat = startChatInstance(getV3PluginInstance(plugin.name)!, { chaId: "c", chatId: "chat" });
+        const [frame, chatFrame] = frames;
+        chatFrame.refuse("https://chat.example.com");
+        await disposeChatInstance(chat);
+        for (const origin of [
+            location.origin,
+            "http://192.168.0.9",
+            "https://risuai.net",
+            "https://[2001:db8::1]",
+            "ftp://files.example.com",
+            "not an address",
+            7,
+        ]) {
+            frame.refuse(origin);
+        }
+        const hosts = Array.from({ length: 7 }, (_, i) => `s${i}.example.com`);
+        for (const host of hosts) frame.refuse(`https://${host}`);
+        await vi.waitFor(() => expect(confirm).toHaveBeenCalledTimes(5));
+        await vi.dynamicImportSettled();
+        expect(asked()).toEqual(hosts.slice(0, 5).map((host) => language.pluginFetchConsent(plugin.name, host)));
+        expect(restart).not.toHaveBeenCalled();
     });
 });

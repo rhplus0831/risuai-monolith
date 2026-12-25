@@ -1238,6 +1238,8 @@ export const languageEnglish = {
         'Permissions for "{name}"\n\nChecked permissions are allowed until the script changes; unchecked ones ask on first use. Saving restarts the plugin.\n\nSave these permissions?',
     pluginPermissionsCarriedOver: "The permissions the previous version was allowed are checked.",
     pluginPermissionsInstallNote: "The plugin is installed whichever you answer.",
+    pluginPermissionLimits:
+        "These permissions do not stop everything. A plugin can still open a web address in its own window, and that address can carry what the plugin has read. Install only plugins you trust.",
     // Behind the name of a permission in the list, and under every permission question.
     pluginPermissionRefused: "(you answered No)",
     pluginConsentNote: "No is remembered. You can change it in Settings > Plugins > Permissions.",
@@ -1247,7 +1249,8 @@ export const languageEnglish = {
         "Lets plugins reach localhost, LAN services, and cloud metadata endpoints through the server proxy (SSRF risk). Keep this off unless you trust every installed plugin.",
     pluginAllowPrivateNetworkSaveError: "Could not save the plugin network setting: {error}",
     pluginFetchConsent: (plugin: string, host: string) =>
-        `Plugin "${plugin}" wants to send network requests to "${host}".\n\nAllow this host?`,
+        `Plugin "${plugin}" wants to connect to "${host}", for example to send requests or load pictures, fonts or sounds. What it sends can include your chats.\n\nAllow this server?`,
+    pluginFilesLater: "What this window loads from {host} appears the next time you open it.",
     pluginImportSavePending:
         "Waiting for the plugin save to finish. Reload this page once it completes to run the new version.",
     pluginImportUnconfirmed:

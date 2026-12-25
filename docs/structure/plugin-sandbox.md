@@ -53,6 +53,9 @@ Start with the module headers and export comments under `src/ts/plugins/`.
 - `src/ts/plugins/apiV3/factory.ts` implements `SandboxHost` RPC. Follow `run`, `runGuestCode`, `GuestStartup`,
   `startup`, `isIdle`, `onActivityChanged`, `terminate`, `deserializeArgs`, `reconstructStreamsFromPorts`,
   `UNREAD_PLUGIN_STREAM_TIMEOUT_MS` and `PLUGIN_STREAM_READ_TIMEOUT_MS`.
+- `pluginFramePolicy.ts` (`fileServerPolicy`) limits the files a frame loads to the app's own and the servers allowed
+  for the script. The policy is fixed when the frame is made, so `loadV3Plugins` hashes every script first. The guest
+  reports a blocked file's server (`FILE_REFUSED`), `askForFileServer` asks, and `makeNewFrames` restarts plugins.
 
 ### Host API
 
@@ -420,8 +423,13 @@ replacers, script modes, body interceptors, `chatOutput`, providers and plugin M
 - `mainDom` consent allows whole-document reads and changes through `getRootDocument`. Plugin key listeners filter
   password and `data-plugin-secret` fields. `nativeFetch` allows custom headers for providers' own API keys. Owner
   decision, 2026-11-10, known-issues review.
+- The permissions leave ways out open. A plugin can start a download from a web address, or send its own frame to one:
+  the host ends that plugin, but the request has left. Name lookups and WebRTC are not covered by the frame's policy. An
+  allowed server receives whatever the plugin sends. `language.pluginPermissionLimits` tells the person.
 - `nativeFetch` uses `fetchNative` (userscript when available, else direct fetch) with client URL checks and per-host
   grants. Server DNS and redirect checks apply on `/proxy2` for `risuFetch`. Owner decision, 2026-12-11.
+- A document inside a plugin's frame, such as a preview in an `srcdoc` iframe, inherits the frame's policies. The
+  browser reports what they block to that document alone, so nobody is asked for the server.
 
 ### Gotchas
 

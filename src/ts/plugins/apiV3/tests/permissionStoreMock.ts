@@ -23,7 +23,7 @@ export function createPermissionStoreMock(overrides: Partial<PermissionStoreModu
         hasPermissionGrant: vi.fn<PermissionStoreModule["hasPermissionGrant"]>(() => false),
         hasStandingGrant: vi.fn<PermissionStoreModule["hasStandingGrant"]>(() => false),
         hasPermissionRefusal: vi.fn<PermissionStoreModule["hasPermissionRefusal"]>(() => false),
-        hasPermissionRefusals: vi.fn<PermissionStoreModule["hasPermissionRefusals"]>(() => false),
+        listPermissionKeys: vi.fn<PermissionStoreModule["listPermissionKeys"]>(() => []),
         getLastGrantTime: vi.fn<PermissionStoreModule["getLastGrantTime"]>(() => undefined),
         getPermissionResetCount: vi.fn<PermissionStoreModule["getPermissionResetCount"]>(() => 0),
         StalePermissionListError: class StalePermissionListError extends Error {},

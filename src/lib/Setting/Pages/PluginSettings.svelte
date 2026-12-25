@@ -414,7 +414,7 @@
 {#if showPluginData}
     <PluginDataSettings />
 {:else}
-    <span class="text-draculared text-xs mb-4">{language.pluginWarn}</span>
+    <span class="text-draculared text-xs mb-4">{language.pluginWarn} {language.pluginPermissionLimits}</span>
 
     <div class="mb-4 flex flex-col gap-1 rounded-md border border-darkborderc p-3">
         <CheckInput
