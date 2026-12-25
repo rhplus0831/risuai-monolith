@@ -661,6 +661,21 @@ it.each([
         ".bg-gray-100 { background-color: #1f2937; }",
         ["Plain: #fafafa on #1f2937", "‘single’: #8BE9FD on #1f2937"],
     ],
+    [
+        "darkened the gray of the bubble",
+        ":root { --color-gray-100: #1f2937; }",
+        ["Plain: #fafafa on #1f2937", "‘single’: #8BE9FD on #1f2937"],
+    ],
+    [
+        "narrowed the bubble",
+        ".bg-gray-100 { max-width: 90%; } .risu-chat { background-color: #1f2937; }",
+        ["Plain: #0f172a on #f3f4f6", "‘single’: #155e75 on #f3f4f6"],
+    ],
+    [
+        "only has a comment on the bubble",
+        "/* .bg-gray-100 { background-color: #1f2937; } */",
+        ["Plain: #0f172a on #f3f4f6", "‘single’: #155e75 on #f3f4f6"],
+    ],
 ])("keeps what custom CSS that %s made of a light bubble", async (_name, customCSS, expected) => {
     await render("mobilechat");
     settings.ui.customCSS = customCSS;

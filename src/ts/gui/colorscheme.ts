@@ -441,8 +441,10 @@ export function messageSurface(
     // Empty where the color behind the text is not known: every color stays as it is there.
     let surface = "";
     let isPage = false;
-    // CSS that names the bubble's grays has recolored it, and was written for the page's colors.
-    if (place === "bubble" && !/\bgray-[123]00\b/.test(customCSS)) {
+    // CSS that gives the bubble's grays another color was written for the page's text. A rule can also name their
+    // classes for something else, like a width.
+    const recolored = /--color-gray-[123]00\s*:|\bgray-[123]00\b[^{}]*\{[^}]*(?:background|--tw-gradient)/;
+    if (place === "bubble" && !recolored.test(customCSS.replace(/\/\*[^]*?\*\//g, ""))) {
         type = "light";
         surface = bubbleColor;
     } else if (place === "transcript" && settings.ui.theme === "metatron") {
