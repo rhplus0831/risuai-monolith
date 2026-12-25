@@ -682,7 +682,7 @@ describe("Iris dialogue when the save fails (written through the settings views)
 });
 
 describe("a server without a character", () => {
-    it("leaves inlays, plugin values, the Iris dialogue and the Google key here, and moves them once it has one", async () => {
+    it("leaves everything here, the plugin permissions included, and moves it once it has one", async () => {
         fake.delete("characters", "c");
         // Opening the Playground chat creates this record; the library is still empty.
         fake.set("characters", "§playground", { chaId: "§playground", name: "assistant", type: "character" });
@@ -705,10 +705,11 @@ describe("a server without a character", () => {
         expect(fake.data("pluginStorage", "main")).toEqual({});
         expect(fake.data("ui", "main").irisDialogue).toBeUndefined();
         expect(fake.data("secrets", "main").googleSearchCredentials).toBeUndefined();
-        // Permission grants are merged on any server.
-        expect(permissions.hasPermissionGrant("hash_db")).toBe(true);
+        expect(table(PERMISSIONS).get("hash_db")).toBe(true);
+        expect(fake.get("pluginPermissions", "main")).toBeNull();
 
-        // Loading a RisuAI backup replaces the data, gives a new epoch, and reloads the page.
+        // Loading a RisuAI backup replaces every record, gives a new epoch, and reloads the page.
+        fake.records.clear();
         fake.restore("imported-epoch");
         fake.set("characters", "c", { chaId: "c", name: "C", type: "character" });
         await boot();
@@ -718,7 +719,10 @@ describe("a server without a character", () => {
         expect(fake.data("pluginStorage", "main")._safeLocalPluginStorage).toEqual({ k: "v" });
         expect(fake.data("ui", "main").irisDialogue).toEqual(dialogue);
         expect(fake.data("secrets", "main").googleSearchCredentials).toEqual(credentials);
-        for (const name of [INLAY, PLUGIN, IRIS, GOOGLE]) expect([name, table(name).size]).toEqual([name, 0]);
+        expect(permissions.hasPermissionGrant("hash_db")).toBe(true);
+        for (const name of [INLAY, PLUGIN, IRIS, GOOGLE, PERMISSIONS]) {
+            expect([name, table(name).size]).toEqual([name, 0]);
+        }
     });
 });
 

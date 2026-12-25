@@ -46,9 +46,9 @@ import { beginMutationScope, flushResources } from "./resourceSync.svelte";
  * browser; later boots only clean up leftovers so revoked grants stay revoked. A restore meanwhile
  * (412) stops the import.
  *
- * While the server holds no character, only the grants move. Someone coming from RisuAI starts here
- * first and then loads a RisuAI backup, which replaces everything on the server: what had moved
- * before that load would be gone with it. The rest moves at the first boot after it.
+ * While the server holds no character, nothing moves. Someone coming from RisuAI starts here first and
+ * then loads a RisuAI backup, which replaces everything on the server, the grants included: what had
+ * moved before that load would be gone with it. It all moves at the first boot after it.
  */
 
 const LOCAL_PREFIX = "safe_plugin_";
@@ -403,11 +403,9 @@ export async function importBrowserLocalData() {
         ],
         ["Google search credentials", "google-search-credentials", importGoogleCredentials, "credentials"],
     ];
-    const moveAll = serverHasCharacter();
     // Earlier boots can leave all five databases present but empty. Overlap only their opens.
     // Observe errors immediately, even for a later step that a restore might prevent us reaching.
-    const opening = steps
-        .filter(([, , step]) => moveAll || step === importPermissions)
+    const opening = (serverHasCharacter() ? steps : [])
         .filter(([, database]) => !databases || databases.has(database))
         .map(async ([name, database, step, storeName = database]) => {
             try {
