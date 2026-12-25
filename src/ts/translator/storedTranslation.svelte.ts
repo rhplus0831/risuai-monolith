@@ -99,10 +99,14 @@ interface StoredTranslationFailure {
     force: boolean;
     /** What the failed request could replace (`TranslateMessageBody.replaces`), for its Retry. */
     replaces: string | null;
+    agreedBefore: AgreedBefore;
     sourceHash: string;
     /** The held translation's `translatedAt` at the failure, null when it held none. */
     translatedAt: number | null;
 }
+
+/** Hand edits the user agreed to replace before the server named a newer one: this tab can still hold one of them. */
+type AgreedBefore = readonly (string | null | undefined)[];
 
 /**
  * Messages with a request running in this tab and its phase (reactive: a remounted row still shows
@@ -407,6 +411,7 @@ function noteRunEnd(end: TranslationRunEnd) {
         force: storedTranslation(held) !== null,
         // Nobody agreed here to lose a hand edit.
         replaces: null,
+        agreedBefore: [],
         sourceHash: translationSourceHash(held.data),
         translatedAt: heldTranslatedAt(held),
     });
@@ -424,6 +429,7 @@ async function runRequest(
     attempt: StoredTranslationAttempt,
     /** With `force`: the translation the user agreed to replace, by its `translationTextHash`. */
     replaces?: string | null,
+    agreedBefore: AgreedBefore = [],
 ): Promise<boolean> {
     const report = follow ? (message: string) => follow.report(message) : alertError;
     const auxRefusal = auxRequestRefusal();
@@ -433,7 +439,8 @@ async function runRequest(
     }
     const key = messageKey(ref, messageId);
     const previous = requests.get(key);
-    if (force && replaces === undefined) replaces = failures.get(key)?.replaces;
+    const failed = failures.get(key);
+    if (force && replaces === undefined && failed) ({ replaces, agreedBefore } = failed);
     failures.delete(key);
     // A follow that takes over from a request for the message keeps its running time.
     const queuedAt = previous?.queuedAt ?? Date.now();
@@ -470,6 +477,7 @@ async function runRequest(
         failures.set(key, {
             force,
             replaces: replaces ?? null,
+            agreedBefore,
             sourceHash: sourceHash ?? translationSourceHash(held.data),
             translatedAt: heldTranslatedAt(held),
         });
@@ -543,7 +551,8 @@ async function runRequest(
                 alertError(language.translationSourceChanged);
                 return false;
             }
-            if (force && saved.translation?.edited && translationTextHash(saved) !== replaces) {
+            const agreed = [...agreedBefore, replaces];
+            if (force && saved.translation?.edited && !agreed.includes(translationTextHash(saved))) {
                 alertError(language.translationEditPreserved);
                 return false;
             }
@@ -642,7 +651,8 @@ async function runRequest(
                 );
                 if (attempt.withdrawn) return false;
                 const edit = typeof refusal.edit === "string" ? refusal.edit : null;
-                if (replace) return runRequest(ref, messageId, true, null, attempt, edit);
+                const agreed = force ? [...agreedBefore, replaces] : [];
+                if (replace) return runRequest(ref, messageId, true, null, attempt, edit, agreed);
             }
             if (follow) report(language.translationEditStale);
         } else if (response.status === 409 && error === "chatBindingMismatch") {

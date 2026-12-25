@@ -186,10 +186,11 @@ language see [settings-i18n](settings-i18n.md).
    other HTTP/1.1 traffic. The 21-minute deadline covers queueing, authentication and the response body. Expired
    requests leave the queue. Reading the answer releases the slot before confirmation or chat refresh.
 5. On admission, a manual request reports `translationSourceChanged` for changed text, `chatBinding.mismatch` for new
-   display ids and `translationEditPreserved` if the tab holds a hand edit other than the translation the user agreed to
-   replace. A forced POST names that translation (`replaces`, a `translationTextHash`). The epoch-bearing POST to
-   `/api/translate/message` enters `server/src/routes/translate.ts`, then `server/src/translation/runner.ts` (contract:
-   `shared/translation/route.ts`). See `requestStoredTranslation` for epoch mismatches.
+   display ids and `translationEditPreserved` if the tab holds a hand edit the user has not agreed to replace, now or in
+   an earlier question (step 6). A forced POST names the latest one (`replaces`, a `translationTextHash`). The
+   epoch-bearing POST to `/api/translate/message` enters `server/src/routes/translate.ts`, then
+   `server/src/translation/runner.ts` (contract: `shared/translation/route.ts`). See `requestStoredTranslation` for
+   epoch mismatches.
 6. The runner reads the committed source. A trashed chat refuses admission with 409 `chatTrashed`, including a request
    retrying admission after an older source's run. An unforced request for a stale hand-edited translation gets 409
    `staleEditedTranslation`, and a forced one gets 409 `editedTranslation` for a hand edit that `replaces` does not
@@ -211,9 +212,9 @@ blank by that or by Exclude Chain-of-Thought can store an empty translation.
 This tab's request is `waiting` through the save and the slot queue, then `running` from the POST's `beforeDispatch`
 until it settles, `heldCatchesUp` included. A follow runs from its start, which a repeated follow (`followAgain`) keeps.
 The `translationFailed` paths (failed save or transport, deadline, non-OK or malformed answer) keep a failure for manual
-requests and follows: its force and `replaces`, the source hash and the held `translatedAt`. Refusals and cancels keep
-none. `storedTranslationStatus` shows a [server run](#server-progress-and-cancel) of the message first, else this tab's
-request, else the failure while the message is not pending and both values still match. A new request or
+requests and follows: its force, the edits agreed to, the source hash and the held `translatedAt`. Refusals and cancels
+keep none. `storedTranslationStatus` shows a [server run](#server-progress-and-cancel) of the message first, else this
+tab's request, else the failure while the message is not pending and both values still match. A new request or
 `dismissStoredTranslationFailure` clears the failure.
 
 ### Send hand-off

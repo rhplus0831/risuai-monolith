@@ -1587,6 +1587,39 @@ describe("a hand edit from elsewhere that this tab does not hold yet", () => {
         expect(hoisted.alerts.error).not.toHaveBeenCalled();
     });
 
+    it.each([
+        { request: "a retranslation", source: "A", force: true },
+        { request: "a translation of the changed text", source: "Old source", force: false },
+    ])(
+        "is replaced after a second yes while this tab still holds an older one: $request",
+        async ({ source, force }) => {
+            const older = tr("Corrected in this tab", source, { edited: true });
+            const { stored, held, hydrate } = await boot({ translation: older });
+            hoisted.alerts.confirm.mockResolvedValue(true);
+            const replacement = tr("Replacement", "A", { translatedAt: 3 });
+            answerWith(async (_call, index) => {
+                if (index === 0) return refusal(edit.text);
+                if (index === 1) return json(502, { error: "Provider unavailable" });
+                hydrate("a", replacement, 3);
+                return json(200, { outcome: "applied", translation: replacement });
+            });
+
+            expect(await stored.requestStoredTranslation(ref, "a", { force })).toBe(false);
+            expect(hoisted.alerts.confirm).toHaveBeenLastCalledWith(language.translationReplaceEditedElsewhere);
+            expect(hoisted.alerts.error.mock.calls).toEqual([[`${language.translationFailed}: Provider unavailable`]]);
+            expect(stored.storedTranslationStatus(ref, "a")).toEqual({ kind: "failed", force: true });
+            // Its Retry needs no further yes.
+            hoisted.alerts.confirm.mockClear();
+            expect(await stored.requestStoredTranslation(ref, "a", { force: true })).toBe(true);
+            expect(hoisted.alerts.confirm).not.toHaveBeenCalled();
+            expect(hoisted.alerts.error).toHaveBeenCalledTimes(1);
+            expect(bodies()).toEqual(
+                [older, edit, edit].map(({ text }) => ({ force: true, replaces: translationSourceHash(text) })),
+            );
+            expect(held()!.translation).toEqual(replacement);
+        },
+    );
+
     it("is asked about again when it was corrected once more during the question", async () => {
         const { stored } = await boot();
         hoisted.alerts.confirm.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
