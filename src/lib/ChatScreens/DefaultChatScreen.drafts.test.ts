@@ -1089,6 +1089,53 @@ it("asks about a Draft restored by a page reload and drops a yes given after the
     expect(ui.boxes()).toEqual(["original main", "first draft", ""]);
 });
 
+/** An edited Draft whose question is open while an attached text file is still being read. */
+async function askedDraft(action: "discardDraft" | "remakeDraft") {
+    const ui = await draftedComposer();
+    const file = deferred<Awaited<ReturnType<typeof import("src/ts/process/files/multisend").postChatFile>>>();
+    vi.spyOn(await import("src/ts/process/files/multisend"), "postChatFile").mockReturnValue(file.promise);
+    ui.menu();
+    ui.click(ui.menuItem(language.postFile));
+    ui.enter(ui.draft()!, "first draft in my words");
+    const answer = deferred<boolean>();
+    io.confirm.mockReturnValueOnce(answer.promise);
+    ui.click(ui.cardAction(language.inputHooks[action]));
+    expect(io.confirm).toHaveBeenCalledExactlyOnceWith(language.inputHooks[`${action}Confirm`]);
+    return {
+        ...ui,
+        fileArrives: async () => {
+            file.resolve([{ type: "text", name: "notes.txt", data: "Buy milk" }]);
+            await drive(Promise.resolve());
+        },
+        yes: async () => {
+            answer.resolve(true);
+            await drive(Promise.resolve());
+        },
+    };
+}
+
+it("discards the Draft on a yes although a text file reached the main box during the question", async () => {
+    const ui = await askedDraft("discardDraft");
+    await ui.fileArrives();
+    await ui.yes();
+    expect(ui.boxes()).toEqual(["original main{{file::notes.txt::Buy milk}}", "", ""]);
+});
+
+it("keeps a Draft typed after the question on a yes", async () => {
+    const ui = await askedDraft("discardDraft");
+    ui.enter(ui.draft()!, "typed after the question");
+    await ui.yes();
+    expect(ui.boxes()).toEqual(["original main", "typed after the question", ""]);
+});
+
+it("runs no hook on a yes when the main box changed during the question, as the result would be dropped", async () => {
+    const ui = await askedDraft("remakeDraft");
+    await ui.fileArrives();
+    await ui.yes();
+    expect(io.runInputHook).toHaveBeenCalledTimes(1);
+    expect(ui.boxes()).toEqual(["original main{{file::notes.txt::Buy milk}}", "first draft in my words", ""]);
+});
+
 it.each(["empty", "failure", "abort"] as const)(
     "keeps both boxes on a hook %s and reports only the required alert",
     async (outcome) => {

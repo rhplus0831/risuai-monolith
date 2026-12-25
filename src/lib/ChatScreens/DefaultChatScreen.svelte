@@ -1119,16 +1119,16 @@
         return draft.trim() !== "" && draft !== hookDrafts.get(key);
     }
 
-    /** Asks before an edited Draft goes. A yes counts only while the same chat shows the same text. */
+    /** Asks before an edited Draft goes. A yes counts only while the same chat shows the same Draft. */
     async function confirmDraftLoss(key: string, question: string) {
-        const revision = composer.textRevision(key);
+        const { draft } = composer.at(key);
         const display = displayGeneration;
         return (
             (await alertConfirm(question)) &&
             chatShown &&
             chatKey === key &&
             displayGeneration === display &&
-            composer.textRevision(key) === revision
+            composer.at(key).draft === draft
         );
     }
 
@@ -1138,7 +1138,12 @@
         submitted?: { input: string; draft: string; revision: number },
     ) {
         const key = chatKeyOf(ref);
-        if (draftEdited(key) && !(await confirmDraftLoss(key, language.inputHooks.remakeDraftConfirm))) return;
+        const revision = submitted?.revision ?? composer.textRevision(key);
+        if (draftEdited(key)) {
+            if (!(await confirmDraftLoss(key, language.inputHooks.remakeDraftConfirm))) return;
+            // The hook runs on the text of the press. Once the main box holds another one, its result is dropped.
+            if (composer.textRevision(key) !== revision) return;
+        }
         if (isChatBusy(ref)) {
             alertError(language.chatGenerating);
             return;
@@ -1149,7 +1154,6 @@
             return;
         }
         const { signal, release } = sendAborts.begin(ref);
-        const revision = submitted?.revision ?? composer.textRevision(key);
         const display = displayGeneration;
         const eligible = () =>
             !signal.aborted &&
