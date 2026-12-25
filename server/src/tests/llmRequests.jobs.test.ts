@@ -2017,6 +2017,55 @@ it.each([{ streaming: false }, { streaming: true }])(
     },
 );
 
+it("prices each exchange around a tool on its own, since only a long prompt costs more", async () => {
+    const records = makeRecords({
+        preset: { aiModel: "gemini-2.5-pro" },
+        secrets: { google: { accessToken: "google-key" } },
+    });
+    const costs: unknown[] = [];
+    const observer: RequestObserver = {
+        begin() {},
+        firstByte() {},
+        finish() {},
+        usage: (_id, _usage, cost) => void costs.push(cost),
+    };
+    const { registry } = harness(
+        records,
+        (_call, index) =>
+            json({
+                candidates: [
+                    {
+                        content: {
+                            parts: [index === 0 ? { functionCall: { name: "echo", args: {} } } : { text: "ok" }],
+                        },
+                    },
+                ],
+                usageMetadata: {
+                    promptTokenCount: 150_000,
+                    candidatesTokenCount: 1_000,
+                    totalTokenCount: 151_000,
+                },
+            }),
+        { observer },
+    );
+    const { spec } = jobSpec(records, {
+        tools: {
+            descriptors: [{ name: "echo", description: "Echoes.", inputSchema: { type: "object" } }],
+            charge: () => true,
+            limit: 64,
+            call: async () => [{ type: "text", text: "ok" }],
+        },
+    });
+    const answer = await registry.runInJob(spec);
+    expect(answer).toMatchObject({ type: "success", result: "ok" });
+    expect(answer.request?.usage?.()).toMatchObject({ inputTokens: 300_000, outputTokens: 2_000, calls: 2 });
+    // Per million tokens up to a prompt of 200,000: 1.25 dollars for input and 10 for output.
+    const cost = { totalUsd: 0.395, inputUsd: 0.375, cacheReadUsd: 0, outputUsd: 0.02, pricingSource: "catalog" };
+    expect(answer.request?.cost?.()).toEqual(cost);
+    expect(costs).toEqual([cost]);
+    await registry.dispose();
+});
+
 describe("Custom API connection prices", () => {
     // A request prices its usage with the Custom API (`reverse_proxy`) connection prices of the
     // settings it runs on (`reverseProxyProfilePrices`), keyed by `profileId`: the job's reply reads

@@ -44,11 +44,12 @@ logging and the traffic meter. Choose the data source by what you need.
 - In the inspector, long-term memory, lorebook mode, provider cache reads and writes, and the first break carry tooltips
   saying what each means. A row without usage says so instead of showing a cache figure, and the overview shows its sums
   as unknown without any usage, with their coverage when only some replies had it.
-- Costs come from `calculateGenerationCost` in `shared/llm/pricing.ts`. `createLlmRequests` prices Custom API
-  (`reverse_proxy`) requests by `profileId` via `reverseProxyProfilePrices` over `modelProfiles`; valid input+output
-  rates record `pricingSource: "custom"` over `providerCostUsd`, while unpriced ones skip catalog estimation. The
-  snapshot chat list keeps stored `cost` and prices uncosted `reverse_proxy` rows via `matchReverseProxyProfileRates`,
-  leaving ambiguous multi-rate matches uncosted.
+- Costs come from `calculateGenerationCost` in `shared/llm/pricing.ts`. `createLlmRequests` adds up the price of each
+  exchange, because some models charge more for a long prompt. It prices Custom API (`reverse_proxy`) requests by
+  `profileId` via `reverseProxyProfilePrices` over `modelProfiles`; valid input+output rates record
+  `pricingSource: "custom"` over `providerCostUsd`, while unpriced ones skip catalog estimation. The snapshot chat list
+  keeps stored `cost` and prices uncosted `reverse_proxy` rows via `matchReverseProxyProfileRates`, leaving ambiguous
+  multi-rate matches uncosted.
 - A row of that list shows its own request's figures. The totals take each reply's sum over its requests, its other
   versions and its [discarded replies](chat-metadata.md#messages).
 - `shared/promptCacheDiff.ts` `analyzePromptCacheDiff` finds where a request's body first differs from the last one's.

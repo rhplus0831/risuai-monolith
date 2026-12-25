@@ -7,7 +7,12 @@ import {
     reverseProxyProfilePrices,
     type ModelPriceRates,
 } from "../../../shared/llm/pricing.ts";
-import { mergeTokenUsages, type MessageGenerationCost, type MessageTokenUsage } from "../../../shared/llm/usage.ts";
+import {
+    mergeTokenUsages,
+    sumFigures,
+    type MessageGenerationCost,
+    type MessageTokenUsage,
+} from "../../../shared/llm/usage.ts";
 import { readToolContent } from "../../../shared/llm/validate.ts";
 import type { ChatBindingProblem } from "../../../shared/chatBinding.ts";
 import { toolCallRecordError } from "../../../shared/chatValidation.ts";
@@ -510,7 +515,7 @@ export function createLlmRequests(options: LlmRequestsOptions) {
         recordUsage(usage: MessageTokenUsage): void;
         /** Aggregated token usage across all exchanges recorded so far. */
         getUsage(): MessageTokenUsage | undefined;
-        /** USD cost snapshot computed from aggregated usage and resolved model id. */
+        /** USD cost snapshot of all exchanges recorded so far, priced one by one for the resolved model id. */
         getCost(fallbackModelId?: string | null): MessageGenerationCost | undefined;
         /** The request's end status and its (redacted) error text; the first one set wins. */
         settle(status: RequestEndStatus, error?: string): void;
@@ -557,6 +562,9 @@ export function createLlmRequests(options: LlmRequestsOptions) {
             );
         };
         const exchangeUsages: MessageTokenUsage[] = [];
+        /** Each exchange has its own price: a rate for long prompts counts only what one of them sent. */
+        const costOf = (modelId: string | null | undefined) =>
+            sumFigures(exchangeUsages.map((usage) => ({ cost: computeCost(modelId, usage) }))).cost;
         const captures = new Set<() => void>();
         // A summary needs the last response only if the request fails. Redact before parsing
         // the code: even a syntactically valid provider code can contain a stored credential.
@@ -647,8 +655,7 @@ export function createLlmRequests(options: LlmRequestsOptions) {
                 return mergeTokenUsages(exchangeUsages);
             },
             getCost(fallbackModelId) {
-                const merged = mergeTokenUsages(exchangeUsages);
-                return computeCost(describedModelId ?? fallbackModelId, merged);
+                return costOf(describedModelId ?? fallbackModelId);
             },
             settle(next, text) {
                 if (status === null) {
@@ -667,7 +674,7 @@ export function createLlmRequests(options: LlmRequestsOptions) {
                 finished = true;
                 const mergedUsage = mergeTokenUsages(exchangeUsages);
                 if (mergedUsage) {
-                    const computedCost = computeCost(describedModelId, mergedUsage) ?? null;
+                    const computedCost = costOf(describedModelId) ?? null;
                     report((o) => o.usage?.(request.requestId, mergedUsage, computedCost));
                 }
                 const end = { status: status ?? fallback, completedAt: now() };
