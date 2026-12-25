@@ -12,7 +12,8 @@
     /*
      * The open chat's name with rename and export, under Go Back. The name comes from the chat's list
      * entry, so it shows while the chat loads. A rename edits a draft and writes once, on Enter or when
-     * the field loses focus; Escape, an empty name, or an unchanged one writes nothing.
+     * the field loses focus; Escape, an empty name, or the name the field opened with writes nothing, so a
+     * rename from elsewhere meanwhile stays.
      */
     let { chat }: Props = $props();
     // Captured at creation: a commit on blur can run after the selection moved to another chat.
@@ -22,6 +23,7 @@
 
     let editing = $state(false);
     let draft = $state("");
+    let opened = "";
     let input: HTMLInputElement | undefined = $state();
 
     $effect(() => {
@@ -32,7 +34,7 @@
     });
 
     function startEdit() {
-        draft = entry?.name ?? "";
+        draft = opened = entry?.name ?? "";
         editing = true;
     }
 
@@ -43,7 +45,7 @@
         editing = false;
         // A chat deleted meanwhile takes no write.
         const current = chatEntry(owner);
-        if (current && current.trashedAt === undefined && draft.trim() !== "" && draft !== current.name) {
+        if (current && current.trashedAt === undefined && draft.trim() !== "" && draft !== opened) {
             setChatMeta(owner, { name: draft });
         }
     }

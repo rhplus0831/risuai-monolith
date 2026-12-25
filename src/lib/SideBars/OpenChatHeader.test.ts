@@ -151,6 +151,18 @@ describe("OpenChatHeader", () => {
         expect(chatEntry(refK)?.name).toBe("한글");
     });
 
+    it.each(["blur", "Enter"])("keeps a rename from elsewhere when nothing was typed before %s", (leave) => {
+        const header = render(refK);
+        const input = header.startEdit();
+        setChatMeta(refK, { name: "Renamed elsewhere" });
+        flushSync();
+        if (leave === "blur") input.dispatchEvent(new FocusEvent("blur"));
+        else key(input, leave);
+        flushSync();
+        expect(header.input()).toBeNull();
+        expect(chatEntry(refK)?.name).toBe("Renamed elsewhere");
+    });
+
     it("takes no write for a chat deleted while it is edited", () => {
         const header = render(refK);
         const input = header.startEdit();
