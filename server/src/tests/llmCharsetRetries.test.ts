@@ -142,6 +142,22 @@ describe("requestChatDataOuter", () => {
         });
     });
 
+    it("asks again for a chat reply that failed at the token limit, but not for a text the app needs whole", async () => {
+        // Thinking can use up the limit. Gemini and Claude then send no text, which their adapters call a failure.
+        const empty: requestDataResponse = { type: "fail", result: "{}", endReason: "length" };
+        const options = { requestRetrys: 1, fallbackProfileId: "fallback" };
+        for (const mode of ["memory", "translate", "submodel", "emotion", "otherAx"] as const) {
+            expect(await run([empty], { ...options, mode }), mode).toEqual({ result: empty, attempts: 1 });
+        }
+        const half: requestDataResponse = { type: "success", result: "요약의 반", endReason: "length" };
+        expect(await run([half], { ...options, mode: "memory", minimums: { minResponseLengthMemory: 100 } })).toEqual({
+            result: { ...half, type: "fail", result: expect.stringContaining("shorter than the minimum") },
+            attempts: 1,
+        });
+
+        expect(await run([empty, empty, clean], options)).toEqual({ result: clean, attempts: 3 });
+    });
+
     it("discards a success returned by an attempt that aborted the request", async () => {
         const controller = new AbortController();
         const afterRequest = vi.fn(async (text: string) => text);

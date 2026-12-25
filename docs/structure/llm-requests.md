@@ -284,19 +284,19 @@
   [job counter](server-generation.md#generation-channels).
 - Both outer loops stop primary retries on `noRetry`, then switch once to an eligible `fallbackProfileId` (resetting
   `requestRetrys` on a clean prompt copy) unless the failure carries `noFallback`, the request is a preview, tools
-  already ran, or it aborted. Jobs and direct OOC answers can spend `requestRetrys` on transient connection throws
-  before any tool attempt.
+  already ran, or it aborted. Outside `model` mode a failure with `endReason` ends both. Jobs and direct OOC answers can
+  spend `requestRetrys` on transient connection throws before any tool attempt.
 - OpenAI Chat, Responses, Gemini and Claude classify permanent failures by HTTP status and structured codes
   (`providerFailureOptions`). Claude does so on every route, including the streaming handshake, batch submission and
   Bedrock (`claudeFailure`). There HTTP 529 or "overload" in the body sets `failByServerError`. Without `noRetry`, both
   outer loops then wait a second and, with `antiServerOverloads`, charge half a retry.
 - OpenAI Chat streaming reports usage once per exchange with the last cumulative value, because the request tracker sums
-  reports (`recordUsage`). It reports at the end of the stream or before a provider error event fails it. A stream
-  aborted before its end reports none.
-- Adapters retry tool follow-ups themselves with `toolRetryDelay`, `reportRetry` and `abortSignal`, stopping on
-  permanent failure (`noRetry`), abort or exhaustion. Buffered `requestHTTPResponsesAPI` then returns `noRetry`, while
-  Gemini and, after a transient failure, Claude and OpenAI Chat alert and return the output so far.
-  [Response checks](#response-checks) run separately after a successful follow-up.
+  reports (`recordUsage`): at the stream's end or before a provider error event fails it. One aborted earlier reports
+  none.
+- Adapters retry tool follow-ups with `toolRetryDelay`, `reportRetry` and `abortSignal`, stopping on `noRetry`, abort or
+  exhaustion. Buffered `requestHTTPResponsesAPI` then returns `noRetry`, while Gemini and, after a transient failure,
+  Claude and OpenAI Chat alert and return the output so far. [Response checks](#response-checks) run separately after a
+  successful follow-up.
 - Only requests that set `rememberToolUsage` (the reply, Iris) keep a tool round's text. Others get the last answer
   alone and fail with its request (`keepsToolRounds`).
 - Each `createLlmRequests` `start` shares `MAX_STANDALONE_TOOL_CALLS` and `MAX_STANDALONE_GENERATION_POSTS` across

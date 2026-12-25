@@ -109,3 +109,21 @@ it("falls back to the preset's eligible fallback profile on provider failure, ho
     });
     expect(attempt).toHaveBeenCalledTimes(1);
 });
+
+it("asks again for a chat reply that failed at the token limit, but not for a translation, nor its fallback profile", async () => {
+    settings.modelProfiles = [
+        ...settings.modelProfiles,
+        normalizeModelProfile({ id: "fb-sub", name: "Sub Fallback", modelId: "echo_model" }),
+    ];
+    setSubFallbackSlot(activeModelPreset.id, "fb-sub");
+    const empty = { type: "fail", result: "{}", endReason: "length" } as const;
+    attempt.mockResolvedValueOnce(empty);
+    expect(await translate()).toEqual(empty);
+    expect(attempt).toHaveBeenCalledTimes(1);
+
+    attempt.mockResolvedValueOnce(empty);
+    attempt.mockResolvedValueOnce({ type: "success", result: "Whole reply" });
+    const reply = await requestChatData({ formated: [], bias: {}, tools: [] }, "model");
+    expect(reply).toEqual({ type: "success", result: "Whole reply" });
+    expect(attempt).toHaveBeenCalledTimes(3);
+});

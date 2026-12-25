@@ -270,7 +270,8 @@ export async function requestChatDataOuter(
             }
         }
 
-        if (da.type !== "fail") {
+        // A text the app needs whole would be cut off, and paid for, again. A chat reply is asked for again.
+        if (da.type !== "fail" || (da.endReason === "length" && model !== "model")) {
             return da;
         }
 
