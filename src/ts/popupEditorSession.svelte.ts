@@ -14,7 +14,7 @@ import {
 
 export type PopupCloseReason = "accept" | "invalidate" | "unmount" | "supersede";
 export type PopupResult = { sessionId: number; reason: PopupCloseReason; value: string };
-export type PopupSessionHandle = { id: number; closed: Promise<PopupResult> };
+export type PopupSessionHandle = { id: number; draftId: number; closed: Promise<PopupResult> };
 type PopupOptions = {
     identity?: DraftIdentity;
     label?: string;
@@ -147,7 +147,7 @@ export function startPopupEditorSession(
     state.isReadOnly = isReadOnly;
     parentAlertHandle = parentAlert;
     state.open = true;
-    return { id, closed };
+    return { id, draftId, closed };
 }
 
 /** Legacy callers still receive a number; new owners await the immutable handle's settlement. */

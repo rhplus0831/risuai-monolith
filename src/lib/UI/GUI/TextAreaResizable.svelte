@@ -37,6 +37,8 @@
         stableHeight?: boolean;
         readonly?: boolean;
         retainPopupDraftOnUnmount?: boolean;
+        /** The popup editor closed with changed text and kept it as this unsaved editor draft. */
+        onPopupUnsaved?: (draftId: number) => void;
         ariaLabel?: string;
     }
 
@@ -49,6 +51,7 @@
         stableHeight = false,
         readonly = false,
         retainPopupDraftOnUnmount = false,
+        onPopupUnsaved,
         ariaLabel = language.input,
     }: Props = $props();
 
@@ -76,6 +79,7 @@
             opener: textarea,
             canAccept: current,
             hasBaselineChanged: () => value !== initialValue,
+            onUnsaved: () => onPopupUnsaved?.(handle.draftId),
         });
         activePopupEditorSessionId = handle.id;
         initialPopupValue = initialValue;

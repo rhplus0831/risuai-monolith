@@ -95,7 +95,7 @@ vi.mock("src/ts/storage/resourceSync.svelte", async () =>
 
 import { language } from "src/lang";
 import { closePopupEditorSession, startPopupEditorSession } from "src/ts/popupEditorSession.svelte";
-import { discardEditorDraft, editorDrafts } from "src/ts/gui/editorDrafts.svelte";
+import { discardEditorDraft, editorDrafts, unsavedEditorDrafts } from "src/ts/gui/editorDrafts.svelte";
 import * as popupEditorMode from "src/ts/gui/popupEditorMode";
 import { runServerJob } from "src/ts/process/serverCommands";
 import { characterList, selectedCharacter } from "src/ts/storage/characterStore.svelte";
@@ -1984,6 +1984,45 @@ it.each([
         expect(findMessageEditorDraft(ref, "b", kind)).toBeUndefined();
         expect(fetchCalls).toEqual([]);
         expect(writeLLMCacheEntry).not.toHaveBeenCalled();
+    },
+);
+
+it.each([
+    { kind: "message", end: "superseded" },
+    { kind: "message", end: "unmounted" },
+    { kind: "translation", end: "superseded" },
+    { kind: "translation", end: "unmounted" },
+] as const)(
+    "counts the text of the $end popup once as unsaved, and no longer once the inline $kind editor saved it",
+    async ({ kind, end }) => {
+        vi.useFakeTimers();
+        const { held } = boot(`popup-${kind}-${end}`, {
+            autoTranslate: kind === "translation",
+            translation: tr("Stored", "A"),
+        });
+        settings.ui.disableAutoPopupMessageEditor = false;
+        let row = render();
+        await row.instance.whenRendered();
+        const pencil = () => row.target.querySelector<HTMLElement>(".button-icon-edit");
+        row.click(kind === "message" ? pencil() : row.button(language.editTranslation));
+        flushSync();
+        popUpEditorStore.value = "My unsaved popup text";
+        if (end === "superseded") closePopupEditorSession(startPopupEditorSession("Another editor").id);
+        else {
+            settings.ui.disableAutoPopupMessageEditor = true;
+            await unmount(mounted.pop()!);
+            row = render();
+        }
+        await tick();
+        flushSync();
+        expect(row.textarea()?.value).toBe("My unsaved popup text");
+        expect(unsavedEditorDrafts().map(({ value }) => value)).toEqual(["My unsaved popup text"]);
+
+        row.click(kind === "message" ? pencil() : row.button(language.editTranslationSave));
+        await tick();
+        flushSync();
+        expect(kind === "message" ? held()?.data : held()?.translation?.text).toBe("My unsaved popup text");
+        expect(unsavedEditorDrafts()).toEqual([]);
     },
 );
 

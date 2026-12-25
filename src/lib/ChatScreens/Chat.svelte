@@ -85,6 +85,7 @@
     import { textHash } from "../../../shared/textHash.ts";
     import { chatEntry } from "src/ts/storage/chatStore.svelte";
     import {
+        adoptPopupDraft,
         closeMessageEditorDraft,
         findMessageEditorDraft,
         messageEditorReplyKey,
@@ -856,7 +857,10 @@
         const handle = startPopupEditorSession(initialValue, undefined, undefined, () => locked, {
             canAccept: () => editorIsCurrent() && baselineIsCurrent(),
             hasBaselineChanged: () => !baselineIsCurrent(),
-            onUnsaved: retain,
+            onUnsaved: (text) => {
+                retain(text);
+                adoptPopupDraft(initialDraft, handle.draftId);
+            },
         });
         const sessionId = handle.id;
         activeAutoPopupMessageSessionId = sessionId;
@@ -924,7 +928,10 @@
         const handle = startPopupEditorSession(initialValue, undefined, undefined, () => translationEditLocked, {
             canAccept: () => editorIsCurrent() && baselineIsCurrent(),
             hasBaselineChanged: () => !baselineIsCurrent(),
-            onUnsaved: retain,
+            onUnsaved: (text) => {
+                retain(text);
+                adoptPopupDraft(initialDraft, handle.draftId);
+            },
         });
         const sessionId = handle.id;
         activeAutoPopupTranslationSessionId = sessionId;
@@ -2297,6 +2304,7 @@
             bind:value={() => editTranslationText, setTranslationDraft}
             readonly={translationEditLocked}
             retainPopupDraftOnUnmount
+            onPopupUnsaved={(draftId) => adoptPopupDraft(translationDraft, draftId)}
             popupEditor
             ariaLabel={language.editTranslation}
             stableHeight={useStableTranslationEditor}
@@ -2317,6 +2325,7 @@
                 }
                 readonly={locked}
                 retainPopupDraftOnUnmount
+                onPopupUnsaved={(draftId) => adoptPopupDraft(original, draftId)}
                 popupEditor
                 ariaLabel={language.input}
                 stableHeight={useStableMessageEditor}

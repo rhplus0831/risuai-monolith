@@ -57,6 +57,7 @@ vi.mock("src/lang", () => ({
             notice: (chat: string, changes: string) => `Not saved in ${chat}:\n${changes}`,
             deletion: "Message deletion",
         },
+        unsavedEditorDrafts: { message: "message" },
     },
     changeLanguage: vi.fn<(typeof import("src/lang"))["changeLanguage"]>(),
 }));

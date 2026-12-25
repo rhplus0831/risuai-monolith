@@ -58,6 +58,9 @@ export const languageEnglish = {
         copied: "Copied",
         conflict: "Saved text has changed",
         unnamed: "Text editor",
+        message: "Message",
+        messagePart: "Part of a message",
+        translation: "Translation",
     },
     cssImportTrust: {
         title: "Allowed CSS import domains",

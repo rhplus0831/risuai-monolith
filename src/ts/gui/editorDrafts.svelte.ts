@@ -297,6 +297,15 @@ export function createEditorDraftScope() {
                 const input = read();
                 return input ? restoreEditorDraft(input.identity, input.base) : undefined;
             },
+            /** Takes the place of the record `other` when both hold the same text, so that it is listed once. */
+            adopt(other: number) {
+                sync();
+                const own = id === undefined ? undefined : retained.get(id);
+                const kept = retained.get(other);
+                if (!own || !kept || own === kept || !sameDraft(own.value, kept.value)) return;
+                own.state = kept.state;
+                discardEditorDraft(other);
+            },
             submit(): DraftSubmission<T> | undefined {
                 sync();
                 return id === undefined ? undefined : submitEditorDraft<T>(id);

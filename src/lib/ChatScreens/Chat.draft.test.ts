@@ -90,6 +90,7 @@ vi.mock("src/ts/gui/longtouch", () => ({
 import { ParseMarkdown, risuChatParserForDisplay } from "src/ts/parser/parser.svelte";
 import { captureTransform, type CapturedTransform } from "src/ts/parser/transformClient";
 import { readLLMCacheEntry } from "src/ts/translator/translator";
+import { discardEditorDraft, editorDrafts, unsavedEditorDrafts } from "src/ts/gui/editorDrafts.svelte";
 import * as popupEditorMode from "src/ts/gui/popupEditorMode";
 import { selectedCharacter } from "src/ts/storage/characterStore.svelte";
 import {
@@ -859,6 +860,24 @@ describe("Chat message editor auto popup", () => {
         expect(ui.textarea().readOnly).toBe(false);
         ui.toggle();
         expect(ui.stored()).toBe("Typed in the expanded popup");
+    });
+
+    it("counts expanded popup text once as unsaved after the row was remounted, and no longer once it is saved", async () => {
+        for (const { id } of [...editorDrafts.records]) discardEditorDraft(id);
+        let ui = render();
+        settings.ui.disableAutoPopupMessageEditor = true;
+        ui.toggle();
+        ui.target.querySelector<HTMLButtonElement>(`button[aria-label="${language.hotkeyDesc.popupEditor}"]`)!.click();
+        flushSync();
+        popUpEditorStore.value = "Typed in the expanded popup";
+        ui = await ui.remount();
+        flushSync();
+        expect(ui.textarea().value).toBe("Typed in the expanded popup");
+        expect(unsavedEditorDrafts().map(({ value }) => value)).toEqual(["Typed in the expanded popup"]);
+
+        ui.toggle();
+        expect(ui.stored()).toBe("Typed in the expanded popup");
+        expect(unsavedEditorDrafts()).toEqual([]);
     });
 
     it("keeps expanded popup text on the candidate it was typed on when both replies have the same text", () => {

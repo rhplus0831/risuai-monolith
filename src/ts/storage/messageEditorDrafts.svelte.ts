@@ -1,6 +1,8 @@
 import type { TextEditExpectation } from "../../../shared/chats.ts";
 import { untrack } from "svelte";
+import { language } from "src/lang";
 import { textHash } from "../../../shared/textHash.ts";
+import { createEditorDraftScope } from "../gui/editorDrafts.svelte";
 import {
     chatCoordinates,
     chatEntry,
@@ -38,9 +40,12 @@ interface DraftEntry {
     reply?: string | null;
     selection?: PartialSelection;
     retention?: { holders: number; lastWrite: number };
+    /** The text as the page's unsaved editor drafts hold it. */
+    unsaved: ReturnType<typeof unsavedDrafts.register>;
     dispose: () => void;
 }
 const drafts = new Map<string, DraftEntry>();
+const unsavedDrafts = createEditorDraftScope();
 const keyOf = (ref: ChatRef, messageId: string | undefined, kind: EditorKind) =>
     JSON.stringify([ref.chaId, ref.chatId, messageId, kind]);
 const replyKey = (candidate: string | undefined, generation: string | undefined) =>
@@ -77,6 +82,8 @@ function resolveEditorKind(ref: ChatRef, messageId: string | undefined, kind: Ed
 }
 
 function dropDraft(entry: DraftEntry) {
+    entry.unsaved.discard();
+    entry.unsaved.dispose();
     entry.draft.open = false;
     entry.dispose();
     drafts.delete(keyOf(entry.ref, entry.messageId, entry.kind));
@@ -125,7 +132,19 @@ export function openMessageEditorDraft(
               }
             : {}),
     });
+    const { message: messageLabel, messagePart, translation } = language.unsavedEditorDrafts;
+    const label = kind.startsWith("message") ? messageLabel : kind.startsWith("partial") ? messagePart : translation;
+    const unsaved = unsavedDrafts.register(() => ({
+        label: `${label} · ${chatEntry(ref)?.name || ref.chatId}`,
+        base: initial.text,
+        // Cancel keeps the text here for the next Edit; until then it does not count as unsaved.
+        value: draft.open ? draft.text : initial.text,
+    }));
     const dispose = $effect.root(() => {
+        $effect(() => {
+            void [draft.open, draft.text];
+            untrack(() => unsaved.sync());
+        });
         $effect(() => {
             // Eviction and partial window shifts are not deletions: keep drafts until a full read or removal drops them.
             const coordinates = chatCoordinates(ref);
@@ -138,9 +157,14 @@ export function openMessageEditorDraft(
             }
         });
     });
-    const entry: DraftEntry = { ref: { ...ref }, messageId, kind, owner, draft, dispose };
+    const entry: DraftEntry = { ref: { ...ref }, messageId, kind, owner, draft, unsaved, dispose };
     drafts.set(key, entry);
     return draft;
+}
+
+/** The popup editor kept its text as the draft `kept` and handed it to `draft`: from here on they are one. */
+export function adoptPopupDraft(draft: MessageEditorDraft | undefined, kept: number) {
+    for (const entry of drafts.values()) if (entry.draft === draft) entry.unsaved.adopt(kept);
 }
 
 export function closeMessageEditorDraft(
