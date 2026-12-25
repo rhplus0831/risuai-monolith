@@ -54,6 +54,8 @@ type CssToken = {
      * without a value, differently.
      */
     value?: string;
+    /** A string cut by a line break or an unquoted `url(...)` that no browser accepts. Its declaration does not count. */
+    bad?: boolean;
     start: number;
     end: number;
 };
@@ -103,7 +105,8 @@ function* cssTokens(text: string): Generator<CssToken> {
         } else if (c === '"' || c === "'") {
             const end = cssEnd(text, i + 1, c);
             i = text[end] === c ? end + 1 : end;
-            yield { type: "string", value: cssUnescape(text.slice(start + 1, end)), start, end: i };
+            const bad = end < text.length && text[end] !== c;
+            yield { type: "string", value: cssUnescape(text.slice(start + 1, end)), bad, start, end: i };
         } else {
             const mark = c === "@" || c === "#" ? 1 : 0;
             cssName.lastIndex = i + mark;
@@ -133,9 +136,11 @@ function* cssTokens(text: string): Generator<CssToken> {
                     const end = cssEnd(text, inner, ")");
                     i = Math.min(end + 1, text.length);
                     const address = text.slice(inner, end);
-                    // Firefox does not take a backslash after a space as an escape, so `\)` ends the address there.
-                    const value = /[\t\n\f\r ]\\/.test(address) ? undefined : cssUnescape(address);
-                    yield { type: "url", value, start, end: i };
+                    // Without quotes these need an escape, which a line break cannot have.
+                    const plain = address.replace(cssEscape, (_, _hex, lineBreak) => (lineBreak ? '"' : ""));
+                    const bad = /["'(\x01-\x1f\x7f ]/.test(plain.replace(/[\t\n\f\r ]+$/, ""));
+                    // Firefox does not take a backslash after a bare space as an escape, so `\)` ends the address there.
+                    yield { type: "url", value: bad ? undefined : cssUnescape(address), bad, start, end: i };
                     continue;
                 }
             }
@@ -150,6 +155,8 @@ export type CssAddress = {
     end: number;
     /** Undefined when only the browser can tell the address, as in `image-set(var(--a) 1x)`. */
     value?: string;
+    /** See `CssToken`. */
+    bad?: boolean;
     /** The address of an `@import`. */
     imported: boolean;
 };
@@ -169,12 +176,12 @@ export function cssAddresses(text: string): CssAddress[] {
         found.length = from;
         found.push({ start, end, imported: false });
     };
-    for (const { type, value, start, end } of cssTokens(text)) {
+    for (const { type, value, bad, start, end } of cssTokens(text)) {
         const owner = blocks.at(-1)?.owner;
         if (type === "string" || type === "url") {
             const requested = type === "url" || rule === "import" || cssAddressFunction.test(owner?.name ?? "");
             if (requested && (rule === "" || rule === "import")) {
-                found.push({ start, end, value, imported: rule === "import" });
+                found.push({ start, end, value, bad, imported: rule === "import" });
             }
             rule = "";
         } else if (type === "at") {

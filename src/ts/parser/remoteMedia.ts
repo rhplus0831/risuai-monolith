@@ -103,10 +103,13 @@ type Change = (value: string | undefined, place: Place) => string | undefined;
 function changeCss(text: string, change: Change): string {
     let out = "";
     let from = 0;
-    for (const { start, end, value, imported } of cssAddresses(text)) {
+    for (const { start, end, value, bad, imported } of cssAddresses(text)) {
         const next = change(value, { imported, part: true });
         if (next === undefined) continue;
-        out += text.slice(from, start) + (/["']/.test(text[start]) ? `"${next}"` : `url("${next}")`);
+        const quoted = /["']/.test(text[start]);
+        // What no browser accepts stays that way, so that the declaration before it still counts.
+        const closed = bad ? (quoted ? '"\n' : "url(? ?)") : quoted ? `"${next}"` : `url("${next}")`;
+        out += text.slice(from, start) + closed;
         from = end;
     }
     return out + text.slice(from);

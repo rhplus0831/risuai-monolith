@@ -73,6 +73,7 @@ const ways: Record<string, string> = {
     "a style sheet inside an import in escapes": `<style>@\\69mport "data:text/css,@import%20%22${far}%22";</style>`,
     "a name in escapes": `<p style="background:u\\72l(${far})">x</p>`,
     "an address in escapes": `<p style="background:url(\\68ttps\\3a //far.example/leak)">x</p>`,
+    "an address with escaped spaces": `<p style="background:url( https://far.example/my\\ leak\\ \\(1\\).png )">x</p>`,
     "a string across lines": `<style>.a{background:url("https://far.ex\\\nample/leak")}</style>`,
     "no scheme": `<img src="//far.example/leak">`,
     "no slashes": `<img src="https:far.example/leak">`,
@@ -201,6 +202,21 @@ describe("closed content", () => {
         expect(close(html)).toBe(before);
     });
 
+    // A browser skips a declaration with such an address and keeps the one before it, so no stand-in may count there.
+    it.each([
+        ["a space", "url(https://far.example/my leak.png)", "url(? ?)"],
+        ["a quote", "url(https://far.example/leak's.png)", "url(? ?)"],
+        ["a bracket", "url(https://far.example/leak(1.png)", "url(? ?)"],
+        ["a control character", "url(\u001fhttps://far.example/leak)", "url(? ?)"],
+        ["an escaped line break", "url(https://far.example/leak\\\n)", "url(? ?)"],
+        ["a string cut by a line break", "url('https://far.example/leak\n)", 'url("\n\n)'],
+    ])("leaves an address invalid that no browser accepts: %s", (_, address, expected) => {
+        const closed = close(`<p style="color:red;background:#222;background:${address}">x</p>`);
+        expect(parse(closed).querySelector("p")!.getAttribute("style")).toBe(
+            `color:red;background:#222;background:${expected}`,
+        );
+    });
+
     it("holds back a style sheet inside an SVG", () => {
         // The simulated page's HTML parser drops this element, a browser does not.
         const body = parse(`<svg></svg>`);
@@ -306,6 +322,13 @@ describe("opened content", () => {
         ["a video's poster", ways["a video's poster"], "video", "poster", far],
         ["a cell's background", ways["a cell's background"], "td", "background", far],
         ["a style attribute", ways["a style attribute"], "p", "style", `color:red;background:url("${far}")`],
+        [
+            "an address with escaped spaces",
+            ways["an address with escaped spaces"],
+            "p",
+            "style",
+            `background:url("https://far.example/my%20leak%20(1).png")`,
+        ],
         ["an SVG image", ways["an SVG image with the old attribute"], "image", "xlink:href", far],
     ])("puts back %s for an allowed server", (_, html, element, attribute, value) => {
         const { root, waiting } = open(html, only("far.example"));
