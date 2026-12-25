@@ -1063,6 +1063,12 @@ function claudeBlockText(contents: any[]): string {
     return thinking ? resText + "</Thoughts>\n\n" : resText;
 }
 
+/** Reports what an answer names as its usage, also one that fails for want of content: it was paid for. */
+function reportClaudeUsage(arg: RequestDataArgumentExtended, usage: unknown): void {
+    const parsedUsage = parseAnthropicUsage(usage);
+    if (parsedUsage) arg.ctx.reportUsage?.(parsedUsage);
+}
+
 async function requestClaudeHTTP(
     replacerURL: string,
     headers: { [key: string]: string },
@@ -1185,8 +1191,7 @@ async function requestClaudeHTTP(
                 }
                 // Flush follows clean EOF, so registration happens before the consumer ends the request.
                 if (completed && !failed) {
-                    const parsedUsage = parseAnthropicUsage(usage);
-                    if (parsedUsage) arg.ctx.reportUsage?.(parsedUsage);
+                    reportClaudeUsage(arg, usage);
                     registerCache(usage);
                 }
             },
@@ -1248,6 +1253,7 @@ async function requestClaudeHTTP(
             });
             const fail = claudeBufferedFailure(res);
             if (fail) {
+                reportClaudeUsage(arg, res.data?.usage);
                 return fail;
             }
         } else {
@@ -1273,6 +1279,7 @@ async function requestClaudeHTTP(
                 if (wroteText && res.ok && Array.isArray(res.data?.content) && res.data.stop_reason === "end_turn") {
                     fail = null;
                 }
+                if (fail) reportClaudeUsage(arg, res.data?.usage);
                 if (!fail || fail.noRetry || arg.abortSignal?.aborted) {
                     break;
                 }
@@ -1295,8 +1302,7 @@ async function requestClaudeHTTP(
             }
         }
 
-        const parsedBufferedUsage = parseAnthropicUsage(res.data?.usage);
-        if (parsedBufferedUsage) arg.ctx.reportUsage?.(parsedBufferedUsage);
+        reportClaudeUsage(arg, res.data?.usage);
         const contents = res.data.content;
 
         const hasToolUse = (contents as any[]).some((v) => v.type === "tool_use");

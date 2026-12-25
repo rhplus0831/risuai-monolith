@@ -563,6 +563,44 @@ describe("a job's MCP tools (runInJob)", () => {
     });
 
     it.each([
+        { title: "the only answer", first: null, type: "fail" },
+        { title: "the answer after a tool", first: [], type: "fail" },
+        {
+            title: "the end after a tool, where the earlier text is the reply",
+            first: [{ type: "text", text: "Let me look." }],
+            type: "success",
+        },
+    ])("counts a Claude answer without content: $title", async ({ first, type }) => {
+        const records = makeRecords({ preset: { customAPIFormat: LLMFormat.Anthropic } });
+        (records.providers as Record<string, unknown>).requestRetrys = 0;
+        const { registry, calls } = harness(records, (_call, index) =>
+            json(
+                first && index === 0
+                    ? {
+                          content: [...first, { type: "tool_use", id: "call-1", name: "echo", input: {} }],
+                          usage: { input_tokens: 400, output_tokens: 20 },
+                      }
+                    : {
+                          content: [],
+                          stop_reason: "end_turn",
+                          usage: { input_tokens: 1_000, output_tokens: 3 },
+                      },
+            ),
+        );
+        const job = spec(records, jobTools({ call: async () => [{ type: "text", text: "a cat" }] }).tools);
+        job.spec.arg.rememberToolUsage = false;
+        const response = await registry.runInJob(job.spec);
+        expect(response.type).toBe(type);
+        expect(response.request?.usage?.()).toMatchObject(
+            first
+                ? { inputTokens: 1_400, outputTokens: 23, calls: 2 }
+                : { inputTokens: 1_000, outputTokens: 3, calls: 1 },
+        );
+        expect(calls).toHaveLength(first ? 2 : 1);
+        await registry.dispose();
+    });
+
+    it.each([
         {
             title: "a picture over 1 MB beside a caption",
             answer: [
