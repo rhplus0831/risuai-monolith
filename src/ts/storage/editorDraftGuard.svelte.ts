@@ -64,10 +64,10 @@ function storeIfHidden() {
 }
 
 /**
- * Reloads a page whose own restore replaced the server data, or found it replaced. Unsaved text is filed first, for up
- * to a second, so the browser asks only about one that could not be.
+ * Reloads the page: after its own restore replaced the server data, or on the person's own click. Unsaved editor text is
+ * filed first, for up to a second, so the browser asks only about one that could not be.
  */
-export async function reloadAfterRestore() {
+export async function reloadKeepingTexts() {
     const texts = storeEditorDrafts();
     if (texts) await Promise.race([texts, new Promise((resolve) => setTimeout(resolve, 1000))]);
     location.reload();

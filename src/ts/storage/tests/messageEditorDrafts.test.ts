@@ -206,13 +206,13 @@ describe("text typed into an editor inside the chat", () => {
     });
 });
 
-describe("a restore of this page's own that reloads it", () => {
-    /** Reloads as a restore does; whether the browser would ask at that moment. */
+describe("a reload by this page's own restore or by the person's click", () => {
+    /** Reloads as those do; whether the browser would ask at that moment. */
     async function reload() {
-        const { reloadAfterRestore } = await import("../editorDraftGuard.svelte");
+        const { reloadKeepingTexts } = await import("../editorDraftGuard.svelte");
         const asked: boolean[] = [];
         vi.mocked(location.reload).mockImplementation(() => void asked.push(browserAsks()));
-        return { asked, reloaded: reloadAfterRestore() };
+        return { asked, reloaded: reloadKeepingTexts() };
     }
 
     it("needs no question by the browser, and the text is listed after the next start", async () => {

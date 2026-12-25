@@ -29,7 +29,7 @@ import {
     isGatewayFailureStatus,
     ResourceEpochMismatchError,
 } from "../storage/resourceClient";
-import { reloadAfterRestore } from "../storage/editorDraftGuard.svelte";
+import { reloadKeepingTexts } from "../storage/editorDraftGuard.svelte";
 import { beforeRestoreReload } from "../storage/resourceSync.svelte";
 import { currentChatRef } from "../storage/chatStore.svelte";
 import { tabSelectionIds } from "../storage/settingsViews.svelte";
@@ -251,7 +251,7 @@ export async function restoreUpstreamBackup(file: Blob): Promise<void> {
         }
         if (error instanceof ServerImportRequestError && error.status === 412) {
             // The server data changed since this tab loaded it; reload and try again.
-            await reloadAfterRestore();
+            await reloadKeepingTexts();
             return;
         }
         console.error(error);
@@ -293,7 +293,7 @@ export async function restoreUpstreamBackup(file: Blob): Promise<void> {
                     personaId: selection.personaId,
                 });
                 alertStore.set({ type: "wait", msg: language.upstreamImport.success });
-                await reloadAfterRestore();
+                await reloadKeepingTexts();
                 return;
             }
             if (!(await alertUpstreamImportReport(prepared.report, { changedWrites: outcome.changedWrites }))) {
@@ -307,7 +307,7 @@ export async function restoreUpstreamBackup(file: Blob): Promise<void> {
             clearHook();
         }
         if (error instanceof ResourceEpochMismatchError) {
-            await reloadAfterRestore();
+            await reloadKeepingTexts();
             return;
         }
         console.error(error);

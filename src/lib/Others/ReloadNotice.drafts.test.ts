@@ -3,9 +3,10 @@ import { get } from "svelte/store";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { language } from "src/lang";
 import { alertReloadNotice, dismissReloadNotice, reloadNotice } from "src/ts/alert";
+import { createEditorDraft, discardEditorDraft, updateEditorDraft } from "src/ts/gui/editorDrafts.svelte";
 import { noteServerBuild } from "src/ts/network/serverUpdateNotice";
 import { recoveryDrafts } from "src/ts/storage/recoveryDrafts.svelte";
-import type { DraftEntry, DraftJournal } from "src/ts/storage/draftJournal";
+import { pageDraftJournal, type DraftEntry, type DraftJournal } from "src/ts/storage/draftJournal";
 import ReloadNotice from "./ReloadNotice.svelte";
 
 vi.mock(
@@ -81,6 +82,24 @@ it("shows Reload and Dismiss controls for a server build update", () => {
     dismiss.click();
     flushSync();
     expect(target.querySelector("[data-server-update-notice]")).toBeNull();
+});
+
+it("stores the text of an open editor before Reload leaves the page", async () => {
+    let stored!: (outcome: "written") => void;
+    const put = vi
+        .spyOn(pageDraftJournal(), "putEditorText")
+        .mockReturnValue(new Promise((resolve) => (stored = resolve)));
+    const reloadPage = vi.spyOn(window.location, "reload").mockImplementation(() => {});
+    const editor = createEditorDraft({ label: "Message · K", base: "saved", value: "saved" });
+    updateEditorDraft(editor, "half an edit");
+    noteServerBuild("server-build");
+    flushSync();
+    click(language.serverUpdateReload);
+    expect(put).toHaveBeenCalledWith(expect.any(String), "Message · K", "half an edit");
+    expect(reloadPage).not.toHaveBeenCalled();
+    stored("written");
+    await vi.waitFor(() => expect(reloadPage).toHaveBeenCalledOnce());
+    discardEditorDraft(editor);
 });
 
 it("reactively links to the recovery dialog without a conflict and keeps drafts through review and independent dismissals", () => {

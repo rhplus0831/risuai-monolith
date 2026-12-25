@@ -2,6 +2,7 @@
     import { language } from "src/lang";
     import { dismissReloadNotice, reloadNotice } from "../../ts/alert";
     import { dismissServerUpdateNotice, serverUpdateNotice } from "../../ts/network/serverUpdateNotice";
+    import { reloadKeepingTexts } from "../../ts/storage/editorDraftGuard.svelte";
     import { recoveryDrafts } from "../../ts/storage/recoveryDrafts.svelte";
     import RecoveryDrafts from "./RecoveryDrafts.svelte";
     import Button from "../UI/GUI/Button.svelte";
@@ -75,9 +76,7 @@
                         {language.serverUpdateNotice.replace("{build}", $serverUpdateNotice.serverBuild)}
                     </span>
                     <div class="contents" data-server-update-reload="">
-                        <Button className="mt-4" onclick={() => window.location.reload()}
-                            >{language.serverUpdateReload}</Button
-                        >
+                        <Button className="mt-4" onclick={reloadKeepingTexts}>{language.serverUpdateReload}</Button>
                     </div>
                     <Button className="mt-4" onclick={dismissServerUpdateNotice}
                         >{language.resourceNoticeDismiss}</Button
