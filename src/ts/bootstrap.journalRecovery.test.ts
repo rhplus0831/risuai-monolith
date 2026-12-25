@@ -961,7 +961,7 @@ describe("boot recovery ownership and isolation", () => {
     });
 });
 
-describe("boot recovery of work left more than two days ago", () => {
+describe("boot recovery of work left hours or days ago", () => {
     const HOUR = 3_600_000;
     const ref = { chaId: "c", chatId: "chat" };
     // A small edit of a long message is sent as a span.
@@ -1058,23 +1058,39 @@ describe("boot recovery of work left more than two days ago", () => {
         },
     );
 
-    it("lists nothing the server already has, also when another device made other changes since", async () => {
+    it.each([
+        [1, false],
+        [1, true],
+        [47, true],
+        [49, true],
+    ])("lists nothing the server already has %i hours later (changed by others since: %s)", async (hours, changed) => {
         const changedAt = await leaveChanges("saved without an answer");
         expect(server.chat("c", "chat")!.data.note).toBe("typed note");
-        server.set("ui", "main", { ...server.record("ui", "main")!.data, customCSS: "theirs" });
-        server.set("statics", "main", { imports: 0, messages: 5 });
-        changeChat([
-            { op: "append", anchor: { end: true }, messages: [{ chatId: "n", role: "char", data: "Their reply" }] },
-        ]);
-        createChat("third", 1);
-        vi.setSystemTime(changedAt + 49 * HOUR);
+        if (changed) {
+            server.set("ui", "main", { ...server.record("ui", "main")!.data, customCSS: "theirs" });
+            server.set("statics", "main", { imports: 0, messages: 5 });
+            changeChat([
+                { op: "append", anchor: { end: true }, messages: [{ chatId: "n", role: "char", data: "Their reply" }] },
+            ]);
+            createChat("third", 1);
+        }
+        const held = () =>
+            plain([
+                server.record("ui", "main")!.data,
+                server.record("statics", "main")!.data,
+                server.order("c")!.ids.map((id) => server.chat("c", id)!.data),
+            ]);
+        const before = held();
+        vi.setSystemTime(changedAt + hours * HOUR);
         const page = await reload();
         await flush();
         expect(page.recoveryDrafts.entries).toEqual([]);
         expect(page.recoveryDrafts.waiting).toBe(0);
         expect(await page.journal.readOwn()).toEqual([]);
-        expect([ops(), chatWork()]).toEqual([[], []]);
-        expect(page.settings.ui).toMatchObject({ theme: "typed theme", customCSS: "theirs" });
+        expect(held()).toEqual(before);
+        // Within the two days a chat's group goes out once more, and the server knows it by its id.
+        if (hours > 48) expect([ops(), chatWork()]).toEqual([[], []]);
+        expect(plain(page.settings.ui)).toMatchObject(before[0] as object);
     });
 
     it("lists a change of 47 hours that another device was ahead of for two days as well", async () => {
@@ -1225,21 +1241,24 @@ describe("boot recovery of work left more than two days ago", () => {
         expect(theme()).toBe(NEWER);
     });
 
-    it("lists a chat variable that was emptied while the server has none", async () => {
-        createChat("chat");
-        let page = await boot();
-        await flush();
-        await page.chat.ensureChatLoaded(ref);
-        const { setChatVarOf } = await import("./parser/chatVar.svelte");
-        setChatVarOf(ref, "mood", "");
-        await hideUnsent();
-        // Every reply of a card with variables changes others.
-        changeChat([{ op: "meta", merge: { scriptstate: { $hp: "9" } } }]);
-        vi.setSystemTime(Date.now() + 49 * HOUR);
-        page = await reload();
-        await flush();
-        expect(page.recoveryDrafts.entries).toMatchObject([{ target: "c\0chat" }]);
-    });
+    it.each([1, 49])(
+        "lists a chat variable that was emptied while the server has none (%i hours later)",
+        async (hours) => {
+            createChat("chat");
+            let page = await boot();
+            await flush();
+            await page.chat.ensureChatLoaded(ref);
+            const { setChatVarOf } = await import("./parser/chatVar.svelte");
+            setChatVarOf(ref, "mood", "");
+            await hideUnsent();
+            // Every reply of a card with variables changes others.
+            changeChat([{ op: "meta", merge: { scriptstate: { $hp: "9" } } }]);
+            vi.setSystemTime(Date.now() + hours * HOUR);
+            page = await reload();
+            await flush();
+            expect(page.recoveryDrafts.entries).toMatchObject([{ target: "c\0chat" }]);
+        },
+    );
 
     it.each([
         ["never sent", true],
@@ -1415,6 +1434,55 @@ describe("boot recovery of work left more than two days ago", () => {
     ])("lists rows whose changes the server lacks (%i)", async (index, chats) => {
         const listed = await listedOf(({ lacking }) => lacking[index % lacking.length], chats);
         expect(listed).toEqual([...Object.keys(LEFT), "c"].sort());
+    });
+
+    it.each([
+        [1, true],
+        [49, false],
+    ])("lists what a save still on its way can undo %i hours later: %s", async (hours, listed) => {
+        for (const id of ["a", "b"]) createChat(id);
+        const page = await openPage();
+        expect(await page.journal.start()).toBe(true);
+        const { revision, data } = server.record("characters", "c")!;
+        // Each was changed and set back again while the change was being saved.
+        await put(page.journal, CHARACTER, {
+            sent: { ...intent(null, revision), dispatched: true, inDoubt: true },
+            latest: intent(JSON.stringify(data), revision),
+        });
+        const row = (scope: "chat" | "order", target: string) => ({
+            epoch: server.store.epoch(),
+            scope,
+            target,
+            version: page.journal.nextVersion(),
+        });
+        const text = (text: string): ChatOp => ({ op: "setText", id: "m", text });
+        const chat = { baseRevision: server.chat("c", "a")!.revision, groupId: "group" };
+        const order = { baseRevision: server.order("c")!.revision };
+        const rows = [
+            {
+                ...row("chat", "c\0a"),
+                layers: {
+                    refused: { ops: [text("typed")], create: false, delete: false, reason: "stale" },
+                    pending: { ...chat, ops: [{ op: text(LONG) }] },
+                },
+            },
+            {
+                ...row("order", "c"),
+                layers: {
+                    sent: { ...order, ids: ["b", "a"] },
+                    latest: { ...order, ids: ["a", "b"] },
+                },
+            },
+        ];
+        expect(await writeEntries(page.journal, rows as Parameters<typeof writeEntries>[1])).toEqual([
+            "written",
+            "written",
+        ]);
+        vi.setSystemTime(Date.now() + hours * HOUR);
+        await boot(page);
+        await flush();
+        const targets = page.recoveryDrafts.entries.map(({ target }) => target);
+        expect(targets.sort()).toEqual(listed ? ["c", "c\0a", CHARACTER] : []);
     });
 
     it("lists a change of data that was replaced since", async () => {

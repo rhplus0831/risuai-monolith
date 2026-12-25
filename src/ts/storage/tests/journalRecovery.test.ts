@@ -285,7 +285,7 @@ describe("pending by-id recovery revisions", () => {
     });
 });
 
-describe("chat work older than two days", () => {
+describe("chat work that is not sent again", () => {
     const message = (chatId: string, data: string, rest: Partial<Message> = {}): Message => ({
         chatId,
         role: "user",

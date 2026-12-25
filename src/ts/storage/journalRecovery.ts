@@ -142,9 +142,9 @@ import { reconcileSelection, settings } from "./settingsViews.svelte";
  * before chat/order decisions. A row's decision and draft move precede its installation.
  *
  * A row older than `JOURNAL_ENTRY_TTL_MS` is never sent, since other devices can have moved on for
- * days. The server may hold its work all the same, when only the answer to its save was lost: a row
- * whose changes are there (`recordHolds`, `chatHolds`, `orderHolds`) is settled, any other becomes a
- * draft.
+ * days. Before any row becomes a draft, its changes are looked for in the server's copy, because only
+ * the answer to its save may have been lost. A row whose changes are there (`recordHolds`, `chatHolds`,
+ * `orderHolds`) is settled instead, unless a save that can still arrive would undo them.
  *
  * One 5 s deadline covers src/ts/storage/draftJournal.ts startup, orphan adoption, expiry purge,
  * reads, classification, draft moves and handoff. Installation is synchronous: characters, other
@@ -1010,10 +1010,14 @@ function prepare(entry: RecordEntry, old: boolean): Installation | null {
         }
     }
     const server = heldRecordSnapshot(kind, id);
-    const decision: Decision = old
-        ? { action: recordHolds(entry, server) ? "satisfied" : "draft" }
-        : decideRecordRecovery(entry.layers, server);
-    if (decision.action === "draft") return null;
+    const { sent } = entry.layers;
+    let decision: Decision = old ? { action: "draft" } : decideRecordRecovery(entry.layers, server);
+    if (decision.action === "draft") {
+        // A write without an answer can still arrive while the record is as it was, and undo what is held now.
+        const undecided = !old && sent && sent.value.baseRevision === (server?.revision ?? null);
+        if (undecided || !recordHolds(entry, server)) return null;
+        decision = { action: "satisfied" };
+    }
     const text = decision.action === "replay" ? decision.text : server?.text;
     const value = text != null ? checkedValue(kind, id, text) : undefined;
     return {
@@ -2317,9 +2321,12 @@ export async function recoverJournal(
             ) {
                 const decide = (server: RecoveryChatState): ChatDecision => {
                     try {
-                        return isOld(entry)
-                            ? decideUnsentChatRecovery(entry.layers, server, context.parent)
-                            : decideChatRecovery(entry.layers, server, context);
+                        if (!isOld(entry)) {
+                            const decision = decideChatRecovery(entry.layers, server, context);
+                            // An earlier group without an answer can still arrive, and undo what is held now.
+                            if (decision.action !== "draft" || Object.keys(entry.layers).length > 1) return decision;
+                        }
+                        return decideUnsentChatRecovery(entry.layers, server, context.parent);
                     } catch {
                         return { action: "draft" };
                     }
@@ -2424,11 +2431,15 @@ export async function recoverJournal(
                 continue;
             }
             const parent = membership.has(entry.target) && recoveryId(entry.target);
-            const decision: OrderDecision = isOld(entry)
-                ? { action: parent && orderHolds(entry.layers, server.ids) ? "satisfied" : "draft" }
-                : active
-                  ? decideOrderRecovery(entry.layers, server, membership.get(entry.target) ?? [], parent)
-                  : { action: "draft" };
+            const old = isOld(entry);
+            let decision: OrderDecision =
+                active && !old
+                    ? decideOrderRecovery(entry.layers, server, membership.get(entry.target) ?? [], parent)
+                    : { action: "draft" };
+            // As for a record, an unanswered reorder can still arrive.
+            const undecided = !old && entry.layers.sent?.value.baseRevision === server.revision;
+            if (decision.action === "draft" && parent && !undecided && orderHolds(entry.layers, server.ids))
+                decision = { action: "satisfied" };
             if (decision.action === "draft")
                 moves.push({ epoch, scope: "order", target: entry.target, version: entry.version });
             else recoveredOrders.push({ entry, decision });

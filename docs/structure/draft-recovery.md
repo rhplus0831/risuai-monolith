@@ -111,10 +111,10 @@
   (`replacesChatList`), in `befores` beside its exact ops. Sidecar retention and layer invalidation are documented on
   `beforeValues` and `chatJournal`.
 - Compact wire ops (`patchText`, `patchLore`) use whole values in `journalForms`. An in-flight, requeued or parked
-  resend containing `patchText` projects as `refused`. Boot drafts it because replaying the whole value would bypass the
-  wire preconditions. A `patchLore` resend keeps its op, and boot replays an unsent lore list as the entries it changed
-  (`replayedOp`), so an entry saved elsewhere refuses it. Every unsent op goes out with the
-  [expectation](chat-store.md#by-id-ops) from its `before`.
+  resend containing `patchText` projects as `refused`. Unless the chat holds it, boot drafts it, because replaying the
+  whole value would bypass the wire preconditions. A `patchLore` resend keeps its op, and boot replays an unsent lore
+  list as the entries it changed (`replayedOp`), so an entry saved elsewhere refuses it. Every unsent op goes out with
+  the [expectation](chat-store.md#by-id-ops) from its `before`.
 - Chat/order deltas share the adapter's journal queue and transaction. See `flushJournal` for layer bookkeeping.
 - A lost reorder answer returns the current vector to `latest`. The older attempts used by conflict readback stay in
   `lostOrderAttempts` in memory. See [By-id ops](chat-store.md#by-id-ops) for live reconciliation and
@@ -173,12 +173,13 @@
   reason `write`. So does a chat whose newer pending work could not move to its draft, and a chat or order row that boot
   would not send any more (too old, or another epoch). The other entries are still recovered. Any other whole chat or
   order row that cannot move stops installation.
-- A row's age never deletes it, but a row older than `JOURNAL_ENTRY_TTL_MS` is never sent. `recordHolds`, `chatHolds`
-  and `orderHolds` look for its changes in the server's copy, because only the answer to its save may have been lost. A
-  row whose changes are there is settled, any other becomes a draft. So does a saved value that another device changed
-  again, which the copy cannot tell from an unsaved one.
+- A row's age never deletes it, but a row older than `JOURNAL_ENTRY_TTL_MS` is never sent.
+- Before a row becomes a draft, `recordHolds`, `chatHolds` and `orderHolds` look for its changes in the server's copy,
+  because only the answer to its save may have been lost. A row whose changes are there is settled. A saved value that
+  another device changed again becomes a draft, since the copy cannot tell it from an unsaved one.
 - A settled row is gone for good, so these comparisons never guess. Where a row does not tell what its edit changed (a
-  list or a record without its `before`, a `createSnapshot`), only an equal copy counts.
+  list or a record without its `before`, a `createSnapshot`), only an equal copy counts. Newer work behind a save that
+  can still arrive is not settled either, because that save could undo it.
 - Once recovery has ended (`yieldReserved`), newer work for a target whose row is still reserved takes the row's key and
   moves the row to a recovery draft in the same transaction. The other reserved rows wait for the next boot.
 - A row that needs its chat's whole text is settled after everything else was installed, each chat on its own. Boot
@@ -199,8 +200,8 @@
 - `decideChatOpsRecovery` checks final values for landed by-id work and uses before-values to qualify replay, against
   the revision the whole-chat read installed.
 - Resends preserve original ops, base and id for `retry: true`. Newer pending work must move to a draft first. A pending
-  `selectCandidate` also goes to a draft even on an unchanged chat. Apply reports this click as skipped and leaves the
-  current selection alone.
+  `selectCandidate` also goes to a draft even on an unchanged chat, unless it shows that reroll already. Apply reports
+  this click as skipped and leaves the current selection alone.
 - An installed resend puts its fields, map entries and lore entries in the chat's summary and in a chat that is held or
   loaded at its base revision before the acknowledgement (`showRecoveredFields`), so an edit typed meanwhile starts from
   them. On another revision the older value stays shown, and an edit that [names it](chat-store.md#by-id-ops) conflicts
@@ -317,7 +318,7 @@
 - [`isJournalEligible`](#eligibility) gates every incoming layer; a refusal excludes the layer wholesale rather than
   stripping fields. Layer roles determine intent, while versions only fence writes and removals within a page.
   [Boot recovery](#boot-recovery) replays only safe work from the same epoch and the last two days; other eligible work
-  becomes a draft, never a direct replay.
+  that the server lacks becomes a draft, never a direct replay.
 - Recovery never seeds the server baseline with local intent: `persisted` and the boot cache's captured texts stay
   unchanged.
 
