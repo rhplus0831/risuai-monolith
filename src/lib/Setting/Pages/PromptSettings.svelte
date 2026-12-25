@@ -87,9 +87,13 @@
     function addItem() {
         // Any template takes the place of the preset's own texts, so the first one starts with them.
         const items = editedPreset.promptTemplate ?? textsAsItems();
-        const value = [...items, { ...itemDefaults[newItemType] }];
+        // The texts can bring the wanted section themselves. A second one would send it, or the whole chat, twice.
+        const brought = editedPreset.promptTemplate
+            ? -1
+            : items.findIndex((item) => item.type === newItemType && !("text" in item));
+        const value = brought < 0 ? [...items, { ...itemDefaults[newItemType] }] : items;
         editedPreset.promptTemplate = value;
-        openedItemIndices = new Set([...openedItemIndices, value.length - 1]);
+        openedItemIndices = new Set([...openedItemIndices, brought < 0 ? value.length - 1 : brought]);
     }
 
     /** Removes the block with this identity, wherever it is now; nothing when it or its preset is gone. */

@@ -263,6 +263,24 @@ describe("a template page without items", () => {
         expect(start()).toBeUndefined();
     });
 
+    it.each(["chat", "description", "persona", "lorebook", "authornote"])(
+        "opens the %s section that the preset's own texts bring instead of adding a second one",
+        (type) => {
+            installFlatDatabase({ characters: [], mainPrompt: "Main rules", promptTemplate: undefined });
+            const page = render();
+            const select = [...page.querySelectorAll("label")]
+                .find((label) => label.textContent?.startsWith(language.promptEditor.addByType))!
+                .querySelector("select")!;
+            changeSelect(select, type);
+            page.querySelector<HTMLButtonElement>(`[aria-label="${language.promptEditor.add}"]`)!.click();
+            flushSync();
+            const types = editedPreset.promptTemplate!.map((item) => item.type);
+            expect(types.filter((other) => other === type)).toHaveLength(1);
+            const opened = promptHandles(page).map((handle) => !!handle.parentElement!.querySelector("select"));
+            expect(opened).toEqual(types.map((other) => other === type));
+        },
+    );
+
     it("leaves an emptied template to the person, who can start with the texts again by a button", () => {
         const { page, add, start, press } = open([]);
         press(add);
