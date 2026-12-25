@@ -18,6 +18,8 @@ import { NEXT_DIALOG_GAP_MS } from "src/ts/alertQueue";
 import { discardEditorDraft, editorDrafts } from "src/ts/gui/editorDrafts.svelte";
 import { initHotkey } from "src/ts/hotkey";
 import type { triggerscript } from "../../../../shared/triggers.ts";
+import { characterList } from "src/ts/storage/characterStore.svelte";
+import { settings } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
 import { alertStore, openPersonaList, settingsOpen } from "src/ts/stores.svelte";
 import TriggerV2List from "./TriggerV2List.svelte";
@@ -41,22 +43,50 @@ function click(node: HTMLButtonElement) {
 }
 
 type EditorProps = { value: triggerscript[]; popupEditorContext?: unknown; lowLevelAble?: boolean };
-function openTriggerEditor(...triggers: triggerscript[]) {
-    vi.useFakeTimers();
-    installFlatDatabase({ characters: [] });
-    const header: triggerscript = {
-        comment: "",
-        type: "manual",
-        conditions: [],
-        effect: [{ type: "v2Header", code: "", indent: 0 }],
-    };
-    const props = reactiveProps<EditorProps>({ value: [header, ...triggers] });
+const header: triggerscript = {
+    comment: "",
+    type: "manual",
+    conditions: [],
+    effect: [{ type: "v2Header", code: "", indent: 0 }],
+};
+function mountEditor(props: EditorProps) {
     target = document.createElement("div");
     document.body.append(target);
     instance = mount(TriggerV2List, { target, props });
     flushSync();
     click(button(language.edit)!);
+}
+function openTriggerEditor(...triggers: triggerscript[]) {
+    vi.useFakeTimers();
+    installFlatDatabase({ characters: [] });
+    const props = reactiveProps<EditorProps>({ value: [header, ...triggers] });
+    mountEditor(props);
     return props;
+}
+/**
+ * Opens the editor as the settings do, over a stored record: unlike a row of a plain list, a row removed from it can
+ * no longer be read. Answers a reader of the first trigger's effects.
+ */
+function openStoredTriggerEditor(owner: "character" | "module", trigger: triggerscript) {
+    vi.useFakeTimers();
+    const triggers = () => structuredClone([header, trigger]);
+    installFlatDatabase({
+        characters: [{ chaId: "c", type: "character", name: "C", triggerscript: triggers() }],
+        modules: [{ id: "m", name: "M", description: "", trigger: triggers() }],
+    } as unknown as Parameters<typeof installFlatDatabase>[0]);
+    const record = (owner === "character" ? characterList()[0] : settings.modules[0]) as unknown as {
+        [field: string]: triggerscript[];
+    };
+    const field = owner === "character" ? "triggerscript" : "trigger";
+    mountEditor({
+        get value() {
+            return record[field];
+        },
+        set value(next) {
+            record[field] = next;
+        },
+    });
+    return () => JSON.parse(JSON.stringify(record[field][1].effect)) as triggerscript["effect"];
 }
 
 const effectRows = () => [...document.querySelectorAll<HTMLButtonElement>("button.text-purple-500")];
@@ -782,7 +812,7 @@ const ifRow = { type: "v2If", condition: "=", targetType: "value", target: "1", 
 const loopRow = { type: "v2Loop", indent: 0 } as const;
 const elseRow = (indent: number) => ({ type: "v2Else", indent }) as const;
 const closeRow = (indent: number) => ({ type: "v2EndIndent", indent }) as const;
-it.each<[string, triggerscript["effect"], triggerscript["effect"]]>([
+const blockDeletions: [string, triggerscript["effect"], triggerscript["effect"]][] = [
     [
         "an If with its paired Else, outdenting both bodies",
         [ifRow, note("then", 1), closeRow(1), elseRow(0), note("else", 1), closeRow(1), note("after")],
@@ -798,11 +828,84 @@ it.each<[string, triggerscript["effect"], triggerscript["effect"]]>([
         [ifRow, note("then", 1), closeRow(1), elseRow(1), note("else", 2), closeRow(2), note("after")],
         [note("then"), elseRow(1), note("else", 2), closeRow(2), note("after")],
     ],
-])("deletes %s", async (_, effects, remaining) => {
+];
+it.each(blockDeletions)("deletes %s", async (_, effects, remaining) => {
     const props = openTriggerEditor(noteTrigger("Branch", ...effects));
     click(effectRows()[0]);
     await confirmed(() => press(document.body, "Delete"));
     expect(props.value[1].effect).toEqual(remaining);
+});
+
+describe.each(["character", "module"] as const)("in a trigger of a stored %s", (owner) => {
+    it.each(blockDeletions)("deletes %s", async (_, effects, remaining) => {
+        const stored = openStoredTriggerEditor(owner, noteTrigger("Branch", ...effects));
+        click(effectRows()[0]);
+        await confirmed(() => press(document.body, "Delete"));
+        expect(stored()).toEqual(remaining);
+    });
+
+    it("closes an effect's form once its Delete button removed the effect", async () => {
+        const stored = openStoredTriggerEditor(owner, noteTrigger("Notes", note("A"), note("B")));
+        editFirstEffect();
+        await confirmed(() => click(button("Delete")!));
+        expect(stored()).toEqual([note("B")]);
+        expect(button("Delete")).toBeUndefined();
+    });
+});
+
+/** Rows an older version left when it deleted only the opening row of a block. */
+describe("rows without the row that opened their block", () => {
+    const loopEnd = { ...closeRow(1), endOfLoop: true };
+
+    it.each<[string, triggerscript["effect"], number, triggerscript["effect"]]>([
+        [
+            "the closing row of a loop",
+            [note("before"), note("body", 1), loopEnd, note("after")],
+            2,
+            [note("before"), note("body"), note("after")],
+        ],
+        [
+            "a closing row around a block that is whole",
+            [{ ...ifRow, indent: 1 }, note("then", 2), closeRow(2), note("body", 1), loopEnd, note("after")],
+            4,
+            [ifRow, note("then", 1), closeRow(1), note("body"), note("after")],
+        ],
+        [
+            "a closing row below a block that is whole",
+            [loopRow, note("loop", 1), loopEnd, note("body", 1), loopEnd, note("after")],
+            4,
+            [loopRow, note("loop", 1), loopEnd, note("body"), note("after")],
+        ],
+        [
+            "a closing row inside a block that is whole",
+            [ifRow, note("body", 2), closeRow(2), note("then", 1), closeRow(1)],
+            2,
+            [ifRow, note("body", 1), note("then", 1), closeRow(1)],
+        ],
+        [
+            "an Else",
+            [note("then"), elseRow(0), note("else", 1), closeRow(1), note("after")],
+            1,
+            [note("then"), note("else"), note("after")],
+        ],
+    ])("can be deleted: %s", async (_, effects, index, remaining) => {
+        const stored = openStoredTriggerEditor("character", noteTrigger("Leftover", ...effects));
+        click(effectRows()[index]);
+        await confirmed(() => press(document.body, "Delete"));
+        expect(stored()).toEqual(remaining);
+    });
+
+    it("offers only Remove in the menu of such a closing row, and nothing in that of a block's own", () => {
+        openStoredTriggerEditor("character", noteTrigger("Leftover", loopRow, loopEnd, note("body", 1), loopEnd));
+        const offered = (row: number) => {
+            openMenu(effectRows()[row]);
+            const labels = [language.copy, language.remove, language.paste].filter((label) => button(label));
+            click(document.body as unknown as HTMLButtonElement);
+            return labels;
+        };
+        expect(offered(3)).toEqual([language.remove, language.paste]);
+        expect(offered(1)).toEqual([language.paste]);
+    });
 });
 
 describe("saving an If without its Else", () => {

@@ -189,8 +189,8 @@
     const canDeleteEffect = $derived(
         selectedEffectIndex >= 0 &&
             selectedEffectIndex < selectedEffects.length &&
-            selectedEffect?.type !== "v2EndIndent" &&
-            selectedEffect?.type !== "v2Header",
+            selectedEffect?.type !== "v2Header" &&
+            (selectedEffect?.type !== "v2EndIndent" || isLeftoverClose(selectedEffects, selectedEffectIndex)),
     );
     // A move can touch every member of a block, including a damaged row. Leave those rows removable.
     const canMoveRows = $derived(selectedEffects.every(hasEffectType));
@@ -258,6 +258,19 @@
     const isIf = (type: string) => type === "v2If" || type === "v2IfAdvanced";
     /** Rows a swap with a neighbor must not move: block openers, v2Else, closing rows and the header. */
     const isStructural = (type: string) => opensBlock(type) || type === "v2EndIndent" || type === "v2Header";
+
+    /** Whether the closing row at `index` closes no block: an older version left such rows when it deleted one. */
+    function isLeftoverClose(effects: triggerEffect[], index: number): boolean {
+        const { indent } = effects[index] as triggerEffectV2;
+        const nearest = (effects as triggerEffectV2[])
+            .slice(0, index)
+            .findLast((row) =>
+                row?.type === "v2EndIndent"
+                    ? row.indent === indent
+                    : opensBlock(row?.type) && row.indent === indent - 1,
+            );
+        return !opensBlock(nearest?.type);
+    }
 
     /** Inclusive end of the affected block, including an if's paired else. Malformed pairs refuse edits. */
     function affectedBlockEnd(effects: triggerEffect[], start: number): number | null {
@@ -1755,12 +1768,20 @@
         if (!canDeleteEffect) return;
         const effects = selectedEffects;
         const index = selectedEffectIndex;
-        const [removed] = effects.splice(index, 1);
-        if (opensBlock(removed?.type)) {
+        // Read before it goes: a row removed from a stored character or module can no longer be read.
+        const { type, indent } = (effects[index] ?? {}) as triggerEffectV2;
+        effects.splice(index, 1);
+        if (type === "v2EndIndent") {
+            // The rows it still closed go on without a block, as those inside a deleted block do.
+            for (let i = index - 1; i >= 0; i--) {
+                const row = effects[i] as triggerEffectV2;
+                if (!(row?.indent >= Math.max(indent, 1)) || (row.type === type && row.indent === indent)) break;
+                row.indent -= 1;
+            }
+        } else if (opensBlock(type)) {
             let pointer = index;
-            const indent = (removed as triggerEffectV2).indent;
             // An If owns at most one Else: the row right after its closing row, at its own indent.
-            let mayOwnElse = isIf(removed.type);
+            let mayOwnElse = isIf(type);
             while (pointer < effects.length) {
                 if (
                     effects[pointer]?.type === "v2EndIndent" &&
@@ -2543,7 +2564,7 @@
                     {/if}
 
                     {#if selectMode === 1}
-                        {#if canDeleteEffect && hasEffectType(selectedEffect)}
+                        {#if canDeleteEffect && hasEffectType(selectedEffect) && selectedEffect.type !== "v2EndIndent"}
                             <button
                                 class="text-textcolor2 hover:text-textcolor"
                                 onclick={(e) => {

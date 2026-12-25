@@ -262,6 +262,8 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
   insert on `v2Else` insert first in its body to preserve the If pairing. Alt+Arrow never swaps a structural row
   (`isStructural`), `v2Else` and `v2Header` included. Deleting an If deletes a `v2Else` only when it is paired with it.
   With no effects left, `selectedEffectIndex` resets to `-1`.
+- A stored trigger can hold a closing row whose block is gone. `TriggerV2List.svelte` allows deleting it
+  (`isLeftoverClose`), which outdents the rows it closed.
 - The editor renders `formatEffectDisplay` with `{@html}`. Preserve escaping of stored values and fallback type names
   and numeric indent coercion. Language description templates supply the trusted markup.
 
