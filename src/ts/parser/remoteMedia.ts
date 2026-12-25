@@ -1,14 +1,10 @@
 import { cssAddresses } from "./chatStyleSyntax";
 
 /**
- * Closes the addresses of other servers in rendered content, and opens them again.
- *
- * A browser requests a picture, sound, font or other file as soon as its address is in the page, and a card can have
- * private text filled into that address. So a sanitized tree is closed before it becomes HTML for the page: a stand-in
- * takes the place of each such address, holds it in hex and draws the server's name where a picture goes. Only the
- * live page puts an address back, once the person agreed to its server. Text that is stored or sent is never closed.
- *
- * Nothing here knows about cards. The caller says what may load.
+ * Closes the addresses of other servers in rendered content, and opens them again. A browser requests a file as soon as
+ * its address is in the page, and a card can have private text filled into it. So a stand-in holds the address in hex
+ * and draws the server's name, until the live page puts it back for a server the person agreed to. Stored or sent text
+ * is never closed. The caller says what may load; nothing here knows about cards.
  */
 
 export type RemoteAddress = {
@@ -31,21 +27,14 @@ const standIn = /^data:image\/svg\+xml;held(-frame)?=([\da-f]*),/;
 const percentDecoded = (text: string) =>
     text.replace(/%([\da-f]{2})/gi, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)));
 
-/** A `data:` address's header and its body as Latin-1 text, both ways where the header mentions base64. */
+/** A `data:` address's header and its body as Latin-1 text, both ways where the header mentions base64 of any kind. */
 function readData({ pathname, search }: URL, length = Infinity): { type: string; texts: string[] } {
     const address = pathname + search;
-    const comma = address.indexOf(",");
-    if (comma < 0) return { type: percentDecoded(address), texts: [] };
-    const type = percentDecoded(address.slice(0, comma));
-    const text = percentDecoded(address.slice(comma + 1, comma + 1 + length));
-    if (!/;\s*base64/i.test(type)) return { type, texts: [text] };
-    const encoded = text.replace(/\s/g, "");
-    try {
-        // A cut body ends inside a group of four characters.
-        return { type, texts: [text, atob(length === Infinity ? encoded : encoded.slice(0, encoded.length & ~3))] };
-    } catch {
-        return { type, texts: [text] };
-    }
+    const body = address.split(",", 1)[0].length + 1;
+    const type = percentDecoded(address.slice(0, body - 1));
+    const texts = [percentDecoded(address.slice(body, body + length))];
+    if (/;\s*base64/i.test(type)) texts.push(Buffer.from(texts[0], "base64").toString("latin1"));
+    return { type, texts };
 }
 
 /** A `data:` playlist (HLS) names further files, and a browser that plays it requests them by itself. */
@@ -55,9 +44,8 @@ export function isDataPlaylist(url: URL): boolean {
 }
 
 /**
- * A `data:` document of which a part is used (`filter: url(data:...#blur)`) can load files itself, which a picture
- * cannot. So it may name no address but the SVG namespaces, and nothing in it may spell one in another way: with
- * references, escapes, another encoding, or markup that cuts the text of a style sheet in two.
+ * A `data:` document of which a part is used (`filter: url(data:...#blur)`) can load files itself, unlike a picture. So
+ * it may hold no address but the SVG namespaces, nor a reference, escape, encoding or cut that could spell one.
  */
 function namesFiles(url: URL): boolean {
     if (!url.hash) return false;
@@ -207,19 +195,15 @@ function box(server: string) {
     );
 }
 
-/**
- * Closes every address in an inert tree that is not this app's own and that `mayLoad` does not let through. Returns
- * whether there was one.
- */
-export function closeRemoteMedia(root: ParentNode, mayLoad: MayLoad): boolean {
-    const changed = changeAddresses(root, (value, place) => {
+/** Closes every address in an inert tree that is not this app's own and that `mayLoad` does not let through. */
+export function closeRemoteMedia(root: ParentNode, mayLoad: MayLoad) {
+    changeAddresses(root, (value, place) => {
         const address = value === undefined ? "never" : readAddress(value, place);
         if (address === "own" || (address !== "never" && mayLoad(address))) return undefined;
         const held = Buffer.from(value ?? "").toString("hex");
         const drawing = place.picture ? box(address === "never" ? "?" : address.server) : "";
         return `data:image/svg+xml;held${place.frame ? "-frame" : ""}=${held},${drawing}`;
     });
-    return changed.length > 0;
 }
 
 /** Puts an address back where `mayLoad` lets it through now, and notes one example for each other server. */

@@ -83,6 +83,9 @@ const ways: Record<string, string> = {
     "a playlist by its text": `<video src="data:video/mp4;base64,${btoa(`#EXTM3U\n${far}`)}"></video>`,
     "a document used for a part of it": filter(`<feImage href="${far}"/>`),
     "a document in base64": filter(`<feImage href="${far}"/>`, base64),
+    "a document in base64 for web addresses": filter(`<feImage href="${far}"/><!--????-->`, (svg) =>
+        base64(svg).replace(/[^,]*$/, (body) => body.replaceAll("+", "-").replaceAll("/", "_")),
+    ),
     "a document with a reference": filter(`<feImage href="&#104;ttps://far.example/leak"/>`),
     "a document with an escape": filter(`<feImage style="mask:url(\\68ttps://far.example/leak)"/>`),
     "a document with a cut address": filter(`<style>a{fill:url(ht<!---->tps://far.example/leak)}</style>`),
