@@ -4,6 +4,7 @@ import { normalizeOpenAITTSBaseURL } from "../../../../shared/auxTargets.ts";
 import { shortenMcpAddress } from "../../../../shared/logRedaction.ts";
 import { isJsonData } from "../../../../shared/mutationValidation.ts";
 import { settings } from "../../storage/settingsViews.svelte";
+import { textInQuestion } from "./permissionIdentity";
 
 type Fields = Record<string, any>;
 type RecordKind = "character" | "module" | "persona";
@@ -21,16 +22,13 @@ type Guard = {
     scripts?: true;
 };
 
-/** A plugin chooses names and addresses: none may look like the rest of the question or push it out of sight. */
-const short = (text: string, length = 100) => text.replace(/\s+/g, " ").slice(0, length);
-
 /** As the network reads it, so look-alike letters and a user name do not hide the server. */
 function plainAddress(address: string): string {
     try {
         const { origin, pathname } = new URL(address);
-        return short(origin === "null" ? address : origin + pathname, 300);
+        return textInQuestion(origin === "null" ? address : origin + pathname, 300);
     } catch {
-        return short(address, 300);
+        return textInQuestion(address, 300);
     }
 }
 
@@ -53,7 +51,11 @@ const guards: Record<string, Guard> = {
         },
         text: (name, config) => {
             const key = settings.credentials?.find(({ id }) => id === config.credentialId);
-            return language.pluginGuardedVoice(name, plainAddress(speechAddress(config)), key && short(key.name));
+            return language.pluginGuardedVoice(
+                name,
+                plainAddress(speechAddress(config)),
+                key && textInQuestion(key.name),
+            );
         },
         undo: (config, { baseURL, credentialId, enabled }) => ({ ...config, baseURL, credentialId, enabled }),
     },
@@ -98,7 +100,7 @@ export function guardedChanges(kind: RecordKind, record: Fields, stored?: Fields
         return {
             what: `${kind} ${typeof id === "string" && id ? id : JSON.stringify(record.name)}.${path}`,
             value: scripts ? "" : JSON.stringify(wanted),
-            text: text(short(String(stored?.name ?? record.name ?? "")), value),
+            text: text(textInQuestion(stored?.name ?? record.name ?? ""), value),
             undo: () => {
                 if (kind === "persona") record.embeddedModule = { ...record.embeddedModule };
                 part(record)![field] = undo ? undo(value, before ?? {}) : before;

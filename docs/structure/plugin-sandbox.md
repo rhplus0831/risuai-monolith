@@ -33,8 +33,9 @@ Start with the module headers and export comments under `src/ts/plugins/`.
   orphan grants.
 - `src/ts/plugins/apiV3/runtime.ts` exposes `loadV3Runtime`, `loadedV3Runtime`, `registerV3Runtime`,
   `hasRunningV3Plugins` and permission wrappers. See `apiV3/providerMeta.ts` for `customV3ProviderMetaStore`.
-- `src/ts/plugins/apiV3/permissionIdentity.ts` defines `pluginPermissions`, `permissionTimeKeys` and
-  `cleanPluginPermissionGrants`. `src/ts/plugins/apiV3/permissionStore.ts` owns grants, `allowPluginPrivateNetwork`,
+- `src/ts/plugins/apiV3/permissionIdentity.ts` defines `pluginPermissions`, `permissionTimeKeys`,
+  `cleanPluginPermissionGrants` and `textInQuestion`, which a name that a plugin chose passes before a question shows it
+  in quotes. `src/ts/plugins/apiV3/permissionStore.ts` owns grants, `allowPluginPrivateNetwork`,
   `setAllowPluginPrivateNetwork` and `onPluginPrivateNetworkChange`.
 - `src/ts/plugins/pluginHooks.ts` holds live `pluginHooks`, `clearPluginHooks`, `customProviderStore` and `jobHooks`.
   `src/ts/plugins/jobChatInstances.ts` connects `src/ts/process/serverCommands.ts` to

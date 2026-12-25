@@ -1258,13 +1258,13 @@ export const languageKorean = {
         `플러그인 "${plugin}"이(가) 따로 동의가 필요한 변경을 하려고 합니다.\n\n${changes}\n\n허용할까요? NO를 누르면 이 변경만 빼고 저장합니다.`,
     pluginGuardedMore: (count: number) => `그 외 ${count}개는 이어서 묻습니다.`,
     pluginGuardedVoice: (name: string, address: string, key?: string) =>
-        `${name}: 음성(TTS)으로 읽을 텍스트${key === undefined ? "" : `와 저장된 키 "${key}"`}을(를) ${address}(으)로 보내기`,
+        `"${name}": 음성(TTS)으로 읽을 텍스트${key === undefined ? "" : `와 저장된 키 "${key}"`}을(를) ${address}(으)로 보내기`,
     pluginGuardedLowLevel: (name: string) =>
-        `${name}: 저수준 접근(Low Level Access) 켜기. 켜면 스크립트가 요청을 보내고 AI 모델을 사용할 수 있습니다.`,
+        `"${name}": 저수준 접근(Low Level Access) 켜기. 켜면 스크립트가 요청을 보내고 AI 모델을 사용할 수 있습니다.`,
     pluginGuardedTools: (name: string, address: string) =>
-        `${name}: 도구 서버 ${address} 추가. 추가하면 AI가 그 도구를 사용할 수 있습니다.`,
+        `"${name}": 도구 서버 ${address} 추가. 추가하면 AI가 그 도구를 사용할 수 있습니다.`,
     pluginGuardedScripts: (name: string) =>
-        `${name}: 스크립트 변경. 저수준 접근(Low Level Access)이 켜져 있어 스크립트가 요청을 보내고 AI 모델을 사용할 수 있습니다.`,
+        `"${name}": 스크립트 변경. 저수준 접근(Low Level Access)이 켜져 있어 스크립트가 요청을 보내고 AI 모델을 사용할 수 있습니다.`,
     pluginGuardedLeftOut: '플러그인 "{name}"이(가) 하려던 변경 중 따로 동의가 필요한 것은 빼고 저장했습니다.',
     pluginImportSavePending:
         "플러그인 저장이 끝나기를 기다리는 중입니다. 저장이 완료되면 페이지를 새로고침해야 새 버전이 실행됩니다.",
@@ -4990,20 +4990,22 @@ export const languageKorean = {
         noEffect:
             "이 템플릿에서는 적용되지 않습니다. 템플릿에 로어북이 채팅과 동적 구간 앞에 하나만 있고, 동적 구간 카드가 존재하며, 캐시 포인트가 없어야 합니다.",
     },
-    fetchLogConsent: "플러그인 {}에서 요청 로그를 열람하려고 합니다. 민감한 정보가 포함될 수 있습니다.\n\n허용할까요?",
-    getFullDatabaseConsent: "플러그인 {}에서 캐릭터, 채팅, 로어북, 저장된 번역, 설정을 읽으려고 합니다.\n\n허용할까요?",
-    dbWriteConsent: "플러그인 {}에서 캐릭터, 채팅, 모듈, 설정 등 데이터베이스를 수정하려고 합니다.\n\n허용할까요?",
+    fetchLogConsent:
+        '플러그인 "{}"에서 요청 로그를 열람하려고 합니다. 민감한 정보가 포함될 수 있습니다.\n\n허용할까요?',
+    getFullDatabaseConsent:
+        '플러그인 "{}"에서 캐릭터, 채팅, 로어북, 저장된 번역, 설정을 읽으려고 합니다.\n\n허용할까요?',
+    dbWriteConsent: '플러그인 "{}"에서 캐릭터, 채팅, 모듈, 설정 등 데이터베이스를 수정하려고 합니다.\n\n허용할까요?',
     mainDomAccessConsent:
-        "플러그인 {}에서 메인 화면 DOM(Document)에 직접 접근하려고 합니다. 보안상 위험할 수 있습니다.\n\n허용할까요?",
+        '플러그인 "{}"에서 메인 화면 DOM(Document)에 직접 접근하려고 합니다. 보안상 위험할 수 있습니다.\n\n허용할까요?',
     replacerPermissionConsent:
-        "플러그인 {}에서 메시지와 답변, AI에 보내는 요청, 음성(TTS)으로 읽는 텍스트를 읽고 변경하려고 합니다.\n\n허용할까요?",
+        '플러그인 "{}"에서 메시지와 답변, AI에 보내는 요청, 음성(TTS)으로 읽는 텍스트를 읽고 변경하려고 합니다.\n\n허용할까요?',
     providerPermissionConsent:
-        "플러그인 {}에서 AI 모델 제공자로 동작해 외부 API 요청을 보내려고 합니다.\n\n허용할까요?",
-    inlayPermissionConsent: "플러그인 {}에서 첨부된 인레이 미디어 파일을 읽거나 수정하려고 합니다.\n\n허용할까요?",
+        '플러그인 "{}"에서 AI 모델 제공자로 동작해 외부 API 요청을 보내려고 합니다.\n\n허용할까요?',
+    inlayPermissionConsent: '플러그인 "{}"에서 첨부된 인레이 미디어 파일을 읽거나 수정하려고 합니다.\n\n허용할까요?',
     sendChatConsent:
-        "플러그인 {}에서 사용자를 대신해 채팅 메시지를 보내려고 합니다. 실제 AI 응답 요청이 발생합니다.\n\n허용할까요?",
+        '플러그인 "{}"에서 사용자를 대신해 채팅 메시지를 보내려고 합니다. 실제 AI 응답 요청이 발생합니다.\n\n허용할까요?',
     globalStyleConsent:
-        "플러그인 {}에서 채팅 패널 스타일을 앱 전체에 적용하려고 합니다. 앱 전체의 모양이 바뀔 수 있습니다.\n\nNO를 누르면 스타일 없이 패널만 표시됩니다. 허용할까요?",
+        '플러그인 "{}"에서 채팅 패널 스타일을 앱 전체에 적용하려고 합니다. 앱 전체의 모양이 바뀔 수 있습니다.\n\nNO를 누르면 스타일 없이 패널만 표시됩니다. 허용할까요?',
     createFolderOnBranch: "채팅 분기 시 자동으로 폴더 생성",
     goToChat: "채팅으로 이동",
     duplicatePluginFoundUpdateIt: "같은 이름의 플러그인이 이미 설치되어 있습니다. 기존 플러그인을 업데이트할까요?",

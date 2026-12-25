@@ -248,7 +248,12 @@ import { canNameFileServer, MAX_FILE_SERVERS } from "./pluginFramePolicy";
 import { guardedChanges, type GuardedChange } from "./pluginGuardedWrites";
 import { customV3ProviderMetaStore } from "./providerMeta";
 import { registerV3Runtime } from "./runtime";
-import { cleanPluginPermissionGrants, permissionTimeKeys, pluginPermissions } from "./permissionIdentity";
+import {
+    cleanPluginPermissionGrants,
+    permissionTimeKeys,
+    pluginPermissions,
+    textInQuestion,
+} from "./permissionIdentity";
 import { LLMFlags, LLMFormat, LLMProvider, LLMTokenizer, type LLMModel } from "src/ts/model/types";
 import { sendChat as processSendChat } from "src/ts/process/index.svelte";
 import { isChatBusy } from "src/ts/process/chatStatus.svelte";
@@ -1349,7 +1354,7 @@ export async function reviewPluginPermissions(
     ].map((key) => key.slice(key.indexOf("_") + 1));
     const permissions = [...new Set([...pluginPermissions, ...servers])];
     const message =
-        language.pluginPermissionsReview.replace("{name}", plugin.displayName ?? name) +
+        language.pluginPermissionsReview.replace("{name}", () => textInQuestion(plugin.displayName ?? name)) +
         (permissions.some(carriedOver) ? `\n\n${language.pluginPermissionsCarriedOver}` : "") +
         (installing ? `\n\n${language.pluginPermissionsInstallNote}` : "") +
         `\n\n${language.pluginPermissionLimits}`;
@@ -1501,12 +1506,18 @@ const getPluginPermission = (
     mode: ConsentMode,
 ): Promise<boolean> => {
     if (!Object.hasOwn(permissionConsentTexts, permissionDesc)) return Promise.resolve(false);
-    const prompt = () => permissionConsentTexts[permissionDesc]().replace("{}", plugin.name);
+    const prompt = () => permissionConsentTexts[permissionDesc]().replace("{}", () => textInQuestion(plugin.name));
     return checkPluginConsent(plugin, permissionDesc, prompt, reconfirm, mode);
 };
 
 const getPluginFetchPermission = (plugin: PluginIdentity, host: string, mode: ConsentMode): Promise<boolean> =>
-    checkPluginConsent(plugin, `fetch_${host}`, () => language.pluginFetchConsent(plugin.name, host), false, mode);
+    checkPluginConsent(
+        plugin,
+        `fetch_${host}`,
+        () => language.pluginFetchConsent(textInQuestion(plugin.name), host),
+        false,
+        mode,
+    );
 
 /**
  * A check that opens no prompt: the page's answer when there is one, else whether the script holds a
@@ -1687,7 +1698,7 @@ const askGuardedChanges = async (plugin: PluginIdentity, mode: ConsentMode, list
         const shown = changes.slice(0, 8);
         const lines = shown.map((change) => `- ${change.text}`);
         if (changes.length > shown.length) lines.push(language.pluginGuardedMore(changes.length - shown.length));
-        const prompt = language.pluginGuardedConsent(plugin.name, lines.join("\n"));
+        const prompt = language.pluginGuardedConsent(textInQuestion(plugin.name), lines.join("\n"));
         const keys = changes.map(keyOf);
         const reply = await confirmPluginConsent(plugin.name, prompt, keys, isCurrent, () => open().length === 0);
         if (!isCurrent() || reply === "saved") return;

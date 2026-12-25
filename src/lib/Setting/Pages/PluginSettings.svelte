@@ -31,6 +31,7 @@
     import TextAreaInput from "src/lib/UI/GUI/TextAreaInput.svelte";
     import { hotReloadPluginFiles } from "src/ts/plugins/apiV3/developMode";
     import { safeBootOff } from "src/ts/safeBoot";
+    import { textInQuestion } from "src/ts/plugins/apiV3/permissionIdentity";
     import { resetPluginPermissions, reviewPluginPermissions } from "src/ts/plugins/apiV3/runtime";
     import {
         allowPluginPrivateNetwork,
@@ -362,7 +363,8 @@
         if (pluginAllowsLegacyUnsafeWrites(plugin) || confirmingUnsafeWrites.has(target.row)) return;
         confirmingUnsafeWrites.add(target.row);
         try {
-            if (!(await alertConfirm(language.pluginAllowLegacyUnsafeWritesConfirm.replace("{name}", target.name))))
+            const name = textInQuestion(target.name);
+            if (!(await alertConfirm(language.pluginAllowLegacyUnsafeWritesConfirm.replace("{name}", () => name))))
                 return;
             const current = resolvePlugin(target);
             if (current?.version === "3.0") current.allowLegacyUnsafeWrites = true;
@@ -601,9 +603,8 @@
                         try {
                             if (
                                 await alertConfirm(
-                                    language.pluginResetPermissionsConfirm.replace(
-                                        "{name}",
-                                        plugin.displayName ?? name,
+                                    language.pluginResetPermissionsConfirm.replace("{name}", () =>
+                                        textInQuestion(plugin.displayName ?? name),
                                     ),
                                 )
                             ) {
@@ -634,7 +635,7 @@
                         changingPermissions = true;
                         try {
                             const removal = await alertConfirmWithCheckbox(
-                                language.removeConfirm + (plugin.displayName ?? name),
+                                language.removeConfirm + textInQuestion(plugin.displayName ?? name),
                                 language.pluginRemoveStoredData,
                             );
                             if (!removal.confirmed) return;

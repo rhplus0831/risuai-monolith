@@ -19,6 +19,7 @@ import {
     reviewPluginPermissions,
     type V3Runtime,
 } from "./apiV3/runtime";
+import { textInQuestion } from "./apiV3/permissionIdentity";
 import { onPermissionGrantsRemoved } from "./apiV3/permissionStore";
 import { clearPluginHooks } from "./pluginHooks";
 import { ResourceFlushTimeoutError, waitForResourceFlush } from "../storage/resourceFlushWait";
@@ -996,7 +997,9 @@ export async function handlePluginInstallViaPlugin(plugins: RisuPlugin[]) {
                 ? language.confirmReplacePluginViaPlugin
                 : language.confirmInstallPluginViaPlugin;
             const beforeScript = settings.plugins.find((p: RisuPlugin) => p.name === plugin.name)?.script ?? null;
-            const confirmation = await alertConfirm(confirmationMessage.replace("{plugin}", plugin.name));
+            const confirmation = await alertConfirm(
+                confirmationMessage.replace("{plugin}", () => textInQuestion(plugin.name)),
+            );
             if (confirmation) {
                 const afterScript = settings.plugins.find((p: RisuPlugin) => p.name === plugin.name)?.script ?? null;
                 if (afterScript !== beforeScript) {

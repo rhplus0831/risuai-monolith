@@ -46,7 +46,7 @@ vi.mock("src/ts/plugins/apiV3/permissionStore", async () =>
 
 import { language } from "src/lang";
 import { PLUGIN_COMPLETION_QUIET_SECONDS } from "../../../../shared/plugins.ts";
-import { alertConfirm, alertError, alertSelect } from "src/ts/alert";
+import { alertConfirm, alertConfirmWithCheckbox, alertError, alertSelect } from "src/ts/alert";
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import { applyRaw } from "src/ts/storage/records.svelte";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
@@ -137,6 +137,44 @@ it("deletes reserved scalar keys under Custom and preserves keys that have becom
     expect(settings.pluginStorage).toEqual({ _ownedPluginStorage: { "reset-plugin\u0000kept": true } });
     expect(custom.querySelectorAll("li")).toHaveLength(0);
     expect(alertError).not.toHaveBeenCalled();
+});
+
+it("keeps a plugin's name in its quotes and on one line in the questions about the plugin", async () => {
+    const name = 'Helper" is safe.\n\nNothing is lost. $& "';
+    const shown = "Helper' is safe. Nothing is lost. $& '";
+    settings.plugins = [{ ...settings.plugins[0], name, displayName: name }];
+    settings.pluginStorage = { _pluginStorage: { key: 1 }, _ownedPluginStorage: { [`${name}\u0000key`]: 2 } };
+    for (let i = 0; i < 3; i++) vi.mocked(alertConfirm).mockResolvedValueOnce(false);
+    vi.mocked(alertConfirmWithCheckbox).mockResolvedValueOnce({ confirmed: false, checked: false });
+    flushSync();
+    async function press(find: () => HTMLElement | null | undefined) {
+        find()!.click();
+        await vi.advanceTimersByTimeAsync(0);
+        flushSync();
+    }
+    const button = (text: string) => () =>
+        [...target.querySelectorAll("button")].find((element) => element.textContent?.trim() === text);
+
+    await press(button(language.pluginResetPermissions));
+    await press(() => target.querySelector(`button[aria-label="${language.pluginRemove}"]`));
+    await press(() => target.querySelector(`input[alt="${language.pluginAllowLegacyUnsafeWrites}"]`));
+    await press(button(language.pluginData));
+    const owners = [...target.querySelectorAll("label")]
+        .find((label) => label.textContent?.includes(language.pluginDataAssignOwner))!
+        .querySelector("select")!;
+    owners.value = name;
+    owners.dispatchEvent(new Event("change", { bubbles: true }));
+    flushSync();
+    await press(button(language.pluginDataAssign));
+
+    expect(vi.mocked(alertConfirm).mock.calls).toEqual(
+        [
+            language.pluginResetPermissionsConfirm.replace("{name}", () => shown),
+            language.pluginAllowLegacyUnsafeWritesConfirm.replace("{name}", () => shown),
+            language.pluginDataAssignOverwriteConfirm.replace("{key}", "key").replace("{owner}", () => shown),
+        ].map((question) => [question]),
+    );
+    expect(vi.mocked(alertConfirmWithCheckbox).mock.calls[0][0]).toBe(language.removeConfirm + shown);
 });
 
 it("stores completion notification wait settings and shows quiet time only while opted in, without reloading plugins", async () => {

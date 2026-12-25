@@ -3,6 +3,7 @@
     import { language } from "src/lang";
     import { alertConfirm, alertError } from "src/ts/alert";
     import { SafeLocalStorage } from "src/ts/plugins/pluginSafeClass";
+    import { textInQuestion } from "src/ts/plugins/apiV3/permissionIdentity";
     import { removeOrphanPluginPermissionGrants } from "src/ts/plugins/apiV3/runtime";
     import { settings } from "src/ts/storage/settingsViews.svelte";
     import {
@@ -172,7 +173,9 @@
             if (
                 hasOwnedPluginStorageItem(target, key) &&
                 !(await alertConfirm(
-                    language.pluginDataAssignOverwriteConfirm.replace("{owner}", target).replace("{key}", key),
+                    language.pluginDataAssignOverwriteConfirm
+                        .replace("{owner}", () => textInQuestion(target))
+                        .replace("{key}", () => key),
                 ))
             )
                 return;

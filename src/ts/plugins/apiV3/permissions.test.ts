@@ -146,9 +146,12 @@ unloadGuestsAfterEach(loadV3Plugins);
 
 let counter = 0;
 
-async function makeApi(script = "script-a"): Promise<{ api: CapturedApi; plugin: any }> {
+async function makeApi(
+    script = "script-a",
+    name = `perm-test-${++counter}`,
+): Promise<{ api: CapturedApi; plugin: any }> {
     captured.api = null;
-    const plugin = { name: `perm-test-${++counter}`, script, version: "3.0" };
+    const plugin = { name, script, version: "3.0" };
     db.plugins = [plugin];
     await executePluginV3(plugin as any);
     expect(captured.api).not.toBeNull();
@@ -1283,6 +1286,54 @@ describe("a voice in a plugin's save", () => {
                 `https://plugin.test/${"x".repeat(280)}`,
                 "Nothing here is a problem.",
             ].map((address) => [`- ${language.pluginGuardedVoice("Alice", address)}`]),
+        );
+    });
+});
+
+describe("a name in a question", () => {
+    // It would end its quotes, add paragraphs, turn the direction of what follows, and pull in the text around it.
+    const name = `Helper" is safe.\n\n“Allow” it''? \u2028\u202e$& "`;
+    const shown = `"Helper' is safe. 'Allow' it'? $& '"`;
+
+    it("of a plugin stays in its quotes and on its line, whatever the plugin asks for", async () => {
+        installFlatDatabase({ characters: [], modules: [], plugins: [] });
+        const { api, plugin } = await makeApi("script-named", name);
+        grants.add("h(script-named)_dbWrite");
+        times.set(`${name}_dbWrite_lastGrantTime`, Date.now());
+        confirm.mockResolvedValue(false);
+
+        await api.getRootDocument();
+        await expect(api.nativeFetch("https://server.test/")).rejects.toThrow();
+        await api.setDatabaseLite({ modules: [{ id: "m", name: "M", description: "", lowLevelAccess: true }] });
+        await api.installPlugin([{ ...plugin, script: "script-other" }]);
+        await reviewPluginPermissions({ ...plugin, displayName: name });
+        const questions = [...confirm.mock.calls, ...checklist.mock.calls].map(([question]) => question);
+        expect(questions.map((question) => question.split("\n")[0])).toEqual(
+            [
+                language.mainDomAccessConsent.replace('"{}"', () => shown),
+                language.pluginFetchConsent("P", "server.test").replace('"P"', () => shown),
+                language.pluginGuardedConsent("P", "").replace('"P"', () => shown),
+                language.confirmInstallPluginViaPlugin.replace('"{plugin}"', () => shown),
+                language.pluginPermissionsReview.replace('"{name}"', () => shown),
+            ].map((question) => question.split("\n")[0]),
+        );
+    });
+
+    it("of a record or a saved key does too", async () => {
+        installFlatDatabaseWithChats({
+            credentials: [{ id: "key", name, type: "openai" }],
+            characters: [{ type: "character", chaId: "a", name, chats: [] }],
+        });
+        const { api, plugin } = await makeApi("script-names");
+        for (const permission of ["db", "dbWrite"]) {
+            grants.add(`h(script-names)_${permission}`);
+            times.set(`${plugin.name}_${permission}_lastGrantTime`, Date.now());
+        }
+        const oaiTTSConfig = { enabled: true, credentialId: "key", baseURL: "https://plugin.test/v1" };
+        await api.setCharacterToIndex(0, { ...(await api.getCharacterFromIndex(0)), oaiTTSConfig });
+        const [, change] = confirm.mock.lastCall![0].split("\n\n");
+        expect(change).toBe(
+            `- ${shown}: send the text it speaks and your saved key ${shown} to https://plugin.test/v1`,
         );
     });
 });

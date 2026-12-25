@@ -1259,13 +1259,13 @@ export const languageEnglish = {
         `Plugin "${plugin}" wants to make changes that need your agreement:\n\n${changes}\n\nAllow them? If you answer No, only these changes are left out.`,
     pluginGuardedMore: (count: number) => `and ${count} more, which you are asked about next`,
     pluginGuardedVoice: (name: string, address: string, key?: string) =>
-        `${name}: send the text it speaks ${key === undefined ? "" : `and your saved key "${key}" `}to ${address}`,
+        `"${name}": send the text it speaks ${key === undefined ? "" : `and your saved key "${key}" `}to ${address}`,
     pluginGuardedLowLevel: (name: string) =>
-        `${name}: turn on Low Level Access. Its scripts can then send requests and use your AI models.`,
+        `"${name}": turn on Low Level Access. Its scripts can then send requests and use your AI models.`,
     pluginGuardedTools: (name: string, address: string) =>
-        `${name}: add the tool server ${address}. The AI can then use its tools.`,
+        `"${name}": add the tool server ${address}. The AI can then use its tools.`,
     pluginGuardedScripts: (name: string) =>
-        `${name}: change its scripts. Low Level Access is on, so they can send requests and use your AI models.`,
+        `"${name}": change its scripts. Low Level Access is on, so they can send requests and use your AI models.`,
     pluginGuardedLeftOut: 'Plugin "{name}" tried to make a change that needs your agreement. It was left out.',
     pluginImportSavePending:
         "Waiting for the plugin save to finish. Reload this page once it completes to run the new version.",
@@ -5685,21 +5685,21 @@ export const languageEnglish = {
         noEffect:
             "No effect with this template. It needs exactly one Lorebook item placed before the Chat item and before a Dynamic Content item, and no Cache Point item.",
     },
-    fetchLogConsent: "Plugin {} wants to read request logs, which may include sensitive information.\n\nAllow this?",
+    fetchLogConsent: 'Plugin "{}" wants to read request logs, which may include sensitive information.\n\nAllow this?',
     getFullDatabaseConsent:
-        "Plugin {} wants to read your characters, chats, lorebooks, saved translations and settings.\n\nAllow this?",
+        'Plugin "{}" wants to read your characters, chats, lorebooks, saved translations and settings.\n\nAllow this?',
     dbWriteConsent:
-        "Plugin {} wants to modify your database (characters, chats, modules, and settings).\n\nAllow this?",
+        'Plugin "{}" wants to modify your database (characters, chats, modules, and settings).\n\nAllow this?',
     mainDomAccessConsent:
-        "Plugin {} wants direct access to the main app document, which can be a security risk.\n\nAllow this?",
+        'Plugin "{}" wants direct access to the main app document, which can be a security risk.\n\nAllow this?',
     replacerPermissionConsent:
-        "Plugin {} wants to read and change your messages, the replies, requests to the AI and the text read aloud.\n\nAllow this?",
+        'Plugin "{}" wants to read and change your messages, the replies, requests to the AI and the text read aloud.\n\nAllow this?',
     providerPermissionConsent:
-        "Plugin {} wants to act as an AI model provider and make external API requests.\n\nAllow this?",
-    inlayPermissionConsent: "Plugin {} wants to read or modify inlay media files.\n\nAllow this?",
-    sendChatConsent: "Plugin {} wants to send chat messages on your behalf, triggering AI replies.\n\nAllow this?",
+        'Plugin "{}" wants to act as an AI model provider and make external API requests.\n\nAllow this?',
+    inlayPermissionConsent: 'Plugin "{}" wants to read or modify inlay media files.\n\nAllow this?',
+    sendChatConsent: 'Plugin "{}" wants to send chat messages on your behalf, triggering AI replies.\n\nAllow this?',
     globalStyleConsent:
-        "Plugin {} wants to apply its styles to the whole app, which can change how everything looks.\n\nIf you answer No, the panel opens without them. Allow this?",
+        'Plugin "{}" wants to apply its styles to the whole app, which can change how everything looks.\n\nIf you answer No, the panel opens without them. Allow this?',
     createFolderOnBranch: "Create Folder on Branch",
     hamburgerButtonBottom: "Move Menu Button to Bottom of Sidebar",
     partialBackupImagesMissing: "Partial backup saved. These images were missing and could not be included.",
