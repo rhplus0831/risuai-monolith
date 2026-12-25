@@ -557,7 +557,7 @@ describe("translateProtectingLines", () => {
                     { steps, sourceText, to: "ko", from: "en", translatorNote: "", group },
                     async ({ messages }) => {
                         prompts.push(messages[0].content);
-                        return answers[prompts.length - 1];
+                        return answers[prompts.length - 1] ?? "an unexpected request";
                     },
                 ),
             );
@@ -594,6 +594,34 @@ describe("translateProtectingLines", () => {
             const { prompts, result } = translate("one\n\ntwo\n\nthree", [cutOff(marked(["ONE"])), cutOff("TW")]);
             await expect(result).rejects.toBe(limit);
             expect(prompts).toEqual([`T ${marked(["one", "two", "three"])}`, "T two"]);
+        });
+
+        describe("in a step that writes notes on the text", () => {
+            const steps = [
+                step({ id: "a", prompt: "Notes {{slot::content}}", outputKey: "notes" }),
+                step({ id: "b", prompt: "T {{slot::content}} | {{slot::out::notes}}" }),
+            ];
+            const group = marked(["one", "two"]);
+
+            it("goes on with a group's cut off notes, which hold no paragraph", async () => {
+                const answers = [cutOff("Names: Ir"), marked(["ONE", "TWO"])];
+                const { prompts, result } = translate("one\n\ntwo", answers, steps);
+                await expect(result).resolves.toBe("ONE\n\nTWO");
+                expect(prompts).toEqual([`Notes ${group}`, `T ${group} | Names: Ir`]);
+            });
+
+            it("requests every paragraph of the group when no notes were left", async () => {
+                const answers = [cutOff("<think>Names: Ir"), "n1", "ONE", "n2", "TWO"];
+                const { prompts, result } = translate("one\n\ntwo", answers, steps);
+                await expect(result).resolves.toBe("ONE\n\nTWO");
+                expect(prompts).toEqual([`Notes ${group}`, "Notes one", "T one | n1", "Notes two", "T two | n2"]);
+            });
+
+            it("ends the run at cut off notes on a single paragraph, with the error of their answer", async () => {
+                const { prompts, result } = translate("one", [cutOff("Names: Ir")], steps);
+                await expect(result).rejects.toBe(limit);
+                expect(prompts).toEqual(["Notes one"]);
+            });
         });
 
         it("gives the later steps only the paragraphs of the group that are complete so far", async () => {

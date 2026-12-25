@@ -430,6 +430,28 @@ describe("createTranslationRunner over a fake request layer", () => {
         ]);
     });
 
+    it("translates a group with one request per step when the first step's notes on it were cut off", async () => {
+        const { runner } = build();
+        const steps = [
+            { prompt: "Notes {{slot::content}}", outputKey: "notes" },
+            { prompt: "Translate {{slot::content}} with {{slot::out::notes}}" },
+        ];
+        patch("translatorPresets", { items: [createTranslatorPreset("Notes", { id: "n", steps })], selectedId: "n" });
+        const source = ["one", "two", "three"];
+        chatBatch([{ op: "append", messages: [m("q", source.join("\n\n"), "char")], anchor: { end: true } }]);
+        fake.answer = async ({ arg }) => {
+            const prompt = arg.formated[0].content as string;
+            const text = /^Translate ([^]*) with /.exec(prompt)?.[1];
+            if (text !== undefined) return { type: "success", result: text.toUpperCase() };
+            return { type: "success", result: "Names: Ir", ...(prompt.includes("<<") ? { endReason: "length" } : {}) };
+        };
+        expect(await runner.translate(req("q"))).toMatchObject({
+            outcome: "applied",
+            translation: { text: "ONE\n\nTWO\n\nTHREE" },
+        });
+        expect(contents()).toEqual([`Notes ${marked(source)}`, `Translate ${marked(source)} with Names: Ir`]);
+    });
+
     it("ends the run at a single paragraph that is cut off, names the step, and keeps the stored translation", async () => {
         const { runner } = build();
         usePartsPreset();

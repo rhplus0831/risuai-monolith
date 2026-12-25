@@ -455,7 +455,7 @@ export class EmptyTranslationError extends Error {
  * step's output has its reasoning stripped (`stripTranslatorReasoning`) before the next step or a
  * named output sees it. An error from `runStep` or a blank final translation of nonblank input ends the run.
  * So does an answer that a token limit cut off, except for a `group`: it goes on with the paragraphs that
- * came back complete.
+ * came back complete, or with all of them after cut off notes of an earlier step.
  */
 export async function runTranslatorPipeline(
     input: {
@@ -495,7 +495,9 @@ export async function runTranslatorPipeline(
         });
         const cutOff = typeof answer !== "string";
         let output = stripTranslatorReasoning(cutOff ? answer.text : answer);
-        if (cutOff) {
+        // An earlier step's notes on a group hold none of its paragraphs. What the last step gives back decides.
+        const notes = group && index < steps.length - 1 && output.trim() && !output.includes(`<<${group.tag}_`);
+        if (cutOff && !notes) {
             if (!group) throw answer.error;
             const { segments, end } = readGroup(output, group);
             if (!segments.length) throw new EmptyTranslationError();
