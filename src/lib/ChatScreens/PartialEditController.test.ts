@@ -677,6 +677,27 @@ describe("retained paragraph edits", () => {
         ]);
     });
 
+    it.each(leaving)("saves text kept after $way although another paragraph was edited since", async ({ leave }) => {
+        const row = render({ chatRef, source: "Opening\n\nEnding", html: "<p>Opening</p><p>Ending</p>" });
+        await row.start("edit", { settle: false });
+        row.type("My opening");
+        leave();
+        await row.remove();
+
+        const source = "Opening\n\nNew ending";
+        const replacement = render({ chatRef, source, html: "<p>Opening</p><p>New ending</p>" });
+        await replacement.start("edit", { settle: false });
+        expect(replacement.textarea()?.value).toBe("My opening");
+        expect(replacement.query('.partial-edit-modal [role="status"]')).toBeNull();
+        replacement.save();
+        expect(replacement.saved).toMatchObject([
+            {
+                newData: "My opening\n\nNew ending",
+                textExpectation: { expectBaseLength: source.length, expectBaseHash: textHash(source) },
+            },
+        ]);
+    });
+
     it("keeps the draft from a removed repeat away from the remaining repeated paragraph", async () => {
         const row = render({
             chatRef,
@@ -736,8 +757,8 @@ describe("retained paragraph edits", () => {
                 target: "original",
                 translationKey: undefined,
                 textExpectation: {
-                    expectBaseLength: "Opening\n\nMiddle\n\nEnding".length,
-                    expectBaseHash: textHash("Opening\n\nMiddle\n\nEnding"),
+                    expectBaseLength: "Opening\n\nAn outside rewrite\n\nEnding".length,
+                    expectBaseHash: textHash("Opening\n\nAn outside rewrite\n\nEnding"),
                     expectCandidateId: null,
                 },
             },

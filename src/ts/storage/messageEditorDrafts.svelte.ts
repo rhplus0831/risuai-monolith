@@ -127,8 +127,6 @@ function followContinue(entry: DraftEntry) {
     drafts.delete(keyOf(ref, messageId, kind));
     drafts.set(keyOf(ref, messageId, next), Object.assign(entry, { kind: next, source: message.data }));
     assignReply(entry, reply);
-    // The paragraph goes into the text as it is when its window opens again, so its save expects that text.
-    if (partial) draft.textExpectation = undefined;
 }
 
 /** With `keep`, nobody saved or cancelled the text: what was typed goes to the list of unsaved drafts. */

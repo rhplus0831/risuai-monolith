@@ -563,7 +563,8 @@
         if (chatRef && messageId) {
             draftSession = openPartialEditorDraft(chatRef, messageId, matchingState.draftKey, source, match);
             editDraft = draftSession.draft;
-            editDraft.textExpectation ??= matchingState.textExpectation;
+            // Save puts kept text into the message that this window shows, so it expects that message.
+            editDraft.textExpectation = matchingState.textExpectation;
         } else {
             const base = source.slice(match.start, match.end);
             editDraft = { text: base, base, open: true };

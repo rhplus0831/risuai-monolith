@@ -117,9 +117,9 @@ edits.
   matchers take `edit` or `delete`. Only a block's deletion extends approximate ranges toward line boundaries: a dragged
   passage is matched with `edit` for both actions. The delete question shows the whole range unless the match is exact.
 - The row's `handlePartialEditSave` cancels `save` for a locked original, keeping the draft open. Otherwise the
-  controller closes on dispatch. Even after remount, `setMessageText` receives the draft's first whole-message
-  `TextEditExpectation`. The [by-ID write](../chat-store.md#by-id-ops) is optimistic. The server rejects a changed base
-  or candidate, including after Continue. Translated selections use `savePartialTranslation` for either
+  controller closes on dispatch. `setMessageText` receives the `TextEditExpectation` of the whole message as the window
+  opened on it, also for a kept draft. The [by-ID write](../chat-store.md#by-id-ops) is optimistic. The server rejects a
+  base or candidate that changed since. Translated selections use `savePartialTranslation` for either
   [translation path](../translation.md#stored-display-and-edits).
 - All mounted controllers share one `document` listener per event type through `register` in the component's module
   script, which passes an event only to the row owning its target and the rows showing a button. Add pointer, scroll or
