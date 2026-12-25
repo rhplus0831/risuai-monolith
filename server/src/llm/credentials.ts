@@ -1,6 +1,7 @@
 import type { LLMModel } from "../../../shared/llm.ts";
 import type { ModelProfile } from "../../../shared/database.ts";
 import { resolveCredentialBinding, type CredentialRefusalReason } from "../../../shared/llm/credentialBinding.ts";
+import { credentialSlotOf, type CredentialSlotName } from "../../../shared/llm/credentialSlots.ts";
 import { messages } from "./messages.ts";
 import type { RequestDb } from "./settings.ts";
 
@@ -29,6 +30,26 @@ const refusalMessages: Record<CredentialRefusalReason, string> = {
 /** Custom definitions and reverse proxies have no flat default key: the profile binds one. */
 export function defaultCredentialKey(modelId: string | undefined, defaultKey: string | undefined): string {
     return modelId === "reverse_proxy" || modelId?.startsWith("xcustom:::") ? "" : (defaultKey ?? "");
+}
+
+/** The default key that the adapter of an unbound model reads; `""` where it is missing or the model has none. */
+export function defaultKeyOf(db: RequestDb, modelId: string, modelInfo: LLMModel): string {
+    const keys: Partial<Record<CredentialSlotName, string>> = {
+        openai: db.openAIKey,
+        anthropic: db.claudeAPIKey,
+        bedrock: db.claudeAPIKey,
+        google: db.google?.accessToken,
+        vertex: db.vertexPrivateKey,
+        mistral: db.mistralKey,
+        cohere: db.cohereAPIKey,
+        openrouter: db.openrouterKey,
+        nanogpt: db.nanogptKey,
+        ollama: db.ollamaApiKey,
+        novelai: db.novelai?.token,
+        keyIdentifier: db.OaiCompAPIKeys?.[modelInfo.keyIdentifier ?? ""],
+    };
+    const slot = credentialSlotOf(modelId, modelInfo);
+    return (slot && keys[slot.slot]) || "";
 }
 
 /**

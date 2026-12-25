@@ -397,6 +397,56 @@ describe("named credentials", () => {
             expect(keyHeaders).toEqual({ authorization: `Bearer ${TYPED}`, "x-api-key": TYPED });
         });
 
+        /** The key headers of a provider's model, when the pairs apply to all models and a Custom API has `address`. */
+        async function sendToProvider(aiModel: string, address: string, secrets: Settings["secrets"] = {}) {
+            const recorded = await run({
+                settings: {
+                    preset: { aiModel, subModel: "reverse_proxy" },
+                    profiles: { sub: { forceReplaceUrl: address } },
+                    providers: {
+                        applyAdditionalParamsToAll: true,
+                        additionalParams: [
+                            ["header::Authorization", `Bearer ${TYPED}`],
+                            ["header::X-API-Key", TYPED],
+                        ],
+                    },
+                    secrets: { OaiCompAPIKeys: { deepseek: "ds-SENTINEL-1414" }, ...secrets },
+                },
+                arg: prompt(),
+                upstream: () => answer,
+            });
+            const keyHeaders = Object.entries(headersOf(recorded)[0]).filter(([, value]) => value.includes("SENTINEL"));
+            return { recorded, keyHeaders: Object.fromEntries(keyHeaders) };
+        }
+
+        it.each<{ aiModel: string; sent: Record<string, string>; secrets?: Settings["secrets"] }>([
+            { aiModel: "gpt-5", sent: { authorization: `Bearer ${SECRETS.openAIKey}` } },
+            { aiModel: "claude-sonnet-4-5-20250929", sent: { "x-api-key": SECRETS.claudeAPIKey } },
+            { aiModel: "deepseek-v4-flash", sent: { authorization: "Bearer ds-SENTINEL-1414" } },
+            // The key is in the URL.
+            { aiModel: "gemini-3.5-flash", sent: {} },
+            // The signature holds no key.
+            {
+                aiModel: "anthropic.claude-sonnet-4-5-20250929-v1:0",
+                sent: {},
+                secrets: { claudeAPIKey: SECRETS.bedrock },
+            },
+        ])(
+            "does not go to a provider that has a default key while a Custom API has an address ($aiModel)",
+            async ({ aiModel, sent, secrets }) => {
+                const { recorded, keyHeaders } = await sendToProvider(aiModel, "https://none.test/v1", secrets);
+                expect(keyHeaders).toEqual(sent);
+                expect(wireOf(recorded)).not.toContain(TYPED);
+            },
+        );
+
+        it("still replaces a provider's default key when it can be meant for nothing else", async () => {
+            const typed = { authorization: `Bearer ${TYPED}`, "x-api-key": TYPED };
+            expect((await sendToProvider("gpt-5", "")).keyHeaders).toEqual(typed);
+            const noKey = { openAIKey: "" };
+            expect((await sendToProvider("gpt-5", "https://none.test/v1", noKey)).keyHeaders).toEqual(typed);
+        });
+
         it("still moves the connection's own key to the header its service reads", async () => {
             const typed = { Authorization: `Bearer ${NAMED.work}`, "x-api-key": "{{none}}" };
             const { keyHeaders } = await send("own", LLMFormat.Anthropic, typed);

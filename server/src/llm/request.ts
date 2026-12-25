@@ -25,7 +25,7 @@ import {
 import { localModelRefusal } from "../prompt/transformers.ts";
 import { applyChatTemplate } from "./chatTemplate.ts";
 import type { RequestContext } from "./context.ts";
-import { defaultCredentialKey, resolveCredential } from "./credentials.ts";
+import { defaultCredentialKey, defaultKeyOf, resolveCredential } from "./credentials.ts";
 import { messages as language } from "./messages.ts";
 import { NovelAIBadWordIds, stringlizeNAIChat } from "./nai.ts";
 import { requestClaude } from "./anthropic.ts";
@@ -189,15 +189,15 @@ async function parseStopStrings(arg: RequestDataArgumentExtended, stopStrings: s
     return parsed;
 }
 
-/** Whether a Custom API connection has an address with another host than `address`: a shared header can be meant for it. */
-function hasOtherCustomAPI(db: RequestDb, address: string): boolean {
-    const hostOf = (value: string) => {
-        const url = value.trim().replace(/^risu::/, "");
+/** Whether a Custom API connection has an address with another host than this one's: a shared header can be meant for it. */
+function hasOtherCustomAPI(db: RequestDb, aiModel: string): boolean {
+    const hostOf = (address: string) => {
+        const url = address.trim().replace(/^risu::/, "");
         return URL.canParse(url) ? new URL(url).host : url;
     };
+    const own = aiModel === "reverse_proxy" ? hostOf(db.forceReplaceUrl) : "";
     return db.modelProfiles.some(
-        (profile) =>
-            profile.modelId === "reverse_proxy" && !["", hostOf(address)].includes(hostOf(profile.forceReplaceUrl)),
+        (profile) => profile.modelId === "reverse_proxy" && !["", own].includes(hostOf(profile.forceReplaceUrl)),
     );
 }
 
@@ -776,9 +776,16 @@ export async function requestChatDataMain(
             break;
     }
     const format = targ.modelInfo.format;
-    if (credential.kind !== "default") {
-        const ownKey = credential.kind === "key" ? credential.key : credential.privateKey;
-        const onlyAddress = targ.aiModel === "reverse_proxy" && !hasOtherCustomAPI(db, db.forceReplaceUrl);
+    const otherAddress = hasOtherCustomAPI(db, targ.aiModel);
+    // A header that can be meant for no Custom API was typed to take the place of the provider's default key.
+    const ownKey =
+        credential.kind === "key"
+            ? credential.key
+            : credential.kind === "vertex"
+              ? credential.privateKey
+              : otherAddress && defaultKeyOf(db, targ.aiModel, targ.modelInfo);
+    if (ownKey) {
+        const onlyAddress = targ.aiModel === "reverse_proxy" && !otherAddress;
         const keyHeader = usesClaudeMessages(format, targ.aiModel, db.ollamaRequestFormat)
             ? "x-api-key"
             : format === LLMFormat.GoogleCloud
