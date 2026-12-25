@@ -143,9 +143,10 @@ falls back to the frozen `lastInteraction`.
 
 ### Chat writes and checkpoints
 
-- A conflict rolls back the entire `/api/resources/batch`. `chatStore.ts` `applyGroup` enforces `ChatOp` in
-  `shared/chats.ts`. A remembered group id replays its result without writing or publishing. Otherwise a non-null base
-  below the checkpoint floor conflicts (`selectRestoreFloor`).
+- A conflict rolls back the entire `/api/resources/batch`. The 409 lists every conflict, but not a new chat that lacks
+  only a character the same batch creates. `chatStore.ts` `applyGroup` enforces `ChatOp` in `shared/chats.ts`. A
+  remembered group id replays its result without writing or publishing. Otherwise a non-null base below the checkpoint
+  floor conflicts (`selectRestoreFloor`).
 - `omitUnchangedMessageIds` suppresses the `create` or `replace` id list, including on replay, unless ids changed.
   `setText`, `patchText`, `patchMessage` and a `remove` of one message check supplied `TextEditExpectation` fields (text
   length and hash, selected candidate id, candidate revision) against the stored row. A mismatch conflicts even on an

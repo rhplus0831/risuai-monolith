@@ -2586,6 +2586,8 @@ export function createResourceStore(options: {
                 runCheckpointCallback(options.inTransaction.before);
             }
             const conflicts: (BatchConflict | CharacterTrashResourceConflict)[] = [];
+            /** Characters this batch creates. A conflict of another op keeps them from being written. */
+            const created = new Set<string>();
             const bases = prepared.map(({ operation: { kind, id, baseRevision }, mode }) => {
                 const row = selectRevision.get(kind.name, id) as { seq: number; revision: number } | undefined;
                 const base = baseRevision === null ? null : parseToken(baseRevision);
@@ -2604,6 +2606,8 @@ export function createResourceStore(options: {
                         : !!row && !!base && base.seq === row.seq && base.revision === row.revision;
                 if (!current) {
                     conflicts.push({ kind: kind.name, id, revision: row ? token(row.seq, row.revision) : null });
+                } else if (baseRevision === null && isCharacterKind(kind)) {
+                    created.add(id);
                 }
                 if (current && mode === "delete" && isCharacterKind(kind) && characterTrashed(id)) {
                     conflicts.push({
@@ -2686,7 +2690,7 @@ export function createResourceStore(options: {
                 chatGroups,
                 chatOrders,
                 orderBases,
-                conflicts.length > 0,
+                conflicts.length > 0 ? created : null,
                 options.jobToken,
                 written !== undefined,
                 options.rerollAttempt,
@@ -4859,8 +4863,9 @@ export function createResourceStore(options: {
          * applied (creating a character creates its chat order, deleting one deletes its chats and
          * its version snapshots); chat groups are applied in order, then reorders, each checked as
          * `shared/chats.ts` describes. If anything conflicts, nothing is written and
-         * `ResourceBatchConflictError` lists every conflict. A batch that deletes a character and
-         * also names its chats, or a version snapshot it owns or would own, is invalid.
+         * `ResourceBatchConflictError` lists every conflict, but no new chat that only lacks a character
+         * this batch creates. A batch that deletes a character and also names its chats, or a version
+         * snapshot it owns or would own, is invalid.
          *
          * A change that rewrites or removes a message a generation job owns (the guard), or deletes
          * a character holding one, conflicts with `reason: "generating"` unless `options.jobToken`

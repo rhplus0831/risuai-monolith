@@ -437,7 +437,7 @@ export type ChatTrashConflict =
     | { error: "stale" | "generating" | "lastActiveChat" | "notTrashed"; revision: string; trashedAt: number | null };
 
 /**
- * A 409 entry for a chat group (revision null: the chat is gone). `reason: "generating"`: the group
+ * A 409 entry for a chat group (revision null: the chat or its character is gone). `reason: "generating"`: the group
  * touches a message a server generation job owns; discard by-id edits of the named locked messages
  * and reload the chat when idle, retrying retained work after the job ends. `reason: "expired"`:
  * the chat may have forgotten a retry's id; it may already have landed, so reload and discard with

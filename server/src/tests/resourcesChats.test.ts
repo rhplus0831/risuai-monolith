@@ -253,12 +253,11 @@ describe("POST /api/resources/batch with chats", () => {
             { kind: "characters", id: "c", revision: tokens.character },
             { kind: "chat", characterId: "c", id: "k", revision: tokens.chat, reason: "useTrash" },
             { kind: "chat", characterId: "c", id: "gone", revision: null },
-            // `d` was not created (the batch conflicted), so its chat has no parent.
-            { kind: "chat", characterId: "d", id: "e", revision: null },
+            // Not `e`: only the conflict of `c` keeps the batch from creating its character `d`.
             { kind: "chatOrder", characterId: "c", revision: tokens.order },
             { kind: "chatOrder", characterId: "nobody", revision: null },
         ]);
-        expect(conflicts.filter(isChatConflict).map((c) => c.id)).toEqual(["k", "gone", "e"]);
+        expect(conflicts.filter(isChatConflict).map((c) => c.id)).toEqual(["k", "gone"]);
         expect(conflicts.filter(isChatOrderConflict).map((c) => c.characterId)).toEqual(["c", "nobody"]);
         expect(conflicts.filter((c) => !isChatConflict(c) && !isChatOrderConflict(c))).toEqual([
             { kind: "characters", id: "c", revision: tokens.character },
@@ -272,6 +271,40 @@ describe("POST /api/resources/batch with chats", () => {
         expect(chatsOnly.status).toBe(409);
         expect(chatsOnly.body.conflicts!.map((c) => c.kind)).toEqual(["chat", "chatOrder"]);
         expect(await readAll(s)).toEqual(before);
+    });
+
+    it("names a new chat in a 409 when more than the batch's own conflict keeps it from being created", async () => {
+        const s = await defaultServer();
+        const tokens = await seed(s);
+        const create = (id: string, characterId: string) =>
+            group(id, null, [{ op: "create", chat: {} as never }], characterId);
+        const r = await post(s, {
+            // The character exists: another device created it, or this create is repeated.
+            ops: [createCharacter("c"), createCharacter("d")],
+            chats: [
+                create("k", "c"),
+                create("first", "d"),
+                create("second", "d"),
+                group("edited", tokens.chat, [{ op: "meta", set: { note: "n" } }], "d"),
+                create("lost", "nobody"),
+            ],
+        });
+        expect(r.status).toBe(409);
+        expect(r.body.conflicts).toEqual([
+            { kind: "characters", id: "c", revision: tokens.character },
+            { kind: "chat", characterId: "c", id: "k", revision: tokens.chat },
+            // An edit needs a chat that is already there, and creating `d` does not give it one.
+            { kind: "chat", characterId: "d", id: "edited", revision: null },
+            { kind: "chat", characterId: "nobody", id: "lost", revision: null },
+        ]);
+
+        // Without the conflict the same chats are created with their character.
+        const again = await post(s, {
+            ops: [createCharacter("d")],
+            chats: [create("first", "d"), create("second", "d")],
+        });
+        expect(again.status).toBe(200);
+        expect(again.body.chatOrders).toMatchObject([{ characterId: "d", ids: ["first", "second"] }]);
     });
 
     it("refuses malformed chat envelopes, illegal op combinations, and oversized batches with 400", async () => {

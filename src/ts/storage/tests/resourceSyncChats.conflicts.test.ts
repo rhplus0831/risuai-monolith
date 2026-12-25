@@ -441,6 +441,51 @@ describe("one chat's trouble does not block the rest", () => {
         expect(fake.batchCount()).toBe(before);
     });
 
+    it.each(["the character order", "the usage counts", "a setting"] as const)(
+        "saves a new character with its chat although another device was first with %s of the same save",
+        (theirs) =>
+            withRecoveredChanges(async ({ fake, sync, chat, characters, settings, drafts }) => {
+                (await import("../../bootstrap")).watchRemoteRecords();
+                const { addCharacter } = await import("../characterStore.svelte");
+                const { incrementStatic } = await import("../collectionStore.svelte");
+                const theirOrder = theirs === "the character order";
+                if (theirOrder) {
+                    fake.set("characters", "theirs", { chaId: "theirs", name: "Theirs" });
+                    fake.set("characterOrder", "main", ["c", "theirs"]);
+                } else if (theirs === "the usage counts") {
+                    fake.set("statics", "main", { imports: 0, messages: 1 });
+                    incrementStatic("imports");
+                } else {
+                    fake.set("ui", "main", { ...(fake.record("ui", "main")!.data as object), customCSS: "theirs" });
+                    settings.ui.theme = "mine";
+                }
+                addCharacter({
+                    chaId: "new",
+                    name: "New",
+                    chats: [{ id: "first", name: "First", message: [m("x", "Hello"), m("y", "Hi", "char")] }],
+                });
+                // Two orders do not merge: theirs is kept, which is reported, and the new character is appended.
+                expect(await sync.flushResources()).toEqual({
+                    discarded: theirOrder ? ["characterOrder/main"] : [],
+                    refused: [],
+                });
+                const order = theirOrder ? ["c", "theirs", "new"] : ["c", "new"];
+                await vi.waitFor(() => expect(settings.characterOrder).toEqual(order));
+                await sync.flushResources();
+
+                expect(fake.record("characters", "new")!.data).toMatchObject({ name: "New" });
+                expect(fake.texts("new", "first")).toEqual(["Hello", "Hi"]);
+                expect(fake.record("characterOrder", "main")!.data).toEqual(order);
+                expect(characters().map(({ chaId }) => chaId)).toEqual(["c", "new"]);
+                expect(chat.findChat({ chaId: "new", chatId: "first" })!.message).toHaveLength(2);
+                expect((await drafts()).map(({ target }) => target)).toEqual(
+                    theirOrder ? ["characterOrder\0main"] : [],
+                );
+                expect(alerts.error).not.toHaveBeenCalled();
+                expect(alerts.normal.mock.calls).toEqual(theirOrder ? [["reloaded"]] : []);
+            }),
+    );
+
     it("learns about chats another tab created when its own create is acknowledged, and keeps saving", async () => {
         const { fake, sync, chat, mirrorIds } = await boot();
         fake.chatBatch([

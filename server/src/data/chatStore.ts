@@ -4906,8 +4906,10 @@ export function createChatTables(
          * Applies prepared chat groups, then reorders, inside the caller's transaction. A reorder is
          * compared with the order revision from before this batch (`orderBases`) and must be a
          * permutation of the list after this batch's creates and deletes; that check is skipped once
-         * anything conflicted (`priorConflicts`: a resource op did), since the batch rolls back and a
-         * conflicting change is missing from the list. Returns every conflict found (the caller rolls
+         * anything conflicted, since the batch rolls back and a conflicting change is missing from the
+         * list. `unwrittenCharacters`: null unless a resource op conflicted. No record is written then,
+         * and these are the characters the batch creates. A new chat that lacks only one of them is no
+         * conflict: both are created once the others are settled. Returns every conflict found (the caller rolls
          * back when there is one), the results, the applied count, each newly answered group's feed
          * entry (`feed`), the chats a `replace` applied to (`invalidated`,
          * once each, in group order), and what the groups did to messages (`messageChanges`, a group
@@ -4918,7 +4920,7 @@ export function createChatTables(
             groups: readonly PreparedChatGroup[],
             orders: readonly PreparedChatOrder[],
             orderBases: ReadonlyMap<string, { seq: number; revision: number } | null>,
-            priorConflicts: boolean,
+            unwrittenCharacters: ReadonlySet<string> | null,
             jobToken?: string,
             changes = false,
             attemptWrite?: RerollAttemptWrite,
@@ -4961,7 +4963,12 @@ export function createChatTables(
                     if (!(error instanceof ChatChangeConflict)) {
                         throw error;
                     }
-                    conflicts.push(error.conflict);
+                    const { conflict } = error;
+                    const lacksCharacter =
+                        group.baseRevision === null && conflict.revision === null && !("reason" in conflict);
+                    if (!lacksCharacter || !unwrittenCharacters?.has(group.characterId)) {
+                        conflicts.push(conflict);
+                    }
                 }
             }
             for (const change of orders) {
@@ -4977,7 +4984,7 @@ export function createChatTables(
                     });
                     continue;
                 }
-                if (priorConflicts || conflicts.length > 0) {
+                if (unwrittenCharacters || conflicts.length > 0) {
                     // The batch rolls back; the membership seen here may miss a change that
                     // conflicted, so a permutation check would misreport a conflict as invalid.
                     continue;
