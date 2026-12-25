@@ -217,12 +217,14 @@ describe("plugin storage writes sent without the watcher", () => {
             await sync.flushResources();
 
             const snapshot = await api.getDatabase(["pluginCustomStorage"]);
+            // The read leaves the entry out, but a plugin can hold it from elsewhere.
+            snapshot.pluginCustomStorage._ownedPluginStorage["other\u0000removed"] = "old";
             await other._removePluginStorage("removed");
             await sync.flushResources();
             const batches = fake.batchCount();
             expect(await api[setter]({ ...snapshot }, {})).toEqual({
-                applied: false,
-                conflicts: ["pluginCustomStorage"],
+                applied: true,
+                conflicts: ["_ownedPluginStorage"],
             });
             await sync.flushResources();
             expect(storage()).toEqual({ _ownedPluginStorage: { "plug\u0000kept": "mine" } });
@@ -425,11 +427,11 @@ describe("owned v3 plugin storage", () => {
     });
 
     it("reads owned keys before unshadowed legacy keys and removes both copies of a visible key", async () => {
-        const { api, sync, storage } = await boot();
-        await replaceStorage(api, {
+        const { api, sync, storage, settings } = await boot();
+        settings.pluginStorage = {
             _pluginStorage: { legacy: "old", shadow: "legacy shadow", tail: false },
             _ownedPluginStorage: { "plug\u0000own": 1, "plug\u0000shadow": null, "other\u0000private": 2 },
-        });
+        };
         await sync.flushResources();
         expect(await api._getPluginStorage("legacy")).toBe("old");
         expect(await api._getPluginStorage("shadow")).toBeNull();
@@ -452,12 +454,12 @@ describe("owned v3 plugin storage", () => {
     });
 
     it("claims a legacy key with its owned write and legacy removal in one saved record patch", async () => {
-        const { api, sync, storage, fake } = await boot();
+        const { api, sync, storage, fake, settings } = await boot();
         const keep = "unchanged".repeat(100);
-        await replaceStorage(api, {
+        settings.pluginStorage = {
             _pluginStorage: { claim: "legacy", keep },
             _ownedPluginStorage: { "other\u0000keep": keep },
-        });
+        };
         await sync.flushResources();
         fake.requests.length = 0;
 
@@ -483,12 +485,12 @@ describe("owned v3 plugin storage", () => {
     });
 
     it("clear hides legacy only for its owner, preserves other data, and leaves the empty key usable", async () => {
-        const { api, loadPlugin, sync, storage } = await boot();
+        const { api, loadPlugin, sync, storage, settings } = await boot();
         const other = await loadPlugin("other");
-        await replaceStorage(api, {
+        settings.pluginStorage = {
             _pluginStorage: { shared: "legacy", untouched: "still legacy" },
             _ownedPluginStorage: { "plug\u0000old": "delete", "other\u0000private": "keep" },
-        });
+        };
         await sync.flushResources();
         await api._clearPluginStorage();
         await sync.flushResources();
@@ -524,7 +526,7 @@ describe("owned v3 plugin storage", () => {
     });
 
     it("reports only each listener's unprefixed owned losses plus legacy losses in the existing event shape", async () => {
-        const { api, loadPlugin, sync, fake } = await boot();
+        const { api, loadPlugin, sync, fake, settings } = await boot();
         const other = await loadPlugin("other");
         const ownEvents: unknown[] = [];
         const otherEvents: unknown[] = [];
@@ -534,12 +536,12 @@ describe("owned v3 plugin storage", () => {
         await other.onStorageDiscarded((event: any) =>
             otherEvents.push({ ...event, pluginStorage: event.pluginStorage.sort() }),
         );
-        await replaceStorage(api, {
+        settings.pluginStorage = {
             _pluginStorage: { legacy: 1 },
             _ownedPluginStorage: { "plug\u0000mine": 1, "other\u0000private": 1 },
             _safeLocalPluginStorage: { local: 1 },
             custom: 1,
-        });
+        };
         await sync.flushResources();
         fake.set("pluginStorage", "main", {
             _pluginStorage: { legacy: 9 },
@@ -574,7 +576,7 @@ describe("owned v3 plugin storage", () => {
     });
 
     it("reports newly visible legacy keys when a conflict rolls back the owner's clear marker", async () => {
-        const { api, sync, fake } = await boot();
+        const { api, sync, fake, settings } = await boot();
         const events: unknown[] = [];
         await api.onStorageDiscarded((event: unknown) => events.push(event));
         const stored = {
@@ -582,7 +584,7 @@ describe("owned v3 plugin storage", () => {
             _ownedPluginStorage: { "other\u0000private": "keep" },
             custom: "base",
         };
-        await replaceStorage(api, stored);
+        settings.pluginStorage = plain(stored);
         await sync.flushResources();
         fake.set("pluginStorage", "main", { ...stored, custom: "remote" });
         await api._clearPluginStorage();

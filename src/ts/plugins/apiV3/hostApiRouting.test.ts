@@ -863,6 +863,128 @@ describe("the full setter's plugins key", () => {
     });
 });
 
+describe("other plugins' settings", () => {
+    const keys = ["plugins", "pluginCustomStorage"];
+    const row = (name: string, realArg: Record<string, unknown>) => ({
+        name,
+        script: `script of ${name}`,
+        version: "3.0",
+        arguments: { key: "string" },
+        realArg,
+    });
+    const own = row("self", { key: "mine" });
+    const other = row("other", { key: "sk-typed", undeclared: "kept" });
+    const othersStorage = { other: { legacyHidden: true }, "other\u0000secret": "sk-stored" };
+    const owned = () => plain(settings.pluginStorage!._ownedPluginStorage);
+    const typed = (name: string) =>
+        plain(settings.plugins.find((plugin: any) => plugin.name === name)!.realArg ?? null);
+
+    beforeEach(() => {
+        settings.plugins = plain([other, own]);
+        settings.pluginStorage = plain({ shared: 1, _ownedPluginStorage: { ...othersStorage, "self\u0000note": 1 } });
+    });
+
+    it("are left out of a database read, and its own are not", async () => {
+        const api = await makeApi("self");
+        const read = await api.getDatabase(keys);
+        expect(read.plugins).toEqual([{ ...other, realArg: {} }, own]);
+        expect(read.pluginCustomStorage).toEqual({ shared: 1, _ownedPluginStorage: { "self\u0000note": 1 } });
+        expect(JSON.stringify(await api.getDatabase())).not.toContain("sk-");
+        // A name that would claim the entries of another owner owns none.
+        const odd = await makeApi("other\u0000secret");
+        expect((await odd.getDatabase(keys)).pluginCustomStorage._ownedPluginStorage).toEqual({});
+    });
+
+    type Way = (api: CapturedApi) => Promise<Record<string, any>>;
+    const ways: Record<string, Way> = {
+        "what it read": (api) => api.getDatabase(keys),
+        "a copy without its read": async (api) => ({ ...(await api.getDatabase(keys)) }),
+        "an older read": async (api) => {
+            const read = await api.getDatabase(keys);
+            settings.plugins[0].realArg.key = "sk-newer";
+            settings.pluginStorage = {
+                shared: 2,
+                _ownedPluginStorage: { ...owned(), "other\u0000secret": "sk-newer" },
+            };
+            return read;
+        },
+        "lists of its own": async () => ({ plugins: [own], pluginCustomStorage: { _ownedPluginStorage: {} } }),
+        "a read with its own row and entries changed": async (api) => {
+            const read = await api.getDatabase(keys);
+            read.plugins[1].realArg.key = "changed";
+            read.pluginCustomStorage._ownedPluginStorage = { "self\u0000note": 2, "self\u0000added": 3 };
+            return read;
+        },
+    };
+    it.each(
+        Object.keys(ways).flatMap((way) =>
+            ["setDatabase", "setDatabaseLite"].flatMap((setter) =>
+                [false, true].map((legacy) => ({ way, setter, legacy })),
+            ),
+        ),
+    )(
+        "stay as they are when a plugin hands $way to $setter (legacy writes $legacy)",
+        async ({ way, setter, legacy }) => {
+            const api = await makeApi("self", legacy);
+            const handed = await ways[way](api);
+            const before = { typed: typed("other"), secret: owned()["other\u0000secret"], marker: owned().other };
+            await api[setter](handed, {});
+            expect({ typed: typed("other"), secret: owned()["other\u0000secret"], marker: owned().other }).toEqual(
+                before,
+            );
+            expect(alerts.confirm).not.toHaveBeenCalled();
+            if (way.startsWith("a read with")) {
+                expect(owned()).toEqual({ ...othersStorage, "self\u0000note": 2, "self\u0000added": 3 });
+            }
+        },
+    );
+
+    it("are missing in a full read, whose save still keeps what the person set since", async () => {
+        const api = await makeApi("self");
+        const read = await api.getDatabase();
+        ui().customCSS = "newer css";
+        settings.plugins[0].realArg = { key: "sk-newer" };
+        read.lineHeight = 1.5;
+        expect(await api.setDatabaseLite(read, {})).toEqual({ applied: true, conflicts: [] });
+        expect(ui()).toMatchObject({ customCSS: "newer css", lineHeight: 1.5 });
+        expect(typed("other")).toEqual({ key: "sk-newer" });
+        expect(owned()).toEqual({ ...othersStorage, "self\u0000note": 1 });
+    });
+
+    it("stay stored when a plugin gives _ownedPluginStorage itself, and an entry it wants there is a conflict", async () => {
+        const api = await makeApi("self");
+        const write = async (value: unknown) => {
+            const read = await api.getDatabase(["pluginCustomStorage"]);
+            delete read.pluginCustomStorage;
+            read._ownedPluginStorage = value;
+            return api.setDatabaseLite(read, {});
+        };
+        expect(await write({ "self\u0000note": 2, "other\u0000secret": "sk-stored" })).toEqual({
+            applied: true,
+            conflicts: [],
+        });
+        expect(owned()).toEqual({ ...othersStorage, "self\u0000note": 2 });
+        expect(await write({ "self\u0000note": 3, "other\u0000secret": "replaced", "other\u0000new": 1 })).toEqual({
+            applied: true,
+            conflicts: ["_ownedPluginStorage"],
+        });
+        expect(owned()).toEqual({ ...othersStorage, "self\u0000note": 3 });
+        await write(undefined);
+        expect(owned()).toEqual(othersStorage);
+    });
+
+    it("stay when the person confirms an update of another plugin made from the row that was read", async () => {
+        const api = await makeApi("self");
+        const read = await api.getDatabase(["plugins"]);
+        const row = read.plugins[0];
+        const update = { ...row, script: "new script", arguments: { ...row.arguments, added: "string" } };
+        await api.setDatabase({ ...read, plugins: [{ ...update, realArg: { added: "default" } }, read.plugins[1]] });
+        expect(alerts.confirm).toHaveBeenCalledTimes(1);
+        expect(settings.plugins[0].script).toBe("new script");
+        expect(typed("other")).toEqual({ ...other.realArg, added: "default" });
+    });
+});
+
 describe("reserved storage namespaces a plugin replaced", () => {
     it.each(["setDatabase", "setDatabaseLite"])(
         "%s keeps omitted reserved names in fresh and returned pluginCustomStorage objects and replaces supplied names",

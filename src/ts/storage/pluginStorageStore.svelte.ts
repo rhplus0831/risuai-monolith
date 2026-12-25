@@ -19,6 +19,7 @@ import { batchRecordWrites, pluginStorageRevision } from "./records.svelte";
  * `settings.plugins` mirror has received the updated plugin list; removal and clear calls stay allowed.
  * Replacing `pluginCustomStorage` through either database setter removes omitted custom keys but
  * keeps reserved names absent as own keys of the input, retaining their stored values unchanged.
+ * A plugin reads and changes only its own entries of `_ownedPluginStorage` that way.
  * Creating, changing and deleting a reserved namespace through a database setter requires a
  * current storage revision. An apparent addition could restore data another plugin deleted.
  * This is the runtime mutation boundary; `src/ts/bootstrap.ts:installBootRecords` installs the
@@ -331,6 +332,30 @@ export function clearOwnedPluginStorage(owner: string, expectedRevision?: number
         deleteOwnedPluginStorage(owner);
         setEntry(OWNED_PLUGIN_STORAGE_KEY, owner, { legacyHidden: true });
     });
+}
+
+/** Whether an entry of the owned storage is `owner`'s: a value, or the marker of its clear(). */
+const ownsEntry = (owner: string, key: string) =>
+    !owner.includes("\u0000") && (key === owner || key.startsWith(`${owner}\u0000`));
+
+/** The part of an owned storage that `owner` may read. */
+export function ownPluginStorageEntries(owner: string, value: unknown): Dictionary {
+    return Object.fromEntries(Object.entries(value ?? {}).filter(([key]) => ownsEntry(owner, key)));
+}
+
+/**
+ * The owned storage after `owner` hands in `value` for it: its own entries as given, everybody else's as they are
+ * stored. `refused`: the value has another entry of somebody else.
+ */
+export function mergeOwnPluginStorageEntries(owner: string, value: unknown) {
+    const stored = Object.entries(dictionary(OWNED_PLUGIN_STORAGE_KEY, false) ?? {});
+    const others = Object.fromEntries(stored.filter(([key]) => !ownsEntry(owner, key)));
+    const own = ownPluginStorageEntries(owner, value);
+    const refused = Object.entries(value ?? {}).some(
+        ([key, entry]) => !Object.hasOwn(own, key) && !isEqual(others[key], entry),
+    );
+    const empty = value === undefined && Object.keys(others).length === 0;
+    return { merged: empty ? undefined : { ...(detach(others) as Dictionary), ...own }, refused };
 }
 
 /** Administrative deletion touches only the owned entry, even when a legacy value has the same key. */

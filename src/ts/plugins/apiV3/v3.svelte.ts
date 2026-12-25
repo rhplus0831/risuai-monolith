@@ -107,9 +107,12 @@ import {
     readOwnedPluginStorageItem,
     type PluginStorageExpectation,
     hasOwnedPluginStorageItem,
+    mergeOwnPluginStorageEntries,
+    OWNED_PLUGIN_STORAGE_KEY,
     ownedPluginStorageKeyAt,
     ownedPluginStorageKeyCount,
     ownedPluginStorageKeys,
+    ownPluginStorageEntries,
     removeOwnedPluginStorageItem,
     replacePluginCustomStorage,
     setPluginCustomValue,
@@ -2688,6 +2691,7 @@ type CharacterWriteRead = {
     invalidChatIdentity: boolean;
 };
 type PluginWriteSafety = {
+    plugin: string;
     instance: object;
     legacy: () => boolean;
     blocked: (what: string) => void;
@@ -3342,6 +3346,14 @@ function settledDatabaseKeys(newDb: Record<string, unknown>, scope: PresetScope,
     return settled;
 }
 
+/** Takes the values typed into other plugins, and what those stored, out of a database read. */
+function hideOtherPluginSettings(name: string, read: Record<string, unknown>) {
+    for (const row of (read.plugins ?? []) as RisuPlugin[]) if (row.name !== name) row.realArg = {};
+    const storage = read.pluginCustomStorage as Record<string, unknown> | undefined;
+    if (storage && Object.hasOwn(storage, OWNED_PLUGIN_STORAGE_KEY))
+        storage[OWNED_PLUGIN_STORAGE_KEY] = ownPluginStorageEntries(name, storage[OWNED_PLUGIN_STORAGE_KEY]);
+}
+
 /**
  * Applies one key of a plugin's database object through the mutation that owns it: the collections
  * (`characters`, `personas`, `modules`, `enabledModules`, `characterOrder`, `plugins`,
@@ -3378,6 +3390,9 @@ function applyPluginKey(
             for (const plugin of value as RisuPlugin[]) {
                 const { allowLegacyUnsafeWrites: _untrusted, ...incoming } = plugin;
                 const existing = settings.plugins?.find((entry) => entry.name === incoming.name);
+                // The plugin read the row of another plugin without its values.
+                if (existing && incoming.realArg && incoming.name !== safety.plugin)
+                    incoming.realArg = { ...existing.realArg, ...incoming.realArg };
                 if (
                     existing &&
                     existing.script !== incoming.script &&
@@ -3412,6 +3427,16 @@ function applyPluginKey(
             return selectPersonaAt(value);
     }
     if (key === "pluginCustomStorage" || !allowedDbKeys.includes(key)) {
+        // The entries of other plugins stay as they are stored. A read leaves them out.
+        const keepOthers = (entries: unknown) => {
+            const { merged, refused } = mergeOwnPluginStorageEntries(safety.plugin, entries);
+            if (refused) safety.result.conflicts.push(OWNED_PLUGIN_STORAGE_KEY);
+            return merged;
+        };
+        const whole = key === "pluginCustomStorage" ? (value as Record<string, unknown> | undefined) : undefined;
+        if (key === OWNED_PLUGIN_STORAGE_KEY) value = keepOthers(value);
+        else if (whole && Object.hasOwn(whole, OWNED_PLUGIN_STORAGE_KEY))
+            value = { ...whole, [OWNED_PLUGIN_STORAGE_KEY]: keepOthers(whole[OWNED_PLUGIN_STORAGE_KEY]) };
         try {
             if (key === "pluginCustomStorage") replacePluginCustomStorage(value, safety.storageRevision);
             else setPluginCustomValue(key, value, safety.storageRevision);
@@ -3874,6 +3899,7 @@ export const makeRisuaiAPIV3 = (
     const writeSafety = (): PluginWriteSafety => {
         const result: PluginWriteResult = { applied: false, conflicts: [] };
         return {
+            plugin: identity.name,
             instance: readOwner,
             legacy: legacyUnsafeWrites,
             characters: new Map(),
@@ -4416,6 +4442,7 @@ export const makeRisuaiAPIV3 = (
                     options?.chats,
                     included("characters") && options?.chats !== "summaries" ? characterIds : undefined,
                 );
+                hideOtherPluginSettings(identity.name, result);
                 if (
                     !hintedFullDatabase &&
                     settings.ui.enableDevTools &&

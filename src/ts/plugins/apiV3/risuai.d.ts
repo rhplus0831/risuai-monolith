@@ -309,7 +309,7 @@ interface RisuPlugin {
     script: string;
     /** Argument type definitions */
     arguments: { [key: string]: 'int' | 'string' | string[] };
-    /** Actual argument values */
+    /** Actual argument values. Empty in the rows of other plugins that getDatabase() returns. */
     realArg: { [key: string]: number | string };
     /** API version */
     version?: '3.0';
@@ -1652,6 +1652,9 @@ interface RisuaiPluginAPI {
      * maxContext, maxResponse, frequencyPenalty, PresensePenalty, theme,
      * textTheme, lineHeight, seperateModelsForAxModels, seperateModels,
      * customCSS, guiHTML, colorSchemeName, characterOrder, selectedPersona
+     *
+     * The settings of other plugins are left out: their `realArg` is empty, and
+     * `pluginCustomStorage._ownedPluginStorage` holds only your entries. Handing both back changes nothing of theirs.
      *
      * Prefer explicit keys with chats: "summaries", getChats() for a page, or getCharacter()
      * for the current character. The default copies every active chat of every visible character; a chat

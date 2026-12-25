@@ -57,6 +57,10 @@
 - The server projects each detached body using only its saved `memoryMode` (no global fallback). The tab checks that
   classification again before returning the copy. See `withDetachedDatabaseChats` for the retry and fallback rules and
   [structured memory](structured-memory/projection.md#a-plugins-read) for projection refreshes.
+- `hideOtherPluginSettings` empties the `realArg` of other plugins' rows and drops their entries of
+  `_ownedPluginStorage` from a database read. On a write `mergeOwnPluginStorageEntries` takes those entries from the
+  stored record, and a confirmed update of another plugin keeps its stored values (`applyPluginKey`). A key inside a
+  tool server's address stays readable.
 - `getDatabase(keys, { chats: "summaries" })` copies held metadata through `buildDatabaseSubset` without flushing,
   pinning or loading chats, even in hooks. Character setters strip `chatSummaries`. Full character copies from
   `getDatabase` and `getCharacterFromIndex` report the tab-selected `chatPage`. `getChar` and `getCharacter` use their

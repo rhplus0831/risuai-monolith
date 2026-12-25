@@ -200,6 +200,11 @@ Every read of characters, chats, lore or cached translations requires the `db` p
 `getCurrentLorebookEntries()` and `searchTranslationCache()` return an empty array, `parseRisuChat()` returns the text
 unchanged, and the other calls return `null`.
 
+The settings of other plugins stay private to them. In `plugins`, the rows of other plugins have an empty `realArg`, and
+`pluginCustomStorage._ownedPluginStorage` holds only your own entries. You can hand both back: the values of the others
+stay as they are stored. Their names, scripts and argument names, and the storage that all plugins share, stay readable.
+So do the addresses of tool servers in `modules`, including a key inside such an address.
+
 With `{ chats: "summaries" }`, each returned character has `chatSummaries` instead of `chats` and `chatPage`. There is one `{ id, name, lastMessageAt? }` entry per active chat (a chat in the Trash is left out) in the character's chat order. Loaded chats supply their current name and final-message time; unloaded chats supply the summary already held by this tab. `lastMessageAt` is absent when no finite time is known. There is no message count. This mode uses data the tab already holds. It avoids flushing writes, pinning, and loading chats, inside or outside a hook. All other fields keep their usual behavior, including derived `lastInteraction`, the hook's captured preset settings, and refusal when a required preset is gone. `options` must be an object when supplied; `options.chats` may be `undefined`, `"full"` (the default), or `"summaries"`. Invalid values reject with an `Error` naming the value.
 
 `getChats(chaId, { offset, limit })` returns `{ chats, total }`, with active chats in character order and `total` equal to the character's active chat count. `offset` defaults to `0` and `limit` to all remaining chats. Both must be non-negative safe integers when supplied; invalid values reject with an `Error`. A zero limit or an offset at/past the end returns an empty page without reading chats. An unknown, archived, or deleted character returns `null`, including one archived or deleted during the call. Each chat has the same contents as in a full `getDatabase(["characters"])` result: loaded chats as this tab holds them and unloaded chats as detached server copies through the shared reuse cache. Normally only the page's unloaded chats are read. Inside a hook, the host loads the character's chats first. Outside a hook, if a detached read is unavailable, the host loads the page into the tab (or loads the character's chats for pages with more than 32 unloaded chats).
@@ -244,7 +249,8 @@ After this check, `setDatabase` and `setDatabaseLite` apply keys independently.
   group record or a group's `chaId` is refused. The list order you hand back does not reorder the characters; use
   `characterOrder` for the sidebar order.
 - `plugins`: `setDatabase` asks the user to confirm new or changed API 3.0 entries and saves the confirmed ones.
-  Omitted plugins stay installed. `setDatabaseLite` ignores the key. Chat instances skip installing any entries.
+  Omitted plugins stay installed. `setDatabaseLite` ignores the key. Chat instances skip installing any entries. A
+  confirmed update of another plugin keeps the values the user typed into it.
 - Keys outside the allowed list are stored under `pluginCustomStorage`. Read them with
   `getDatabase(["pluginCustomStorage"])`. Pass `undefined` for a custom key to remove it.
 - `pluginCustomStorage` replaces the shared custom keys. Omitted custom keys are removed. Individual keys passed to
@@ -254,6 +260,8 @@ After this check, `setDatabase` and `setDatabaseLite` apply keys independently.
   object back to the setter. Spreading it into a new object loses its non-enumerable `__risuPluginStorageRevision`.
   If you change a namespace without that revision, the setter refuses the containing key. If the revision is stale,
   the setter refuses all storage keys. Each refusal warns and lists the key in `conflicts` when you request a write result.
+- In `_ownedPluginStorage` only your own entries are applied. If you hand in a new or changed entry of another plugin,
+  it is left out and `conflicts` lists `_ownedPluginStorage`.
 - `characterOrder` and `selectedPersona` are applied after the other keys, whatever order they have in your object.
 - `selectedPersona` is the index of the persona in use, which can be the open chat's own. An index you hand back
   unchanged selects no other persona, even if it names another one by then. A new index selects a persona for all chats
