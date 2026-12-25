@@ -100,6 +100,38 @@ function styles(): string {
     `;
 }
 
+/** The names of the dialog's fonts in a page's `@font-face`. */
+const ownFont = /^["']?(?:-webkit-)?(?:system-ui|sans-serif)["']?$/i;
+
+/**
+ * Keeps from the dialog what reaches the top layer: the zoom of `<html>`, which could leave nothing but the button in
+ * sight, in Firefox its filter and in WebKit (Safari) a font under the name of a generic one. Returns the way back.
+ */
+function shieldFromPage(host: HTMLElement): () => void {
+    const page = document.documentElement;
+    const zoom = Number(getComputedStyle(page).zoom) || 1;
+    host.style.setProperty("zoom", String(1 / zoom), "important");
+    // The page's zoom stays as read. An animation, a delayed transition or a rule for a focus could change it later.
+    const now = { animation: "none", transition: "none", filter: "none", zoom: String(zoom) };
+    const fixed = Object.entries(now).map(([name, value]) => {
+        const own = page.style.getPropertyValue(name);
+        page.style.setProperty(name, value, "important");
+        return () => page.style.setProperty(name, own);
+    });
+    const named = () => Array.from(document.fonts ?? []).filter(({ family }) => ownFont.test(family)).length;
+    const off = Array.from(document.styleSheets).filter((sheet) => {
+        const before = named();
+        if (before === 0 || sheet.disabled) return false;
+        sheet.disabled = true;
+        if (named() === before) sheet.disabled = false;
+        return sheet.disabled;
+    });
+    return () => {
+        for (const giveBack of fixed) giveBack();
+        for (const sheet of off) sheet.disabled = false;
+    };
+}
+
 type ServerQuestion = {
     title: string;
     warning: string;
@@ -188,7 +220,10 @@ export function askAboutServers(question: ServerQuestion): Promise<string[] | un
             // First: closing the dialog comes back here through its event.
             resolve(answer);
             clearTimeout(timer);
-            if (shown?.dialog === dialog) shown = undefined;
+            if (shown?.dialog === dialog) {
+                shown = undefined;
+                unshield();
+            }
             dialog.close();
             host.remove();
         };
@@ -207,10 +242,9 @@ export function askAboutServers(question: ServerQuestion): Promise<string[] | un
         cancel.addEventListener("click", () => close());
         // Escape and the back gesture.
         dialog.addEventListener("close", () => close());
+        const unshield = shieldFromPage(host);
         shown = { dialog, close, key };
         document.documentElement.append(host);
-        // The one property of `<html>` that reaches the top layer: it could leave nothing but the button in sight.
-        host.style.setProperty("zoom", String(1 / (host.currentCSSZoom || 1)), "important");
         dialog.showModal();
         cancel.focus();
         requestAnimationFrame(() => requestAnimationFrame(wait));

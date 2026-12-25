@@ -153,6 +153,38 @@ it.each([
     expect(dialog.isConnected).toBe(false);
 });
 
+// The zoom of the page reaches the top layer in every browser, its filter in Firefox. Without a fixed value, an
+// animation, a delayed transition or a rule for `:focus-within` could bring either in after the dialog opened.
+it("undoes the filter and the zoom of the page and keeps both as they are while it is open", () => {
+    const page = document.documentElement;
+    page.style.zoom = "4";
+    const { host } = open().getRootNode() as ShadowRoot;
+    for (const fixed of ["animation: none", "transition: none", "filter: none", "zoom: 4"])
+        expect(page.style.cssText).toContain(`${fixed} !important`);
+    expect(host.getAttribute("style")).toContain("zoom: 0.25 !important");
+    closeServerDialog();
+    expect(page.style.cssText).toBe("zoom: 4;");
+    page.style.zoom = "";
+});
+
+// WebKit (Safari) looks for the dialog's generic fonts among those of the page first.
+it("switches off style sheets with a font of its own names while it is open", () => {
+    const sheets = ["Mine", "'system-ui'", "Arial", "-webkit-sans-serif", "sans-serif-like"].map((family) => {
+        const style = document.head.appendChild(document.createElement("style"));
+        return { family, style, sheet: style.sheet! };
+    });
+    sheets[0].sheet.disabled = true;
+    const fonts = vi.fn(() => sheets.filter(({ sheet }) => !sheet.disabled));
+    Object.defineProperty(document, "fonts", { configurable: true, get: fonts });
+    const off = () => sheets.filter(({ sheet }) => sheet.disabled).map(({ family }) => family);
+    open();
+    expect(off()).toEqual(["Mine", "'system-ui'", "-webkit-sans-serif"]);
+    closeServerDialog();
+    expect(off()).toEqual(["Mine"]);
+    Reflect.deleteProperty(document, "fonts");
+    for (const { style } of sheets) style.remove();
+});
+
 it("opens in the browser's top layer, above everything that a card can draw", () => {
     const showModal = vi.spyOn(HTMLDialogElement.prototype, "showModal");
     const dialog = open();
