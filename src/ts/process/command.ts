@@ -45,7 +45,7 @@ import { runServerManualTrigger } from "./serverCommands";
  * contains an unknown command, even when an earlier part of it ran: the screen then sends the line as
  * ordinary text. `/send` only appends a user message; it does not generate.
  *
- * Throws when the chat's character version cannot be read or is gone, and, before any command ran, when the
+ * Throws, before any command ran, when the chat's character version cannot be read or is gone, and when the
  * line works from the chat's end and the chat does not end with the message this tab held last. The screen
  * shows the error and keeps the line.
  */
@@ -71,6 +71,8 @@ type LineView = {
      * (`worksFromEnd`); null once the first command has checked it.
      */
     shown: { last: string | undefined } | null;
+    /** The card the command before used (`characterOf`). */
+    character?: ResolvedEffectiveCharacter["character"];
 };
 
 async function processPinnedCommands(command: string, ref: ChatRef | null) {
@@ -139,7 +141,7 @@ async function processCommand(
             view.shown = null;
         }
     }
-    const currentChar = ref ? await characterOf(ref) : selectedCharacter();
+    const currentChar = ref ? (view.character = await characterOf(ref, view.character)) : selectedCharacter();
     if (!currentChar || currentChar.type === "group") {
         // Consume the recognized command when its owner is missing or archived.
         return "";
@@ -344,19 +346,22 @@ const chatCommands = new Set([
 ]);
 
 /**
- * The card the chat uses (a chat pinned to a character version runs on that snapshot), or undefined when its
+ * The card the chat uses now (a chat pinned to a character version runs on that snapshot), or undefined when its
  * owner is not in the character list. Throws the notice for a snapshot that is gone or cannot be read: the
- * person can switch the version or try again, so the screen keeps the line.
+ * person can switch the version or try again, so the screen keeps the line. Once a command of the line ran, the
+ * next try would run it again: the line then goes on with that command's card, `before`.
  */
-async function characterOf(ref: ChatRef) {
+async function characterOf(ref: ChatRef, before: ResolvedEffectiveCharacter["character"]) {
     let resolved: ResolvedEffectiveCharacter;
     try {
         resolved = await resolveEffectiveCharacter(ref);
     } catch (error) {
+        if (before) return before;
         throw new Error(language.characterVersions.loadFailed, { cause: error });
     }
-    if (resolved.missingVersionId !== undefined) throw new Error(language.characterVersions.gone);
-    return resolved.character;
+    if (resolved.missingVersionId === undefined) return resolved.character;
+    if (before) return before;
+    throw new Error(language.characterVersions.gone);
 }
 
 /**

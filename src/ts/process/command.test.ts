@@ -26,13 +26,15 @@ vi.mock("../alert", async () =>
     }),
 );
 vi.mock("./tts", () => ({ sayTTS: vi.fn() }));
-// The parser stand-in shows which chat a parse was given: `{{chat}}` becomes that chat's id, and
-// `{{lastmessageid}}` the last index of the message count it was given.
+// The parser stand-in shows which chat and card a parse was given: `{{chat}}` becomes that chat's id,
+// `{{lastmessageid}}` the last index of the message count it was given, and `{{description}}` the card's.
+type ParseArg = { chatRef?: { chatId: string } | null; totalMessages?: number; chara?: { desc?: string } };
 vi.mock("../parser/parser.svelte", () => ({
-    risuChatParser: vi.fn((text: string, arg?: { chatRef?: { chatId: string } | null; totalMessages?: number }) =>
+    risuChatParser: vi.fn((text: string, arg?: ParseArg) =>
         text
             .replace(/\{\{chat\}\}/g, arg?.chatRef?.chatId ?? "none")
-            .replace(/\{\{lastmessageid\}\}/g, arg?.totalMessages ? String(arg.totalMessages - 1) : "none"),
+            .replace(/\{\{lastmessageid\}\}/g, arg?.totalMessages ? String(arg.totalMessages - 1) : "none")
+            .replace(/\{\{description\}\}/g, arg?.chara?.desc ?? "none"),
     ),
 }));
 // The real sendChat with only the server work stubbed: a test shows that a line generated nothing.
@@ -803,6 +805,48 @@ describe("the chat a line started in", () => {
         expect(hooks.serverRuns).toEqual([{ char: expect.objectContaining({ chaId: "c" }), name: "greet", ref }]);
         expect(texts(ref)).toEqual(["A", "B", "C", "D"]);
         expect(commit().work.groups).toEqual([]);
+    });
+});
+
+describe("the card a line runs on", () => {
+    const useVersion = (ref: chat.ChatRef, id: string) => chat.setChatMeta(ref, { characterVersionId: id });
+    beforeEach(async () => {
+        vi.spyOn(await import("../storage/serverAuth"), "authFetch").mockImplementation(server.fetch);
+        const card = { name: "C", desc: "archived" };
+        server.set("characterVersions", "archive", { id: "archive", characterId: "c", label: "", createdAt: 1, card });
+        patchRawCharacter("c", [
+            ["versions", [{ id: "archive", label: "", characterVersion: "1", createdAt: 1 }]],
+            ["desc", "old"],
+        ]);
+    });
+
+    it("still finishes the line when the chat gets a version that is gone while a command waits", async () => {
+        const ref = freshChat();
+        hooks.input = async () => {
+            useVersion(ref, "deleted");
+            return "yes";
+        };
+        // Stopped in its middle, the line would stay in the box, and sending it again would cut B too.
+        expect(await processMultiCommand("/cut 0 | /input Sure? | /setvar key=done 1", ref)).toBe("");
+        expect(texts(ref)).toEqual(["B", "C", "D"]);
+        expect(chat.findChat(ref)!.scriptstate).toEqual({ $done: "1" });
+    });
+
+    const rewrite = () => patchRawCharacter("c", [["desc", "new"]]);
+    it.each<[string, string, (ref: chat.ChatRef) => unknown]>([
+        ["a trigger of the line rewrites it", "new", rewrite],
+        ["the chat gets another version", "archived", (ref) => useVersion(ref, "archive")],
+        [
+            "a trigger rewrites it and the chat gets a version that is gone",
+            "new",
+            (ref) => [rewrite(), useVersion(ref, "deleted")],
+        ],
+    ])("is the current one for the next command when %s", async (_, current, change) => {
+        const ref = freshChat();
+        hooks.trigger = change;
+        vi.mocked(alertNormal).mockClear();
+        await processMultiCommand("/echo {{description}} | /trigger rewrite | /echo {{description}}", ref);
+        expect(vi.mocked(alertNormal).mock.calls).toEqual([["old"], [current]]);
     });
 });
 
