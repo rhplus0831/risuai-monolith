@@ -172,14 +172,24 @@ edits.
   an evaluated one can put the persona or chat messages into a `url()`. So the media of listings and the notice stay
   open. A plugin can write a card's notes, so in a chat (`chaId` of `MultiLangDisplay.svelte`) their media are closed
   and asked about like a row's.
-- For custom GUI templates, `Chat.svelte` calls `risuChatParser` with `renderMode: "gui"`. `parseGuiHtml` keeps the
-  owner's tags separate while evaluating CBS, then escapes the result once. Blocks can select and repeat elements. Text,
-  classes and links can use substitutions. Keep CSS literal in `style` elements and attributes. To select styles with
-  CBS, put the condition around the element. Ordinary CBS keeps raw values. HTML chat exports and rich copy escape
-  scalar names. Export bodies pass through `sanitizeExportHtml` after transformations.
-- `drawnGuiHtml` draws no CSS of a GUI template but that of `guiHtmlStyles`, which reads the text of the template alone.
-  A block can cut a tag in two and so make a style of the text behind it, and browsers read `noscript` or `select`
-  differently. So one device can judge a [plugin's save](../plugin-data-access.md#writes) for all of them.
+- For custom GUI templates, `Chat.svelte` calls `risuChatParser` with `guiStyles`. `parseGuiHtml` keeps the owner's tags
+  and the pieces of their CSS separate while evaluating CBS, then escapes the result once. Blocks can select and repeat
+  both. Text, classes and links can use substitutions. A value, an entry of a loop and an argument of a function are
+  text there ([`plainValues`](runtime.md#invariants)). Ordinary CBS keeps raw values. HTML chat exports and rich copy
+  escape scalar names. Export bodies pass through `sanitizeExportHtml` after transformations.
+- In the CSS of a GUI template a macro gives a value and no structure. `fillCss` fits it to the token around it:
+  numbers, names, colors, plain quoted texts and lists of them in a declaration, one name or number in a selector or a
+  condition, any text in a string. It names no function or at-rule. What does not fit is left out, and a rule whose
+  selector or condition needs it applies to nothing. A tag that CBS leaves as text, such as a comment or an else in an
+  `{{#if}}`, stands there as `{{}}`, which browsers read as they read the tag in RisuAI. A style with CSS from a
+  `{{#func}}` is left out.
+- `drawnGuiHtml` draws no CSS of a GUI template but that of `guiHtmlStyles`, which reads the text of the template alone,
+  and what `parseGuiHtml` has made of it. A block can cut a tag in two and so make a style of the text behind it, and
+  browsers read `noscript` or `select` differently. So one device can judge a
+  [plugin's save](../plugin-data-access.md#writes) for all of them.
+- In a style with CBS an address loads only if the same address stands whole between the tags, in the same kind of place
+  (`@import` or not). `judgedCssAddresses` names these for the gate and for the question before a plugin's save. Keep it
+  the only reader for both, or something loads that no question named.
 - `{{codeblock::lang::code}}` must evaluate to readable text, because a send stores evaluated messages and prompts carry
   them. `shared/cbs/registry.ts` therefore writes the code entity-escaped inside a `pre-hljs-placeholder` tag.
   `renderHighlightableMarkdown` takes that body out of the source before Markdown can rewrite it (`renderCarryingCode`),
@@ -235,7 +245,8 @@ Runner, slow-test, and timing rules belong to [test-harness](../test-harness.md)
 - Parser, rendering, streaming reuse, lazy KaTeX/Highlight.js and tab transform:
   `pnpm --silent test:agent src/ts/parser` (the colocated `streamingRender.test.ts` and `parser.lazyMarkdown.test.ts`
   sit beside `tests/`).
-- `src/lib/ChatScreens/Chat.controls.test.ts` exercises GUI name substitutions against ordinary CBS output.
+- `src/lib/ChatScreens/Chat.controls.test.ts` exercises GUI name substitutions against ordinary CBS output, and what
+  macros, loops and functions give in a GUI template and its CSS.
 - `shared/tests/cssImportPolicy.test.ts`, `src/ts/parser/tests/trimMarkdown{Style,SharingStyles}.test.ts`,
   `src/lib/ChatScreens/{CssImportBanner,ChatBody.styles}.svelte.test.ts` and
   `src/lib/Setting/Pages/Display/CssImportHosts.svelte.test.ts` cover SVG namespaces, HTML escaping, `@import`

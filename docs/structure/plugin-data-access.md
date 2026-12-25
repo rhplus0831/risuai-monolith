@@ -107,8 +107,10 @@
 - Every device requests the addresses in Custom CSS and Chat HTML, and an address can carry text. So `leaveOutStyles`
   asks for each server that a save adds to them. It is the permission that the plugin's own requests to the server need
   (`fetch_<host>`), so a later save asks nothing. Without a Yes, or with an address that the app cannot read, the
-  setting keeps its text and `conflicts` names it. Free are the servers in the stored text, those in a text that this
-  script has saved over since the page was loaded, and the font servers of `shared/cssImportPolicy.ts`.
+  setting keeps its text and `conflicts` names it.
+- No question is needed for the servers in the stored text, those in a text that this script has saved over since the
+  page was loaded, and the font servers of `shared/cssImportPolicy.ts`. Nor is one for an address in Chat HTML with CBS
+  in it, which [never loads](cbs-rendering/display.md#invariants).
 - Character setters refuse a payload whose `chaId` differs from the captured target, and `setChatToIndex` refuses a
   `chat.id` other than the captured member. No opt-in lifts this.
 - Setters capture supplied tokens before consent and strip them before validation. A token authorizes a write only when

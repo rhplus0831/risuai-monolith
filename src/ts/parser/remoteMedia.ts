@@ -271,19 +271,37 @@ export function openRemoteCss(text: string, mayLoad: MayLoad, waiting: Map<strin
     return changeCss(text, opening(mayLoad, waiting));
 }
 
+/** An address with its kind of place: what is harmless as a picture can name servers as a style sheet. */
+const inItsPlace = (value: string, { imported }: Place) => `${imported ? "@import" : "url"} ${value}`;
+
+/** CSS with each address closed that `keep` does not take, also one of this app or one that only a browser can tell. */
+export const closeCssAddresses = (css: string, keep: (address: string) => boolean): string =>
+    changeCss(css, (value, place) =>
+        value !== undefined && keep(inItsPlace(value, place)) ? undefined : "data:image/svg+xml;held=,",
+    );
+
 /**
- * The addresses on other servers in CSS that goes into the page as it is. One that nothing may request is there as its
- * piece of the text: this browser cannot tell whose it is, though another may, or it is a file that can name others.
+ * The addresses in CSS that goes into the page as it is. The question before a plugin's save takes `remote` from here,
+ * and where CBS puts CSS together, only an address with a `key` from here loads. So nothing loads that no question named.
  */
-export function remoteCssAddresses(text: string): (RemoteAddress | string)[] {
+export function judgedCssAddresses(text: string): { key?: string; remote?: RemoteAddress | string }[] {
     return cssAddresses(text).flatMap(({ start, end, value, bad, imported }) => {
         const piece = text.slice(start, end);
         // No browser requests a cut address, but after an escaped bracket Firefox reads on where others still skip.
-        if (bad) return piece.includes("\\)") ? piece : [];
-        const address = value === undefined ? "never" : readAddress(value, { imported, part: true });
-        return address === "own" ? [] : address === "never" ? piece : address;
+        if (bad) return piece.includes("\\)") ? { remote: piece } : [];
+        if (value === undefined) return { remote: piece };
+        const key = inItsPlace(value, { imported });
+        const address = readAddress(value, { imported, part: true });
+        return { key, remote: address === "own" ? undefined : address === "never" ? piece : address };
     });
 }
+
+/**
+ * The addresses on other servers in such CSS. One that nothing may request is there as its piece of the text: this
+ * browser cannot tell whose it is, though another may, or it is a file that can name others.
+ */
+export const remoteCssAddresses = (text: string): (RemoteAddress | string)[] =>
+    judgedCssAddresses(text).flatMap(({ remote }) => remote ?? []);
 
 /** The servers that the closed picture, sound or video at `target` waits for. A tap on a link or button is its own. */
 export function closedMediaAt(target: EventTarget | null): Map<string, string> {

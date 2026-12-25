@@ -369,9 +369,9 @@ Look for component contracts in their `<script>` headers and module contracts in
     [`globalStyle` check](plugin-sandbox.md#permission-list).
   - `ChatBody`'s `finishedRows` holds only sanitized output and style descriptors, taken before `checkImg` or media
     recovery touch the DOM, so a remount hit never sends unsanitized HTML to `{@html}`.
-  - Custom GUI rendering uses `risuChatParser` with `renderMode: "gui"` for
-    [literal CBS values and owner-authored styles](cbs-rendering/display.md#invariants). Ordinary prompt CBS keeps raw
-    values. `renderGuiHtmlPart` whitelists tags and keeps link targets starting with `https`.
+  - Custom GUI rendering uses `risuChatParser` with `guiStyles`, so that CBS gives
+    [text and values, but no markup or CSS of its own](cbs-rendering/display.md#invariants). Ordinary prompt CBS keeps
+    raw values. `renderGuiHtmlPart` whitelists tags and keeps link targets starting with `https`.
   - Preserve [safe boot's CSS switch](app-shell.md#safe-boot) for `CustomCSSStore` and the `customHTML` row theme.
 - Key editable lists by entry and bind through guarded getters and setters. Chrome fires `change` when removing a
   focused, edited control. Binding `list[i]` in an unkeyed `#each` can then write to the new row at that index.

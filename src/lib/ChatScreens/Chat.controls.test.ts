@@ -27,6 +27,7 @@ import { language } from "src/lang";
 import { alertConfirm, alertError, alertNormal } from "src/ts/alert";
 import * as parser from "src/ts/parser/parser.svelte";
 import * as globalApi from "src/ts/globalApi.svelte";
+import { styleServers } from "src/ts/plugins/apiV3/pluginGuardedWrites";
 import { addCharacter, characterList, updateCharacter } from "src/ts/storage/characterStore.svelte";
 import { acceptRemoteChat, findChat, selectChat, setChatMeta } from "src/ts/storage/chatStore.svelte";
 import { selectCharacter } from "src/ts/storage/selection.svelte";
@@ -359,6 +360,285 @@ it.each([
     expect(box.querySelector("style")?.textContent?.trim()).toBe("/* <table> */");
     const styled = [box, ...box.querySelectorAll("[style]")];
     expect(styled.map((element) => element.getAttribute("style")).filter(Boolean)).toEqual(["color: blue;"]);
+});
+
+/** The styles that a custom GUI row draws, its sheets first, in a chat with these variables. */
+async function guiStyles(template: string, variables: Record<string, string>) {
+    const stored = Object.entries(variables).map(([name, value]) => [`$${name}`, value]);
+    chatStore.mergeChatMeta(ref, "scriptstate", Object.fromEntries(stored));
+    settings.ui.theme = "customHTML";
+    settings.ui.guiHTML = `<div class="owner-template">${template}</div>`;
+    await render();
+    const box = target.querySelector(".owner-template")!;
+    const sheets = Array.from(box.querySelectorAll("style"), (sheet) => sheet.textContent!.trim());
+    const own = Array.from(box.querySelectorAll("[style]"), (element) => element.getAttribute("style")!);
+    return [...sheets, ...own.filter(Boolean)];
+}
+
+it.each([
+    [
+        "conditions in a style",
+        `<p style="{{#if {{equal::{{role}}::char}}}}text-align:right{{/if}}{{#if 0}}color:red{{/if}}">x</p>`,
+        "text-align: right;",
+    ],
+    ["a number in a style", `<p style="width:{{getvar::hp}}%">x</p>`, "width: 40%;"],
+    [
+        "values in a sheet",
+        "<style>.a{color:{{getvar::color}};width:{{? {{getvar::hp}} / 2}}px}.b{color:#{{getvar::hex}}}</style>",
+        ".a{color:rgba(1, 2, 3, .5);width:20px}.b{color:#00ff7f}",
+    ],
+    // An empty block is what CSS makes of these tags: it skips them in a sheet, and in a `style=` also what is behind.
+    [
+        "tags that CBS leaves as text in a sheet",
+        `<style>{{// {{user}}'s }}\n.a{color:red}\n{{setvar::a::"}}@media print{.b{}}</style>`,
+        "{{}}\n.a{color:red}\n{{}}@media print{.b{}}",
+    ],
+    ...["{{:else}}", "{{else}}", "{{#else}}", "{{:else if {{getvar::hp}}}}", "{{// or }}"].map((tag) => [
+        `${tag} in an \`{{#if}}\``,
+        `<p style="{{#if 1}}text-align:right;${tag}text-align:left;{{/if}}">x</p>`,
+        "text-align: right;",
+    ]),
+    [
+        "such tags in a text",
+        `<style>.a{quotes:"{{#if 1}}a{{:else}}b{{/if}}" "{{// {{getvar::hp}} }}"}</style>`,
+        String.raw`.a{quotes:"a\7b \7b \3a else\7d \7d b" "\7b \7b \2f \2f  40 \7d \7d "}`,
+    ],
+    [
+        "a list with a text in quotes",
+        "<style>.a{font-family:{{getvar::font}}}</style>",
+        ".a{font-family:'Noto Sans KR', sans-serif}",
+    ],
+    [
+        "a loop and names in a sheet",
+        "<style>{{#each [1,2] as n}}.a-{{slot::n}}:nth-child({{slot::n}}){top:{{slot::n}}px}{{/each}}</style>",
+        ".a-1:nth-child(1){top:1px}.a-2:nth-child(2){top:2px}",
+    ],
+    [
+        "a choice between rules",
+        "<style>{{#when 0}}.b{}{{:else}}@media (min-width:{{getvar::hp}}px){#c{color:red}}{{/when}}</style>",
+        "@media (min-width:40px){#c{color:red}}",
+    ],
+    [
+        "a choice in lines of their own",
+        "<style>{{#when 0}}\n.b{}\n{{:else}}\n  .c{color:red}\n{{/when}}</style>",
+        ".c{color:red}",
+    ],
+    ["a condition in a selector", "<style>.a{{#if 1}} .b {{/if}}{color:red}</style>", ".a.b{color:red}"],
+    [
+        "a picture that a condition chooses",
+        "<style>.a{background:{{#if 1}}url(https://a.example.com/a.png){{/if}};top:{{getvar::hp}}px}</style>",
+        ".a{background:url(https://a.example.com/a.png);top:40px}",
+    ],
+    [
+        "text in quotes",
+        `<style>.a::before{content:"{{getvar::name}}"}</style>`,
+        String.raw`.a::before{content:"Ann \22 A\22  Lee"}`,
+    ],
+    [
+        "a number in a text with a slash",
+        `<style>.a::before{content:"{{getvar::hp}}/100"}</style>`,
+        `.a::before{content:"" "40" "/100"}`,
+    ],
+    ["a text in a selector", `<style>[title="{{getvar::hp}}/100"]{}</style>`, `[title="40/100"]{}`],
+    [
+        "text behind a backslash",
+        String.raw`<style>.a::before{content:"C:\\{{getvar::hp}}"}</style>`,
+        String.raw`.a::before{content:"C:\\" "40" ""}`,
+    ],
+    [
+        "an icon and a name behind a quotation mark",
+        String.raw`<style>.a::before{content:"\{{getvar::icon}}"}.b::before{content:"\201C{{getvar::hp}}"}</style>`,
+        String.raw`.a::before{content:"\f101"}.b::before{content:"\201C 40"}`,
+    ],
+    [
+        "a text with a colon where only one text may stand",
+        `<style>.a{Quotes:"{{getvar::hp}}: " "/";list-style:inside "{{getvar::hp}}: "}</style>`,
+        `.a{Quotes:"40: " "/";list-style:inside "40: "}`,
+    ],
+])("custom GUI evaluates %s", async (_, template, style) => {
+    const values = { hp: "40", color: "rgba(1, 2, 3, .5)", hex: "00ff7f", name: 'Ann "A" Lee', icon: "f101" };
+    expect(await guiStyles(template, { ...values, font: "'Noto Sans KR', sans-serif" })).toEqual([style]);
+});
+
+it.each([
+    ["a second rule", ".a{color:{{getvar::value}}}", "red}body{opacity:.2", ".a{color: }"],
+    [
+        "a second sheet",
+        ".a{color:{{getvar::value}}}",
+        '</style><style>@import "https://a.example.com/a.css";',
+        ".a{color: }",
+    ],
+    ["a second declaration", ".a{color:{{getvar::value}}}", "red;position:fixed", ".a{color: }"],
+    ["a text without its end", ".a{color:{{getvar::value}}}", `'a' "b`, ".a{color: }"],
+    ["a second selector", ".a{{getvar::value}}{color:red}", ", body", ".a_{color:red}"],
+    ["a tag that CBS leaves as text", ".a{{getvar::value}} .b{color:red}", "{{x}}", ".a_ .b{color:red}"],
+    ["another condition", "@media {{getvar::value}}{.a{}}", "print,all", "@media _{.a{}}"],
+    ["the end of a comment", "/*{{getvar::value}}*/.a{color:red}", "*/body{opacity:.2}/*", "/* */.a{color:red}"],
+    ["the start of a comment", ".a{width:calc(6px/{{getvar::value}}*2)}.b{}", "", ".a{width:calc(6px/ *2)}.b{}"],
+    [
+        "the end of a text",
+        `.a{content:"{{getvar::value}}"}`,
+        '"}body{opacity:0}',
+        String.raw`.a{content:"" "\22 \7d body\7b opacity\3a 0\7d " ""}`,
+    ],
+    [
+        "the lines behind a text without its end",
+        String.raw`.a{content:"\{{getvar::value}}` + "\n;color:red}",
+        "f101",
+        String.raw`.a{content:"\_` + "\n;color:red}",
+    ],
+    ["the end of an old comment", "{{getvar::value}}>.b{color:red}", "--", "_>.b{color:red}"],
+    ["the end of an old comment before an at-rule", `{{getvar::value}}>@import "/a.css";`, "--", `_>@import "/a.css";`],
+    ["the end of an old comment around nothing", "-{{getvar::value}}->.b{color:red}", "", "- ->.b{color:red}"],
+    ["the start of an old comment", "<!{{getvar::value}}.b{color:red}", "--a", "<!_.b{color:red}"],
+    ["the start of an old comment around nothing", "<{{getvar::value}}!--.b{color:red}", "", "< !--.b{color:red}"],
+    ["an escape", String.raw`.a\7{{getvar::value}} b{color:red}`, "5", String.raw`.a\7_ b{color:red}`],
+    [
+        "a sign that an address needs",
+        String.raw`.a{--b:"\{{getvar::value}}\{{getvar::value}}a.example.com"}`,
+        "2f",
+        String.raw`.a{--b:"\ \ a.example.com"}`,
+    ],
+    ["an address", ".a{background:{{getvar::value}}}", "url(https://a.example.com/a.png)", ".a{background: }"],
+    [
+        "a part of an address",
+        ".a{background:url(/{{getvar::value}}.png)}",
+        "a",
+        `.a{background:url("data:image/svg+xml;held=,")}`,
+    ],
+    [
+        "an address through a variable of CSS",
+        `.a{--b:"{{getvar::value}}";background:image-set(var(--b) 1x)}`,
+        "//a.example.com",
+        String.raw`.a{--b:"" "\2f \2f a\2e example\2e com" "";background:url("data:image/svg+xml;held=,")}`,
+    ],
+    ["the name of a function", `.a{background:{{getvar::value}}("/a.png")}`, "url", `.a{background:_("/a.png")}`],
+    ["the name of a function behind a color", ".a{color:#{{getvar::value}}rl(/a)}", "a,u", ".a{color:#_rl(/a)}"],
+    ["a function of the template", ".a{color:{{getvar::value}}}", "--lab(1)", ".a{color: }"],
+    [
+        "the end of a function's name",
+        `.a{color:--\\66 {{getvar::value}};width:--\u00a0{{getvar::value}}}`,
+        "lab(1)",
+        `.a{color:--\\66   lab(1);width:--\u00a0  lab(1)}`,
+    ],
+    [
+        "an address through a variable behind the name of another property",
+        `.a{quotes:x;--b:"{{getvar::value}}";--c:quotes,"{{getvar::value}}";--d:var(--e,(;quotes:x))"{{getvar::value}}"}`,
+        "/b",
+        String.raw`.a{quotes:x;--b:"" "\2f b" "";--c:quotes,"" "\2f b" "";--d:var(--e,(;quotes:x))"" "\2f b" ""}`,
+    ],
+    ["the name of an at-rule", `@{{getvar::value}} "/a.css";`, "import", `@_ "/a.css";`],
+    [
+        "the end of the first half of a choice",
+        "{{#when 1}}.a{top:{{getvar::value}}1px}.b{color:red}{{:else}}.c{}{{/when}}",
+        "{{:else}}",
+        ".a{top: 1px}.b{color:red}",
+    ],
+    [
+        // CBS writes a `<` where a block without an end began.
+        "the end of the sheet by a block without an end",
+        "{{#if {{getvar::value}}}}/style><b>{{#else}}{{/if}}",
+        "0",
+        "/style><b>{{}}",
+    ],
+    [
+        "both halves of a choice",
+        `{{#when 1}}.a{--b:"{{getvar::value}}"}{{:else}}body{opacity:.2}{{/when}}`,
+        "a\nb",
+        String.raw`.a{--b:"a\a b"}`,
+    ],
+])("custom GUI lets no macro in a style give %s", async (_, css, value, style) => {
+    expect(await guiStyles(`<style>${css}</style>`, { value })).toEqual([style]);
+});
+
+it.each([
+    [
+        "an else in a condition in the first half of a choice",
+        "<style>{{#when 1}}.a{top:{{#if 1}}{{getvar::hp}}px{{:else}}0{{/if}}}{{:else}}.b{}{{/when}}.c{top:0}</style>",
+        ".a{top:40px.c{top:0}",
+    ],
+    [
+        "an else in a condition in the second half of a choice",
+        "<style>{{#when 0}}.a{top:{{#if 1}}{{getvar::hp}}px{{:else}}0{{/if}}}{{:else}}.b{}{{/when}}.c{top:0}</style>",
+        "0}{{}}.b{}.c{top:0}",
+    ],
+    [
+        "an else that does not stand in a line of its own",
+        "<style>{{#when 1}}.a{\ntop:0\n}{{:else}}.b{top:{{getvar::hp}}px}{{/when}}</style>",
+        ".a{\ntop:0\n}{{}}.b{top:40px}",
+    ],
+    [
+        "a condition from one sheet to the next",
+        "<style>.a{top:0}{{#if 0}}.b{}</style><style>.c{}{{/if}}.d{top:{{getvar::hp}}px}</style>",
+        ".a{top:0}.d{top:40px}",
+    ],
+])("custom GUI cuts a style as RisuAI does by %s", async (_, template, style) => {
+    expect(await guiStyles(template, { hp: "40" })).toEqual([style]);
+});
+
+it("custom GUI leaves out a style with CSS from a function", async () => {
+    const template = "<style>{{#func f}}red{{/func}}.a{color:{{call::f}}}</style>";
+    expect((await guiStyles(`${template}<p style="top:1px">x</p>`, {})).filter(Boolean)).toEqual(["top: 1px;"]);
+});
+
+it("custom GUI takes the entries of a list and the arguments of a function as text", async () => {
+    // The first one reads the random part of the template's references, and writes its rule anew for the whole page.
+    const nonce = "{{settempvar::n::{{replace::{{arrayelement::{{split::$`:::}}::0}}::\ue000::}}}}";
+    const piece = (mark: string, n: number) => `${mark}{{tempvar::n}}:${n}\ue001`;
+    const macro = piece("\ue003", 4);
+    const sheet = `${piece("\ue000", 2)}${macro}body${macro}${piece("\ue002", 5)}${piece("\ue000", 6)}`;
+    const texts = [nonce + sheet, "a$'\n$`b", "0}}{{#if 1", "{{/if}}{{user}}", "{{slot::y}}", "a{", "{#if 1", "}"];
+    const drawn = `{{slot::x}}{{#if {{equal::{{slot::x}}::a{}}}}!{{/if}}`;
+    const list = `<ul>{{#each {{getvar::texts}} as x}}<li style='--x:"{{slot::x}}"'>${drawn}</li>{{/each}}</ul>`;
+    const calls = texts.map((_, i) => `{{call::f::{{getvar::t${i}}}}}`).join("");
+    const variables = Object.fromEntries(texts.map((text, i) => [`t${i}`, text]));
+    const styles = await guiStyles(
+        `<style>.a-{{getvar::m}}{opacity:.2}</style>${list}{{#func f}}<p>{{arg::1}}</p>{{/func}}${calls}`,
+        { ...variables, texts: JSON.stringify(texts), m: "b" },
+    );
+    expect(styles).toHaveLength(1 + texts.length);
+    expect(styles[0]).toBe(".a-b{opacity:.2}");
+    const shown = (name: string) =>
+        Array.from(target.querySelectorAll(`.owner-template ${name}`), (e) => e.textContent);
+    expect(shown("li")).toEqual(texts.map((text) => text + (text === "a{" ? "!" : "")));
+    // CBS ends an argument at the first two colons.
+    expect(shown("p")).toEqual(texts.map((text) => text.split("::")[0]));
+});
+
+it.each([
+    [
+        "a text that a line break cuts",
+        '.b{background:image-set("//a.example.com/x\n)}',
+        '.b{background:image-set("\n\n)}',
+    ],
+    ["another address with a blank", '.b{background:url("\u00a0//a.example.com/x")}', undefined],
+])(
+    "custom GUI loads no address in two parts that a plugin's save took for nothing in %s",
+    async (_, css, own = css) => {
+        const template = `<style>${css}.a{background:url(//a.exam{{#if 1}}ple.com/x{{/if}})}</style>`;
+        expect([...styleServers("guiHTML", template)]).toEqual([]);
+        expect(await guiStyles(template, {})).toEqual([`${own}.a{background:url("data:image/svg+xml;held=,")}`]);
+    },
+);
+
+it("custom GUI imports no style sheet that a plugin's save took for a picture", async () => {
+    const template = `<style>@im{{#if 1}}port{{/if}} url("data:text/css,*{background:url(//a.example.com)}");</style>`;
+    expect([...styleServers("guiHTML", template)]).toEqual([]);
+    expect(await guiStyles(template, {})).toEqual(['@import url("data:image/svg+xml;held=,");']);
+});
+
+it("custom GUI draws a style whose tag a condition keeps, and not as text without the tag", async () => {
+    const sheet = (shown: number) => `{{#if ${shown}}}<style>{{/if}}.a{top:${shown}}</style>`;
+    expect(await guiStyles(`x${sheet(1)}${sheet(0)}`, {})).toEqual([".a{top:1}"]);
+    expect(target.querySelector(".owner-template")!.textContent!.replace(/\s/g, "")).toBe("x.a{top:1}");
+});
+
+it("custom GUI stops when a loop makes a style longer than one evaluation may be", async () => {
+    settings.ui.theme = "customHTML";
+    const sheet = `<style>${".a{color:red}".repeat(8000)}.b{top:{{slot::n}}px}</style>`;
+    settings.ui.guiHTML = `<div class="owner-template">{{#each {{range::[1,100]}} as n}}${sheet}{{/each}}</div>`;
+    await render();
+    expect(target.querySelector(".owner-template")).toBeNull();
 });
 
 it.each(["name", "nickname"] as const)(

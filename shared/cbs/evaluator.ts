@@ -84,6 +84,15 @@ export type CbsParseArg = {
     /** The chat this parse runs for (default: the selected chat); see `matcherArg.chatRef`. */
     chatRef?: { chaId: string; chatId: string } | null;
     noteLorebook?: matcherArg["noteLorebook"];
+    /**
+     * What a macro or `#code` gives, an entry of `#each` and an argument of `call::` stay text. Chat HTML needs it, as
+     * its own tags stand in the evaluated text. Without it such a text can be read again as a part of the source, as in
+     * RisuAI: CBS in an entry or an argument runs, `$&`, `$$`, `` $` `` and `$'` in it mean what they do for `replaceAll`,
+     * and in a `#when` written in one line an `{{:else}}` or a line break from any value counts as the template's.
+     * The result has other signs for the braces of such a text until `showCbs`. So a tag in it is one of the template
+     * that CBS has left as text.
+     */
+    plainValues?: boolean;
 };
 
 type Evaluator = {
@@ -181,6 +190,20 @@ export function risuEscape(text: string) {
     });
 }
 
+const signs = "{}#<$";
+
+/**
+ * A value without the signs by which the evaluator reads CBS, `<user>` or a `$` pattern (`plainValues`): U+FDD1 to U+FDD5
+ * stand for them. A U+FEFF, which `trim` takes for white space, tells its line breaks from the template's.
+ */
+const hideCbs = (value: string) =>
+    value.replace(/[{}#<$\n]/g, (sign) =>
+        sign === "\n" ? "\ufeff\n" : String.fromCharCode(0xfdd1 + signs.indexOf(sign)),
+    );
+export const showCbs = (text: string) =>
+    text.replace(/[\ufeff\ufdd1-\ufdd5]/g, (sign) => signs[sign.charCodeAt(0) - 0xfdd1] ?? "");
+const sameText = (text: string) => text;
+
 function matcher(
     ev: Evaluator,
     p1: string,
@@ -265,14 +288,14 @@ export const dateTimeFormat = (main: string, time = 0) => {
         .replace(/A/g, date.getHours() >= 12 ? "PM" : "AM");
 };
 
-const legacyBlockMatcher = (p1: string, matcherArg: matcherArg) => {
+const legacyBlockMatcher = (p1: string, show: (text: string) => string) => {
     const bn = p1.indexOf("\n");
 
     if (bn === -1) {
         return null;
     }
 
-    const logic = p1.substring(0, bn);
+    const logic = show(p1.substring(0, bn));
     const content = p1.substring(bn + 1);
     const statement = logic.split(" ", 2);
 
@@ -614,11 +637,12 @@ function blockStartMatcher(
     return { type: "nothing" };
 }
 
-function trimLines(p1: string) {
+function trimLines(p1: string, plainValues?: boolean) {
     return p1
         .split("\n")
         .map((v) => {
-            return v.trimStart();
+            // An empty line of a value keeps its sign.
+            return v.trimStart() || (plainValues && v.endsWith("\ufeff") ? "\ufeff" : "");
         })
         .join("\n")
         .trim();
@@ -628,6 +652,7 @@ function blockEndMatcher(
     p1: string,
     type: { type: blockMatch; type2?: string; mode?: string },
     matcherArg: matcherArg,
+    plainValues?: boolean,
 ): string {
     const p1Trimmed = p1.trim();
     switch (type.type) {
@@ -637,19 +662,23 @@ function blockEndMatcher(
             return p1Trimmed;
         }
         case "parse": {
-            return trimLines(p1Trimmed);
+            return trimLines(p1Trimmed, plainValues);
         }
         case "each": {
             if (type.mode === "keep") {
                 return p1;
             }
-            return trimLines(p1Trimmed);
+            return trimLines(p1Trimmed, plainValues);
         }
         case "ifpure": {
             return p1;
         }
         case "newif":
         case "newif-falsy": {
+            // Where only a value that stays text brings line breaks, an else in the line of the block is still one.
+            if (plainValues && p1.includes("\n") && !/(?<!\ufeff)\n/.test(p1)) {
+                p1 = p1.replace("{{:else}}", "\n{{:else}}\n");
+            }
             const lines = p1.split("\n");
 
             // A comment or hidden key kept for storage brings its own line breaks into a block written in one line.
@@ -702,17 +731,18 @@ function blockEndMatcher(
         }
 
         case "normalize": {
-            return p1Trimmed
+            const hide = plainValues ? hideCbs : sameText;
+            return (plainValues ? p1Trimmed.replaceAll("\ufeff", "") : p1Trimmed)
                 .trim()
                 .replaceAll("\n", "")
                 .replaceAll("\t", "")
                 .replaceAll(/\\u([0-9A-Fa-f]{4})/g, (match, p1) => {
-                    return String.fromCharCode(parseInt(p1, 16));
+                    return hide(String.fromCharCode(parseInt(p1, 16)));
                 })
                 .replaceAll(/\\(.)/g, (match, p1) => {
                     switch (p1) {
                         case "n":
-                            return "\n";
+                            return hide("\n");
                         case "r":
                             return "\r";
                         case "t":
@@ -874,6 +904,7 @@ function parseText(ev: Evaluator, da: string, arg: CbsParseArg, budget: CbsBudge
     const isPureMode = () => {
         return pureModeNest.size > 0;
     };
+    const [hide, show] = arg.plainValues ? [hideCbs, showCbs] : [sameText, sameText];
 
     while (pointer < da.length) {
         if (budget) {
@@ -903,7 +934,7 @@ function parseText(ev: Evaluator, da: string, arg: CbsParseArg, budget: CbsBudge
                 }
                 pointer++;
                 const dat = nested.shift()!;
-                const mc = legacyBlockMatcher(dat, matcherObj);
+                const mc = legacyBlockMatcher(dat, show);
                 nested[0] += mc ?? `{#${dat}#}`;
                 break;
             }
@@ -926,7 +957,7 @@ function parseText(ev: Evaluator, da: string, arg: CbsParseArg, budget: CbsBudge
                         }
                         break;
                     }
-                    const matchResult = blockStartMatcher(ev, dat, matcherObj);
+                    const matchResult = blockStartMatcher(ev, show(dat), matcherObj);
                     if (matchResult.type === "nothing") {
                         nested[0] += `{{${dat}}}`;
                         break;
@@ -962,7 +993,7 @@ function parseText(ev: Evaluator, da: string, arg: CbsParseArg, budget: CbsBudge
                         }
                         blockNestType.delete(nested.length);
                         const dat2 = nested.shift()!;
-                        const matchResult = blockEndMatcher(dat2, blockType, matcherObj);
+                        const matchResult = blockEndMatcher(dat2, blockType, matcherObj, arg.plainValues);
                         if (blockType.type === "each") {
                             const asIndex = blockType.type2!.lastIndexOf(" as ");
                             let sub = blockType.type2!.substring(asIndex + 4).trim();
@@ -979,7 +1010,7 @@ function parseText(ev: Evaluator, da: string, arg: CbsParseArg, budget: CbsBudge
                             let added = "";
                             const slot = `{{slot::${sub}}}`;
                             for (let i = 0; i < array.length; i++) {
-                                const value = eachSlotText(array[i]);
+                                const value = hide(eachSlotText(array[i]));
                                 if (budget) {
                                     spendCbsWork(budget, 1 + replaceAllBound(matchResult, slot, value));
                                 }
@@ -1044,7 +1075,7 @@ function parseText(ev: Evaluator, da: string, arg: CbsParseArg, budget: CbsBudge
                         break;
                     }
                 }
-                const mc = isPureMode() ? null : matcher(ev, dat, matcherObj, tempVar);
+                const mc = isPureMode() ? null : matcher(ev, show(dat), matcherObj, tempVar);
                 if (budget && mc) {
                     spendCbsWork(budget, typeof mc === "string" ? mc.length : (mc.text?.length ?? 0));
                     checkCbsClock(budget);
@@ -1052,12 +1083,12 @@ function parseText(ev: Evaluator, da: string, arg: CbsParseArg, budget: CbsBudge
                 if (!mc && mc !== "") {
                     nested[0] += `{{${dat}}}`;
                 } else if (typeof mc === "string") {
-                    nested[0] += mc;
+                    nested[0] += hide(mc);
                 } else {
-                    nested[0] += mc.text;
+                    nested[0] += hide(mc.text);
                     tempVar = mc.var;
                     if (tempVar["__force_return__"]) {
-                        return tempVar["__return__"] ?? "null";
+                        return hide(tempVar["__return__"] ?? "null");
                     }
                 }
                 break;

@@ -600,6 +600,8 @@ describe("servers in the styles that a plugin saves", () => {
             `<table>{{#if 0}}</table>{{/if}}<tr style="background:url(//a.example.com)">`,
         ],
         ["a style that a macro keeps", `{{#if 1}}<style>${picture("a.example.com")}</style>{{/if}}`],
+        ["a rule that a macro keeps", `<style>{{#if 1}}${picture("a.example.com")}{{/if}}</style>`],
+        ["a style with a value from a macro", `<p style="top:{{getvar::a}}px;background:url(//a.example.com)">x</p>`],
         [
             "a class behind a tag that a macro cuts",
             `<p class="{{#if 0}}">{{/if}}<i class=" style=--x:url(//a.example.com) ">`,
@@ -616,8 +618,8 @@ describe("servers in the styles that a plugin saves", () => {
     it("are no question for what Chat HTML does not load", async () => {
         const { api } = await styled("script-styles-links");
         const link = `<a href="https://a.example.com/"><img src="https://a.example.com/a.png"></a>`;
-        // The chat never draws a style with a macro in it.
-        for (const guiHTML of [link, `<div><style>{{#if 1}}${picture("a.example.com")}{{/if}}</style></div>`]) {
+        // The chat never loads an address with a macro in it.
+        for (const guiHTML of [link, `<div><style>${picture("a.example.com", "?{{getvar::a}}")}</style></div>`]) {
             await api.setDatabaseLite({ guiHTML });
             expect(settings.ui.guiHTML).toBe(guiHTML);
         }

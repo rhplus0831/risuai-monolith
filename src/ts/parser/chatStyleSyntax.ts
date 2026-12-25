@@ -93,7 +93,7 @@ const cssUnescape = (text: string) =>
  * Cuts CSS text where a browser's tokenizer cuts it, so nothing can hide from the readers below: an unescaped line
  * break ends a string, an unquoted `url(` runs to the first unescaped parenthesis, and escapes can spell any name.
  */
-function* cssTokens(text: string): Generator<CssToken> {
+export function* cssTokens(text: string): Generator<CssToken> {
     for (let i = 0; i < text.length;) {
         const start = i;
         const c = text[i];

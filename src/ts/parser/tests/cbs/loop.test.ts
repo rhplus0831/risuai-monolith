@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, test, vi } from "vitest";
+import { showCbs } from "../../../../../shared/cbs/evaluator.ts";
 import { risuChatParser } from "../../parser.svelte";
 import { holdMockedChats, resetChatVariables, type MockedCharacter } from "./lib";
 import { setChatVar } from "../../chatVar.svelte";
@@ -106,6 +107,78 @@ describe("#each", () => {
     test('can omit "as"', () => {
         expect(quickParse("#each [1, 2, 3] n", "{{slot::n}} ")).toBe("123");
         expect(quickParse("#each [1, 2, 3] n", "{{slot::n}} ")).toBe("123");
+    });
+
+    describe("a text that a loop, a function or a variable puts into the template", () => {
+        const texts = ["{{? 1 + 1}}", "$&", "$$", "a$'b", "{{#if 0}}x{{/if}}y", '{"a":{"b":"c"}}'];
+        const loop = "{{#each {{getvar::texts}} as n}}[{{slot::n}}]{{/each}}";
+        const call = "{{#func f}}[{{arg::1}}]{{/func}}{{call::f::{{getvar::text}}}}";
+        const choice = (macro = "{{getvar::text}}") => `{{#when::1}}a${macro}b{{:else}}c{{/when}}`;
+        const decoded = choice("{{#code}}{{getvar::text}}{{/code}}");
+        const returned = "{{#func f}}{{return::{{getvar::text}}}}{{/func}}{{#each [1] as n}}{{call::f}}{{/each}}";
+        const elseTag = "\\u007b\\u007b:else\\u007d\\u007d";
+
+        const plain = (template: string) => showCbs(risuChatParser(template, { plainValues: true }));
+        const draw = (template: string, text: string, read: (template: string) => string = plain) => {
+            setChatVar("text", text);
+            return read(template);
+        };
+        beforeEach(() => setChatVar("texts", JSON.stringify(texts)));
+
+        test("is read as a part of it, as in RisuAI", () => {
+            expect(risuChatParser(loop)).toBe(`[2][{{slot::n}}][$][a]b][y][${texts[5]}]`);
+            const drawn = [...texts, "<user>"].map((text) => draw(call, text, risuChatParser));
+            expect(drawn).toEqual(["[2]", "[{{arg::1}}]", "[$]", "[a]b]", "[y]", `[${texts[5]}]`, "[User]"]);
+            expect(draw(choice(), "{{:else}}", risuChatParser)).toBe("a");
+            expect(draw(choice(), "x\n\ny", risuChatParser)).toBe("ax\n\nyb{{:else}}c");
+            expect(draw(decoded, elseTag, risuChatParser)).toBe("a");
+            expect(draw(decoded, "x\\ny", risuChatParser)).toBe("ax\nyb{{:else}}c");
+            expect(draw(returned, "{{user}}", risuChatParser)).toBe("User");
+        });
+
+        test("stays as it is with `plainValues`, also where a macro takes it", () => {
+            expect(plain(loop)).toBe(texts.map((text) => `[${text}]`).join(""));
+            for (const text of [...texts, "<user>"]) expect(draw(call, text)).toBe(`[${text}]`);
+            const temporary = "{{settempvar::t::{{getvar::text}}}}{{tempvar::t}}";
+            for (const macro of [undefined, "{{#if 1}}{{getvar::text}}{{/if}}", temporary])
+                for (const text of ["{{:else}}", "x\n\ny"]) expect(draw(choice(macro), text)).toBe(`a${text}b`);
+            expect(draw(decoded, elseTag)).toBe("a{{:else}}b");
+            expect(draw(decoded, "x\\ny")).toBe("ax\nyb");
+            expect(draw(returned, "{{user}}")).toBe("{{user}}");
+            expect(plain("{{#each {{getvar::texts}} as n}}{{equal::{{slot::n}}::$&}}{{/each}}")).toBe("010000");
+            setChatVar("texts", `[${texts[5]}]`);
+            expect(plain("{{#each {{getvar::texts}} as n}}{{element::{{slot::n}}::a::b}}{{/each}}")).toBe("c");
+        });
+
+        test("does not look like a tag that CBS leaves as text with `plainValues`", () => {
+            setChatVar("text", "{{x}}");
+            expect(risuChatParser("{{// {{getvar::text}} }}{{getvar::text}}", { plainValues: true })).toMatch(
+                /^\{\{\/\/ [^{}]+ \}\}[^{}]+$/,
+            );
+        });
+
+        test("does not take the slot of a loop out of a function with `plainValues`", () => {
+            const func = "{{#func f}}{{#code}}{{getvar::text}}{{slot::n}}{{/code}}{{/func}}";
+            const template = `${func}{{#each [1,2] as n}}{{call::f}}|{{/each}}`;
+            expect(draw(template, "\\u007b\\u007buser}}$'")).toBe("{{user}}$'1|{{user}}$'2|");
+        });
+
+        test.each([
+            "{{#if 1}}{{getvar::text}}{{/if}}",
+            "{{#when::1}}\n{{getvar::text}}\n{{/when}}",
+            "{{#when::1}}{{getvar::text}}{{/when}}",
+            "{{#each {{getvar::texts}} as n}}{{slot::n}}{{/each}}",
+            "{{#when::0}}a{{:else}} {{/when}}",
+            "{{#code}}{{getvar::text}}n{{/code}}",
+            "{{getvar::text}}c{{bkspc}}",
+            "{#if {{getvar::zero}}\nx#}",
+            "{{#func f}}a\nb{{/func}}{{#when::1}}{{call::f}}{{:else}}c{{/when}}",
+        ])("loses the same white space with `plainValues` in %s", (template) => {
+            setChatVar("text", "\n\n a\n  b\\\n");
+            setChatVar("texts", JSON.stringify(["\n a\n", "  b\n"]));
+            setChatVar("zero", "0\n");
+            expect(plain(template)).toBe(risuChatParser(template));
+        });
     });
 
     describe("Operators: whitespaces", () => {

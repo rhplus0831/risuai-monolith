@@ -104,6 +104,11 @@ IDs stay fixed while the parser reads the current records on each call.
   text and `"null"` for a missing path. It also follows nested strings containing JSON.
 - If the host can parse a nested `#each` item but runs out of stack serializing it, `eachSlotText` uses `"undefined"`
   for that slot. The loop still charges the replacement and continues with the next item.
+- Evaluated text can be read again as a part of the source, as in RisuAI: CBS in an entry of `#each` or an argument of
+  `call::` runs, `$&` and the like in it are patterns of `replaceAll`, and an `{{:else}}` or a line break in any value
+  counts in a `#when` written in one line. Shared cards can rely on it. `plainValues` turns it off, and only Chat HTML
+  passes it, because the owner's tags stand in that text. The result then has other signs for the braces of a value
+  until `showCbs`, so a tag in it is one that CBS has left as text. `loop.test.ts` holds both ways.
 - CBS dates use the evaluating host's time zone. `dateTimeFormat` formats month and weekday names in English.
   `metadata::browserlang` and its aliases read the tab language separately.
 

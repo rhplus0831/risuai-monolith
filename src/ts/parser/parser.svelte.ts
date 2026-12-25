@@ -2179,8 +2179,8 @@ function clientCbsHost(): CbsHost {
 /** `CbsParseArg` as the client passes it: `chara` may be a chat-free client character. */
 export type ClientCbsParseArg = Omit<CbsParseArg, "chara" | "getChatCoordinates"> & {
     chara?: CbsParseArg["chara"] | AnyClientCharacter | null;
-    /** Keeps CBS results as text while preserving the owner's GUI template markup. */
-    renderMode?: "gui";
+    /** The CSS of a GUI template, whose markup is kept while CBS results stay text. Gets what CBS makes of its styles. */
+    guiStyles?: Set<string>;
 };
 
 /** The supplied character contributes card fields. Only the host's context character supplies chats. */
@@ -2228,8 +2228,9 @@ function parseClientCbs(evaluator: ClientCbsEvaluator, text: string, arg: Client
     if (isCbsPlainText(text)) return evaluator.risuChatParser(text, sharedParseArg(arg));
     return withParseOwner(arg, () => {
         const input = withChatCoordinates(arg);
-        if (arg.renderMode === "gui") {
-            return parseGuiHtml(text, (source) => evaluator.risuChatParser(source, input), CLIENT_CBS_LIMITS);
+        if (arg.guiStyles) {
+            const evaluate = (source: string) => evaluator.risuChatParser(source, { ...input, plainValues: true });
+            return parseGuiHtml(text, evaluate, CLIENT_CBS_LIMITS, arg.guiStyles);
         }
         return evaluator.risuChatParser(text, input);
     });
