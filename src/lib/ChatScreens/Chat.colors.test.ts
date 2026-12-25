@@ -534,10 +534,38 @@ it("reads the label of a message's button that is pointed at, under every color 
         const { textcolor, borderc } = colorSchemePresets[name];
         expect(look("press")).toEqual([`press: ${textcolor} on ${borderc}`]);
     }
-    settings.ui.customCSS = ":root { --risu-theme-borderc: #123456 !important; }";
-    changeColorScheme("light");
+    for (const variable of ["--risu-theme-borderc", "--color-borderc"]) {
+        settings.ui.customCSS = `:root { ${variable}: #123456 !important; }`;
+        changeColorScheme("light");
+        flushSync();
+        expect(look("press")[0]).toContain("on #123456");
+    }
+    // Where the scheme's color stays, a plugin can change it.
+    settings.ui.customCSS = "";
+    changeColorScheme("default");
+    document.documentElement.style.setProperty("--color-borderc", "#123456");
     flushSync();
     expect(look("press")[0]).toContain("on #123456");
+});
+
+it.each([
+    ["custom CSS", "", "default"],
+    ["custom CSS", "metatron", "light"],
+    ["custom CSS", "mobilechat", "default"],
+    ["a plugin", "", "default"],
+    ["a plugin", "metatron", "default"],
+])("gives the boxes in a message the colors that %s sets on the page ('%s', %s)", async (setter, theme, scheme) => {
+    await render(theme);
+    if (setter === "custom CSS") {
+        settings.ui.customCSS = ":root { --color-textcolor: #ffee00; --color-darkbutton: #330033; }";
+    }
+    changeColorScheme(scheme);
+    if (setter === "a plugin") {
+        document.documentElement.style.setProperty("--color-textcolor", "#ffee00");
+        document.documentElement.style.setProperty("--color-darkbutton", "#330033");
+    }
+    flushSync();
+    expect(look("press")).toEqual(["press: #ffee00 on #330033"]);
 });
 
 const bubbles = [

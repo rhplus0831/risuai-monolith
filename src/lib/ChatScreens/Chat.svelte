@@ -2371,6 +2371,7 @@
             class:opacity-50={firstMessage && firstMessageDisabled}
             class:hidden={editTranslationMode}
             class:prose-invert={surface.type === "dark"}
+            style={surface.boxStyle}
             bind:this={bodyRoot}
             onclick={(event) => {
                 if (

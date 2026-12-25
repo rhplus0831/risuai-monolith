@@ -428,11 +428,12 @@ function messageCards(customCSS: string): "dark" | "light" {
 /**
  * What a message row is drawn on: the type of that surface, and the text colors that have to differ from the page's
  * there, as inline declarations. Colors a person set stay theirs: a custom text theme, and what `customCSS` declares.
+ * `boxStyle` takes the labels' colors back in the message, whose boxes draw the scheme's own background.
  */
 export function messageSurface(
     place: "bubble" | "transcript" | "bookmarks",
     customCSS: string,
-): { type: "dark" | "light"; style: string } {
+): { type: "dark" | "light"; style: string; boxStyle: string } {
     const scheme = settings.ui.colorScheme ?? defaultColorScheme;
     const page = schemeType(scheme);
     let type: "dark" | "light" = page;
@@ -486,11 +487,15 @@ export function messageSurface(
             if (color !== scheme[name]) colors[`--color-${name}`] = color;
         }
     }
+    const names = Object.keys(colors).filter(
+        (name) => !new RegExp(`${name.replace("--color", "")}\\s*:`).test(customCSS),
+    );
     return {
         type,
-        style: Object.entries(colors)
-            .filter(([name]) => !new RegExp(`${name.replace("--color", "")}\\s*:`).test(customCSS))
-            .map(([name, color]) => `${name}: ${color};`)
+        style: names.map((name) => `${name}: ${colors[name]};`).join(" "),
+        boxStyle: names
+            .filter((name) => name.startsWith("--color-"))
+            .map((name) => `${name}: var(${name.replace("--color", "--risu-theme")});`)
             .join(" "),
     };
 }
@@ -546,6 +551,7 @@ export function updateTextThemeAndCSS() {
     // Most schemes' text cannot be read on their `borderc`, which a message's button gets while it is pointed at.
     const { borderc, textcolor } = settings.ui.colorScheme ?? defaultColorScheme;
     const own = /-(?:borderc|textcolor)\s*:/.test(css);
-    const hover = own ? "var(--risu-theme-borderc)" : readableOn(textcolor, borderc, colorScheme);
-    root.style.setProperty("--risu-button-hover", hover);
+    const hover = own ? borderc : readableOn(textcolor, borderc, colorScheme);
+    // Empty takes the variable back to `src/styles.css`, which reads the page's border color, also a plugin's.
+    root.style.setProperty("--risu-button-hover", hover === borderc ? "" : hover);
 }
