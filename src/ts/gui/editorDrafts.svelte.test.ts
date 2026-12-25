@@ -5,6 +5,8 @@ vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).cre
 vi.mock("src/ts/stores.svelte", async () => (await import("src/ts/tests/storesMock")).createStoresMock());
 
 import { language } from "src/lang";
+import { languageEnglish } from "src/lang/en";
+import { languageKorean } from "src/lang/ko";
 import { alertConfirm, alertSelect } from "src/ts/alert";
 import UnsavedEditorDrafts from "src/lib/Others/UnsavedEditorDrafts.svelte";
 import { mountDraftBox, type Rows } from "src/ts/tests/draftBox";
@@ -116,6 +118,12 @@ describe("detached editor drafts", () => {
         ]);
         expect(restoreEditorDraft(address, { text: "base" })).toBeUndefined();
     });
+});
+
+it("has each text about unsaved drafts in Korean", () => {
+    expect(Object.keys(languageKorean.unsavedEditorDrafts).sort()).toEqual(
+        Object.keys(languageEnglish.unsavedEditorDrafts).sort(),
+    );
 });
 
 describe("shared leave decision", () => {

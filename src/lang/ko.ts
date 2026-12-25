@@ -28,8 +28,17 @@ export const languageKorean = {
         showFewer: "접기",
     },
     unsavedEditorDrafts: {
+        title: "저장하지 않은 편집 초안",
+        leaveQuestion: "나가기 전에 저장하지 않은 변경 사항을 초안으로 보관할까요?",
+        stay: "계속 편집",
+        keepAndLeave: "초안 보관 후 나가기",
+        discard: "버리기",
         discardConfirm: (label: string) =>
             `“${label}”의 저장하지 않은 내용을 버릴까요?\n\n이 작업은 되돌릴 수 없습니다.`,
+        copy: "복사",
+        copied: "복사됨",
+        conflict: "저장된 내용이 그사이 변경되었습니다",
+        unnamed: "텍스트 편집기",
         message: "메시지",
         messagePart: "메시지 일부",
         translation: "번역문",
