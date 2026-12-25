@@ -486,6 +486,28 @@ describe("one chat's trouble does not block the rest", () => {
             }),
     );
 
+    it.each([true, false])(
+        "removes a new chat with its character another device deleted, and says where to find it (recovered changes kept: %s)",
+        async (kept) => {
+            const create = async ({ fake, sync, chat, characters }: Awaited<ReturnType<typeof boot>>) => {
+                fake.store.delete(fake.kind("characters"), "c", fake.record("characters", "c")!.revision);
+                chat.createChat("c", { id: "new", name: "New", message: [m("x", "Hello")] } as any);
+                await sync.flushResources();
+                await vi.waitFor(() => expect(characters()).toEqual([]));
+                expect(sync.refusedItems()).toEqual([]);
+            };
+            if (kept) {
+                await withRecoveredChanges(async (tab) => {
+                    await create(tab);
+                    expect((await tab.drafts()).map(({ target }) => target)).toEqual(["c\0new"]);
+                });
+            } else await create(await boot());
+            expect(alerts.error.mock.calls).toEqual([
+                [kept ? "The character is gone. See Recovered changes" : "The character is gone."],
+            ]);
+        },
+    );
+
     it("learns about chats another tab created when its own create is acknowledged, and keeps saving", async () => {
         const { fake, sync, chat, mirrorIds } = await boot();
         fake.chatBatch([

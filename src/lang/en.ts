@@ -2249,8 +2249,7 @@ export const languageEnglish = {
     openMostRecentChat: "Open most recent chat",
     unnamedCharacter: "Unnamed",
     chatUnavailable: "the chat is not available on the server",
-    chatCreateRefused:
-        "This chat could not be created. Your local messages were kept—retry, export, or discard them from the refusal banner.",
+    chatCreateRefused: "This chat could not be saved because its character no longer exists.",
     resourceSaveTimedOut: "Save request timed out. Try again shortly.",
     auxSettingsSaveFailed:
         "Request stopped because the service settings could not be saved. Check your settings and try again.",

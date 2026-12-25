@@ -1052,8 +1052,7 @@ export const languageKorean = {
             pluginFolders: "플러그인 폴더",
         },
     },
-    chatCreateRefused:
-        "이 채팅을 생성하지 못했습니다. 작성한 메시지는 유지되며, 거부 알림 배너에서 재시도·내보내기·버리기를 선택할 수 있습니다.",
+    chatCreateRefused: "캐릭터가 더 이상 존재하지 않아 이 채팅을 저장하지 못했습니다.",
     resourceSaveTimedOut: "저장 요청 시간이 초과되었습니다. 잠시 후 다시 시도해 주세요.",
     resourceSaveUnconfirmed:
         "저장이 아직 확인되지 않아 다시 시도하고 있습니다. 이 페이지를 열어 둔 상태로 기다려 주세요.",

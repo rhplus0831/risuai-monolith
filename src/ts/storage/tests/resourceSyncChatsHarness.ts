@@ -25,6 +25,7 @@ export function createLanguageMock() {
             resourceReloaded: "reloaded",
             resourceRestored: "restored",
             memoryEditRefused: "Memory edit refused",
+            chatCreateRefused: "The character is gone.",
             chatChangesRefused: {
                 notice: (chat: string, changes: string) => `Not saved in ${chat}:\n${changes}`,
                 recovered: "See Recovered changes",
@@ -52,7 +53,12 @@ export function createLanguageMock() {
             ooc: { alreadyAnswered: "Answer already stored", oocExchangeGone: "Question removed" },
         } satisfies Pick<
             Language,
-            "resourceReloaded" | "resourceRestored" | "memoryEditRefused" | "chatChangesRefused" | "authorNote"
+            | "resourceReloaded"
+            | "resourceRestored"
+            | "memoryEditRefused"
+            | "chatCreateRefused"
+            | "chatChangesRefused"
+            | "authorNote"
         > & {
             chatMemos: Pick<Language["chatMemos"], "title">;
             oocToggles: Pick<Language["oocToggles"], "title">;

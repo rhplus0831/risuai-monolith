@@ -213,6 +213,31 @@ describe("conflict recovery", () => {
         expect(alert.alertError).toHaveBeenCalledTimes(1);
     });
 
+    it("points to the refusal banner when a new chat stays because only the server's chat of its id is gone", async () => {
+        const { server, chat, take, recover } = await boot();
+        const { alertError } = await import("../../alert");
+        const { language } = await import("src/lang");
+        const ref = { chaId: "c", chatId: "n" };
+        const create = (text: string) =>
+            ({ id: "n", name: "N", message: [m("u", "Hello"), m("r", text, "char")] }) as any;
+        server.chatBatch([
+            { characterId: "c", chatId: "n", baseRevision: null, ops: [{ op: "create", chat: create("theirs") }] },
+        ]);
+        chat.createChat("c", create("mine"));
+        // A reply that runs there delays the reload, and the chat is gone by the time it ends.
+        chat.applyServerGeneration(ref, { jobId: "J", messageId: "r", generationId: "g", text: "reply", seq: 0 });
+        expect(recover(take()).conflicts).toEqual([expect.objectContaining({ kind: "chat", id: "n" })]);
+        chat.endServerJob("J");
+        server.deleteChatForever("c", "n");
+        chat.finishDeferredReload({ characterId: "c", id: "n", revision: null, data: null });
+
+        expect(texts(chat.findChat(ref))).toEqual(["Hello", "reply"]);
+        expect(chat.refusedChatItems()).toEqual([
+            expect.objectContaining({ chatId: "n", reason: language.chatSaveRefused }),
+        ]);
+        expect(vi.mocked(alertError).mock.calls).toEqual([[language.chatSaveRefused]]);
+    });
+
     it("recognizes a create whose acknowledgement was lost and sends the edit made meanwhile after it", async () => {
         const { server, chat, take, applyForgotten, recover, commit } = await boot();
         const ref = { chaId: "c", chatId: "n" };

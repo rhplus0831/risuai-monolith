@@ -7940,8 +7940,13 @@ export function quarantineChat(
     }
 }
 
-function quarantineRefusedCreate(group: Pick<SentChatGroup, "key" | "seq" | "ops">) {
-    quarantineChat(group, language.chatCreateRefused, language.chatCreateRefused);
+/**
+ * A new chat whose character is gone. The character read that follows removes both here, so the alert
+ * points to Recovered changes, where the draft journal, if there is one, keeps the chat.
+ */
+function quarantineRefusedCreate(group: SentChatGroup) {
+    const reason = language.chatCreateRefused;
+    quarantineChat(group, reason, conflictListener ? `${reason} ${language.chatChangesRefused.recovered}` : reason);
 }
 
 function markDiscarded(key: string, seq: number) {
@@ -10930,7 +10935,8 @@ export function finishDeferredReload(server: RemoteChat): string | null {
     if (server.revision === null) {
         const entry = pending.get(key);
         if (entry?.create || isCreateResend(entry)) {
-            quarantineRefusedCreate({ key, seq: workSeq(key), ops: [] });
+            // Only the chat is known to be gone: it stays in the list, beside the refusal banner.
+            quarantineChat({ key, seq: workSeq(key), ops: [] }, language.chatSaveRefused, language.chatSaveRefused);
         } else {
             captureChatConflict(key, { gone: true });
             discardChatWork(key, 0);
