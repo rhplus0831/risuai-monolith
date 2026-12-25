@@ -361,6 +361,12 @@ export function promptConvertion(files: { name: string; content: string; type: s
     preset.name ||= "Converted from JSON";
 
     settings.presets.push(normalizePreset(preset, { id: newPresetId() }));
+    if (!files.some((file) => file.type === "STINST" || file.type === "STCONTEXT")) {
+        // Samplers alone name no chat format: a template without sequences sends all messages without their roles.
+        addModelPreset({ name: preset.name });
+        alertNormal("Preset converted successfully. You can find it in bot setting presets");
+        return;
+    }
     // The instruct chat format belongs to a connection: it gets one of its own, in a model preset that
     // is not selected.
     const slot = {

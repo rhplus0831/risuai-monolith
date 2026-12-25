@@ -74,6 +74,26 @@ it.each([
     expect(settings.presets.at(-1)).toMatchObject({ temperature: -1000, top_p: -1000, repetition_penalty: -1000 });
 });
 
+it("makes no connection from a sampler file alone, which holds no chat format", async () => {
+    const real = await vi.importActual<typeof import("src/ts/process/prompt")>("src/ts/process/prompt");
+    vi.mocked(promptConvertion).mockImplementationOnce(real.promptConvertion);
+    installFlatDatabase({
+        botPresets: [{ id: "own", name: "Own" }],
+        modelProfiles: [{ id: "mine", name: "Mine", modelId: "gpt-5.5" }],
+    });
+    const content = JSON.stringify({ temp: 0.7, rep_pen: 1.1, top_p: 0.9, min_length: 0, samplers: ["temp"] });
+    const { target, buttons } = await openTool([{ name: "sampler.json", content }]);
+    expect(target.textContent).toContain("PARAMETERS");
+
+    buttons("Run")[0].click();
+
+    // An empty template would send all messages as one text that does not say who spoke.
+    expect(settings.modelProfiles.map((profile) => profile.name)).toEqual(["Mine"]);
+    expect(settings.presets.at(-1)).toMatchObject({ name: "Converted from JSON", temperature: 70 });
+    expect(settings.modelPresets.at(-1)).toMatchObject({ name: "Converted from JSON" });
+    expect(alertNormal).toHaveBeenCalledExactlyOnceWith(expect.not.stringContaining("connection"));
+});
+
 it("keeps the chat format of an instruct file in a connection that the new model preset uses", async () => {
     const real = await vi.importActual<typeof import("src/ts/process/prompt")>("src/ts/process/prompt");
     vi.mocked(promptConvertion).mockImplementationOnce(real.promptConvertion);
