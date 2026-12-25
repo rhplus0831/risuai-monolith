@@ -307,6 +307,190 @@ describe("durable composers", () => {
                 expect(await drive(journal.listDrafts())).toEqual([]);
             });
 
+            describe("that sends a text while it still stands in the box here", () => {
+                type Box = ReturnType<typeof createComposer>;
+                /** A box with `text`, typed here or shown by a reload. */
+                async function show(text: Partial<ComposerValue>, reloaded = false): Promise<Box> {
+                    vi.spyOn(recoveryDrafts, "refresh").mockResolvedValue();
+                    const { value } = screen();
+                    if (reloaded) await drive(journal.putComposer(a, { ...nothing, ...text }));
+                    await open(value, a);
+                    if (!reloaded) fill(value, text);
+                    await drive(value.flush());
+                    return value;
+                }
+                /** The box after a visit to Settings. `there` has happened in the other window before it. */
+                async function visitSettings(box: Box, there: () => Promise<unknown>): Promise<Box> {
+                    await there();
+                    box.destroy();
+                    await settle();
+                    const { value: next } = screen();
+                    await open(next, a);
+                    await drive(next.flush());
+                    return next;
+                }
+                const boxAfter = async (
+                    text: Partial<ComposerValue>,
+                    there: () => Promise<unknown>,
+                    reloaded = false,
+                ) => boxes(await visitSettings(await show(text, reloaded), there));
+                // The other window's send or its typing takes the stored text.
+                const take = () => drive(journal.removeComposersOf("c", "a"));
+                const writeOver = () => drive(journal.putComposer(a, { ...nothing, input: "Written there" }));
+                type Arrive = ReturnType<typeof holdChat>;
+                /** A message this page has not sent. The page remembers the ids of its own beyond each test. */
+                let elsewhere = 0;
+                const arriveFrom = (arrive: Arrive, message: Parameters<Arrive>[0]) =>
+                    arrive({ chatId: `elsewhere-${++elsewhere}`, ...message });
+
+                it.each<[string, Partial<ComposerValue>, Parameters<Arrive>[0]]>([
+                    ["a text", { input: first }, { data: first }],
+                    ["a text with its file", { input: first, files: ["picture"] }, { data: first + picture }],
+                    ["a Draft", { input: "Original", draft: first }, { data: first }],
+                    [
+                        "an original that had no translation here",
+                        { input: "Outdated", translate: first },
+                        { data: "Its translation", translation: { text: first } },
+                    ],
+                    [
+                        "such an original with its text file",
+                        { input: "Outdated" + notes, translate: first, pair: { fileTagsLength: notes.length } },
+                        { data: "Its translation" + notes, translation: { text: first + notes } },
+                    ],
+                ])("takes %s out of the box", async (_, text, sent) => {
+                    const arrive = holdChat("Hello");
+                    const send = () => take().then(() => arriveFrom(arrive, sent));
+                    for (const reloaded of [false, true]) {
+                        expect(await boxAfter(text, send, reloaded)).toEqual(nothing);
+                        expect(await drive(journal.readComposer(a))).toBeNull();
+                        const next = { ...nothing, input: "Written there" };
+                        expect(await boxAfter(text, () => send().then(writeOver), reloaded)).toEqual(next);
+                        expect(await drive(journal.listDrafts())).toEqual([]);
+                        await take();
+                    }
+                });
+
+                it("takes it out of the box also when a reload showed it before the chat had loaded", async () => {
+                    const arrive = holdChat("Hello");
+                    const unloaded = vi.spyOn(chatStore, "findChat").mockReturnValue(undefined);
+                    vi.spyOn(chatStore, "ensureChatWindowLoaded").mockImplementationOnce(async () => {
+                        await Promise.resolve();
+                        unloaded.mockRestore();
+                        return chatStore.findChat(ref);
+                    });
+                    const send = () => take().then(() => arriveFrom(arrive, { data: first }));
+                    expect(await boxAfter({ input: first }, send, true)).toEqual(nothing);
+                });
+
+                it("takes it out of the box also after an earlier visit that changed nothing", async () => {
+                    const arrive = holdChat("Hello");
+                    const box = await visitSettings(await show({ input: first }), async () => {});
+                    expect(box.input).toBe(first);
+                    const send = () => take().then(() => arriveFrom(arrive, { data: first }));
+                    expect(boxes(await visitSettings(box, send))).toEqual(nothing);
+                });
+
+                it.each<[string, string, (arrive: Arrive) => Promise<unknown>]>([
+                    [
+                        "another device sends a message that begins with it",
+                        "ok",
+                        async (arrive) => arriveFrom(arrive, { data: "ok, go on" }),
+                    ],
+                    [
+                        "another device sends one that begins with it and the other window typed its own",
+                        "ok",
+                        (arrive) => writeOver().then(() => arriveFrom(arrive, { data: "ok, go on" })),
+                    ],
+                    [
+                        "a message has the text without its file",
+                        first,
+                        (arrive) => take().then(() => arriveFrom(arrive, { data: first })),
+                    ],
+                    [
+                        "a reply says the same words",
+                        first,
+                        (arrive) => take().then(() => arriveFrom(arrive, { role: "char", data: first })),
+                    ],
+                    ["the chat has held the same words before", "Hello", take],
+                ])("keeps the text in the box when %s", async (reason, text, there) => {
+                    const arrive = holdChat("Hello");
+                    const files = reason === "a message has the text without its file" ? ["picture"] : [];
+                    const written = { ...nothing, input: text, files };
+                    expect(await boxAfter(written, () => there(arrive))).toEqual(written);
+                    expect(await drive(journal.readComposer(a))).toMatchObject({ input: text, files });
+                });
+
+                it.each<[string, Partial<ComposerValue>, Parameters<Arrive>[0]]>([
+                    [
+                        "the translation of less of it",
+                        { input: "Its translation", translate: more, pair: { fileTagsLength: 0 } },
+                        { data: "Its translation", translation: { text: first } },
+                    ],
+                    [
+                        "another Draft of the same original",
+                        { input: "Original", draft: first },
+                        { data: "Another Draft", translation: { text: "Original" } },
+                    ],
+                ])("keeps the text in the box when the other window sent %s", async (_, text, sent) => {
+                    const arrive = holdChat("Hello");
+                    const send = () => take().then(() => arriveFrom(arrive, sent));
+                    const { pair, ...written } = { ...nothing, ...text };
+                    for (const reloaded of [false, true]) expect(await boxAfter(text, send, reloaded)).toEqual(written);
+                });
+
+                it.each(["had not loaded", "showed an older part", "was at a part far from it"])(
+                    "keeps words in the box that an old message holds too when the chat %s as they were stored",
+                    async (state) => {
+                        holdChat("Hello");
+                        const shown = vi.spyOn(chatStore, "findChat");
+                        if (state === "had not loaded") shown.mockReturnValue(undefined);
+                        if (state === "showed an older part")
+                            vi.spyOn(chatStore, "chatWindow").mockReturnValue({ hasNewer: true } as never);
+                        const there = async () => {
+                            await take();
+                            const old = { role: "user", data: first, chatId: "old" };
+                            const held = { role: "user", data: "Hello", chatId: "before-0" };
+                            const message = state === "was at a part far from it" ? [old] : [held, old];
+                            shown.mockReturnValue({ message } as never);
+                        };
+                        const written = { ...nothing, input: first };
+                        expect(await boxAfter(written, there)).toEqual(written);
+                    },
+                );
+
+                it("keeps the text of a second visit that ends before the first one was looked at", async () => {
+                    const arrive = holdChat("Hello");
+                    const box = await show({ input: first });
+                    await take();
+                    arriveFrom(arrive, { data: first });
+                    let answer!: (row: null) => void;
+                    const asked = new Promise<null>((resolve) => (answer = resolve));
+                    vi.spyOn(journal, "storedComposer").mockReturnValueOnce(asked);
+                    box.destroy();
+                    await settle();
+                    const { value: second } = screen();
+                    second.switchTo(a);
+                    // Nothing more can be stored, so only this page has the new text.
+                    await drive(fillJournal(factory));
+                    second.input = "Typed on the second visit";
+                    second.destroy();
+                    await settle();
+                    answer(null);
+                    await settle();
+                    const { value: next } = screen();
+                    await open(next, a);
+                    expect(next.input).toBe("Typed on the second visit");
+                });
+
+                it("keeps the same words typed again while their first send from here runs", async () => {
+                    const arrive = holdChat("Hello");
+                    const written = { ...nothing, input: first };
+                    const { userMessageId } = send(screen(), first);
+                    const land = () => take().then(() => arrive({ data: first, chatId: userMessageId }));
+                    expect(await boxAfter(written, land)).toEqual(written);
+                });
+            });
+
             it("files text that was put back here when the other window sent its own", async () => {
                 const arrive = holdChat();
                 await drive(journal.putComposer(a, { input: first, translate: "", files: [] }));
