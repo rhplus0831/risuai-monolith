@@ -264,6 +264,7 @@ afterEach(async () => {
     for (const instance of mounted.splice(0)) await unmount(instance);
     // Every test reuses this chat id. A pending edit blocks the next test's window reads.
     forgetCharacter(ref.chaId, { discard: true });
+    for (const { id } of [...editorDrafts.records]) discardEditorDraft(id);
     document.body.replaceChildren();
     vi.mocked(ParseMarkdown)
         .mockReset()
@@ -687,6 +688,36 @@ describe("original message draft", () => {
         }
     });
 
+    it.each([
+        {
+            gone: "another device removed the message",
+            remove() {
+                const data = safeStructuredClone(findChat(ref)) as ChatRecord;
+                data.message = data.message.filter(({ chatId }) => chatId !== "a");
+                acceptRemoteChat({ characterId: ref.chaId, id: ref.chatId, revision: "remote:2", data });
+            },
+        },
+        { gone: "this tab removed the message", remove: () => removeMessages(ref, ["a"]) },
+        {
+            gone: "another device deleted the chat",
+            remove() {
+                createChat(ref.chaId, { ...safeStructuredClone(findChat(ref))!, id: "spare", message: [] });
+                acceptRemoteChat({ characterId: ref.chaId, id: ref.chatId, revision: null, data: null });
+            },
+        },
+        { gone: "the character was installed again", remove: () => bootDraftChat() },
+    ])("lists the typed text as an unsaved draft once $gone", ({ remove }) => {
+        const ui = render();
+        settings.ui.disableAutoPopupMessageEditor = true;
+        const label = `${language.unsavedEditorDrafts.message} · ${findChat(ref)!.name}`;
+        ui.toggle();
+        ui.type("Typed text");
+        remove();
+        flushSync();
+        expect(ui.textarea()).toBeNull();
+        expect(editorDrafts.records).toMatchObject([{ label, value: "Typed text", state: "preserved" }]);
+    });
+
     it("long-press cancel preserves the draft for reopening without storing or displaying it", async () => {
         let ui = render();
         await ui.instance.whenRendered();
@@ -992,7 +1023,6 @@ describe("Chat message editor auto popup", () => {
     });
 
     it("counts expanded popup text once as unsaved after the row was remounted, and no longer once it is saved", async () => {
-        for (const { id } of [...editorDrafts.records]) discardEditorDraft(id);
         let ui = render();
         settings.ui.disableAutoPopupMessageEditor = true;
         ui.toggle();

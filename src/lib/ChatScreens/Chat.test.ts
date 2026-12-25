@@ -111,6 +111,7 @@ import {
     createChat,
     endServerJob,
     findChat,
+    forgetCharacter,
     hydrateChat,
     noteRemoteStreaming,
     patchMessage,
@@ -560,6 +561,8 @@ afterEach(() => {
         unmount(instance);
     }
     closePopupEditorSession(popUpEditorStore.sessionId, "unmount");
+    // The next test installs this character again, which would list the text of editors left open here.
+    forgetCharacter("c", { discard: true });
     for (const record of editorDrafts.records) discardEditorDraft(record.id);
     document.body.innerHTML = "";
 });

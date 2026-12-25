@@ -106,6 +106,43 @@ describe("text typed into an editor inside the chat", () => {
         expect(warns()).toBe(false);
     });
 
+    it.each(kinds)("stays in the list of unsaved drafts once the message of the %s editor is gone", async (kind) => {
+        const { editors, chat } = await boot();
+        const { editorDrafts } = await import("../../gui/editorDrafts.svelte");
+        const listed = () => editorDrafts.records.filter(({ state }) => state !== "editing").map(({ value }) => value);
+        const editor = open[kind](editors);
+        editor.draft.text = "Typed text";
+        flushSync();
+        expect(listed()).toEqual([]);
+        chat.removeMessages(refK, ["a"]);
+        expect(listed()).toEqual(["Typed text"]);
+    });
+
+    it.each(["was not changed", "was cancelled"])("is not listed once its message is gone when it %s", async (how) => {
+        const { editors, chat } = await boot();
+        const { editorDrafts } = await import("../../gui/editorDrafts.svelte");
+        for (const kind of kinds) {
+            const { draft } = open[kind](editors);
+            if (how === "was cancelled") Object.assign(draft, { text: "Typed text", open: false });
+        }
+        flushSync();
+        chat.removeMessages(refK, ["a"]);
+        expect(editorDrafts.records).toEqual([]);
+    });
+
+    it("stays in the list when newer unsaved texts of the same message take its place", async () => {
+        const { editors } = await boot();
+        const { editorDrafts } = await import("../../gui/editorDrafts.svelte");
+        for (let index = 0; index < 9; index++) {
+            const editor = editors.openCachedTranslationDraft(refK, "a", `key-${index}`, null, "Cached");
+            editor.setText(`Typed ${index}`);
+            editor.release();
+        }
+        flushSync();
+        expect(editorDrafts.records.filter(({ state }) => state !== "editing")).toMatchObject([{ value: "Typed 0" }]);
+        expect(editorDrafts.records).toHaveLength(9);
+    });
+
     it("is listed after the next start when the phone dropped the page, unless it was saved or cancelled", async () => {
         const page = await boot();
         for (const kind of kinds) open[kind](page.editors).draft.text = `Typed ${kind}`;

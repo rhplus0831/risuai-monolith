@@ -123,8 +123,9 @@ function followContinue(entry: DraftEntry) {
     if (partial) draft.textExpectation = undefined;
 }
 
-function dropDraft(entry: DraftEntry) {
-    entry.unsaved.discard();
+/** With `keep`, nobody saved or cancelled the text: what was typed goes to the list of unsaved drafts. */
+function dropDraft(entry: DraftEntry, keep = false) {
+    if (!keep) entry.unsaved.discard();
     entry.unsaved.dispose();
     entry.draft.open = false;
     entry.dispose();
@@ -134,7 +135,7 @@ function dropDraft(entry: DraftEntry) {
 function findDraftEntry(ref: ChatRef, messageId: string | undefined, kind: EditorKind) {
     const entry = drafts.get(keyOf(ref, messageId, kind));
     if (entry && entry.owner !== chatOwnerToken(ref.chaId)) {
-        dropDraft(entry);
+        dropDraft(entry, true);
         return undefined;
     }
     return entry;
@@ -196,7 +197,7 @@ export function openMessageEditorDraft(
                 (messageId && coordinates && !coordinates.partial && !heldMessageById(ref, messageId)) ||
                 owner !== chatOwnerToken(ref.chaId)
             ) {
-                untrack(() => dropDraft(entry));
+                untrack(() => dropDraft(entry, true));
             }
         });
     });
@@ -265,7 +266,7 @@ function trimInactiveDrafts(ref: ChatRef, messageId: string | undefined) {
     if (inactive.length <= MAX_INACTIVE_DRAFTS) return;
     inactive.sort((a, b) => a.retention!.lastWrite - b.retention!.lastWrite);
     for (const entry of inactive.slice(0, inactive.length - MAX_INACTIVE_DRAFTS)) {
-        closeMessageEditorDraft(ref, messageId, entry.kind, entry.draft);
+        dropDraft(entry, true);
     }
 }
 
@@ -377,7 +378,7 @@ export function openPartialEditorDraft(
 onChatRemoved((removal) => {
     for (const entry of drafts.values()) {
         if (entry.ref.chaId === removal.chaId && (removal.chatId === null || entry.ref.chatId === removal.chatId)) {
-            dropDraft(entry);
+            dropDraft(entry, true);
         }
     }
 });
@@ -388,7 +389,7 @@ onMessagesRemoved((removal) => {
     for (const entry of drafts.values()) {
         if (entry.ref.chaId !== removal.chaId || entry.ref.chatId !== removal.chatId || !entry.messageId) continue;
         if (removed ? removed.has(entry.messageId) : !surviving!.has(entry.messageId)) {
-            dropDraft(entry);
+            dropDraft(entry, true);
         }
     }
 });

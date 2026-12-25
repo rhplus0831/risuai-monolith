@@ -319,9 +319,10 @@
   transcript (`chatCoordinates` with `partial: false`) proves a missing row deleted. A changed base warns the message or
   stored-translation editor. Message drafts capture `textExpectation` for [save](#by-id-ops). While its editor is open,
   a changed text is also an unsaved [editor draft](ui-theming.md#editor-drafts).
-- Owner changes and `onChatRemoved` clear affected drafts. `onMessagesRemoved` takes explicit `ids` from `applyRemoval`
-  or `installChatPatch`, or `survivingIds` from whole copies projected to tails by `applyChatHydration` or
-  `applyRemoteChat`.
+- Owner changes, `onChatRemoved`, `onMessagesRemoved` and the eviction of inactive drafts drop a draft. Text a person
+  had changed then stays in the list of unsaved editor drafts. `onMessagesRemoved` takes explicit `ids` from
+  `applyRemoval` or `installChatPatch`, or `survivingIds` from whole copies projected to tails by `applyChatHydration`
+  or `applyRemoteChat`.
 - For [editor](chat-transcript.md#message-editors) reply identity, see `messageEditorReplyKey`,
   `openCachedTranslationDraft` and `openPartialEditorDraft`. The latter two share `MAX_INACTIVE_DRAFTS` per message. The
   [composer journal](draft-recovery.md#composer-api) is separate.
