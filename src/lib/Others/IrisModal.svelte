@@ -385,6 +385,7 @@
                 requestIds,
                 bias: {},
                 tools,
+                rememberToolUsage: false,
             },
             "otherAx",
         );

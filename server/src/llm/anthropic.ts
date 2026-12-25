@@ -43,11 +43,11 @@ import {
  * HTTP 529 and failures containing "overload" set `failByServerError`, and permanent failures set `noRetry`, on every
  * route (buffered, streaming handshake, batch submission, Bedrock); once tools execute in a buffered run,
  * follow-up fetches retry transient failures inside the adapter with `toolRetryDelay` backoff. When the retries run
- * out, the reply ends with the text and tool markers collected so far and an alert. A permanent error, an abort, or
- * exhaustion with nothing collected returns `noRetry: true` so outer retry loops do not re-run executed tools. SSE error
- * events append a redacted `Error:` message to the answer. Batch errored/expired results error their stream, while
- * polling exceptions are logged and polling continues until its timeout. Body read failures propagate through the HTTP
- * stream.
+ * out, a reply ends with the text and tool markers collected so far and an alert. A permanent error, an abort, or
+ * exhaustion with nothing collected fails. All of these return `noRetry: true` so outer retry loops do not re-run
+ * executed tools. SSE error events append a redacted `Error:` message to the answer. Batch errored/expired results
+ * error their stream, while polling exceptions are logged and polling continues until its timeout. Body read failures
+ * propagate through the HTTP stream.
  */
 
 interface Claude3TextBlock {
@@ -1209,17 +1209,30 @@ async function requestClaudeHTTP(
     };
     let toolsExecuted = false;
     let wroteText = false;
+    // Only a request whose answer a person reads sets `rememberToolUsage`, on or off (see `RequestArgs`): the reply
+    // sends the stored setting, which is never missing (`normalizeProviders`). A summary, a script's question or a
+    // translation would take a tool round's text for a part of its answer.
+    const keepsRounds = arg.rememberToolUsage !== undefined;
+    /** With simplified tool usage, the last text written before a call: the reply when Claude adds nothing to it. */
+    let leftOut = "";
+    const hasText = (contents: any[]) => contents.some((v) => v.type === "text" && v.text.trim());
     const render = async (contents: any[]) => {
         const text = claudeBlockText(contents);
         return arg.extractJson && db.jsonSchemaEnabled ? await extractJSON(text, arg.extractJson, arg.ctx) : text;
     };
     /** Adds a tool round's blocks to the reply. Called before each tool, so that they stand before its marker. */
     const keepRound = async (contents: any[]) => {
-        // With simplified tool usage only the marker stays. Thinking that Claude does not show is an empty block.
-        if (db.simplifiedToolUse) return;
+        if (!keepsRounds) return;
+        // Thinking that Claude does not show is an empty block.
         const text = (await render(contents.filter((v) => v.type !== "thinking" || v.thinking))).trimEnd();
         if (!text) return;
-        wroteText ||= contents.some((v) => v.type === "text" && v.text.trim());
+        const wrote = hasText(contents);
+        wroteText ||= wrote;
+        if (db.simplifiedToolUse) {
+            // Only the marker stays.
+            if (wrote) leftOut = text;
+            return;
+        }
         arg.additionalOutput = `${arg.additionalOutput ?? ""}${text}\n\n`;
     };
 
@@ -1273,11 +1286,13 @@ async function requestClaudeHTTP(
             } while (attempt <= db.requestRetrys);
 
             if (fail) {
-                if (fail.noRetry || arg.abortSignal?.aborted || !arg.additionalOutput) {
+                const collected = (arg.additionalOutput ?? "") + leftOut;
+                if (fail.noRetry || arg.abortSignal?.aborted || !collected) {
                     return { ...fail, noRetry: true };
                 }
                 arg.ctx.alertError(`Failed to fetch model response after tool execution: ${fail.result}`);
-                return { type: "success", result: arg.additionalOutput, ...answerEnd(fail.endReason) };
+                // `noRetry`: a response check that refuses this answer must not run the tools again.
+                return { type: "success", result: collected, noRetry: true, ...answerEnd(fail.endReason) };
             }
         }
 
@@ -1351,7 +1366,7 @@ async function requestClaudeHTTP(
         registerCache(res.data.usage);
         return {
             type: "success",
-            result: arg.additionalOutput + result,
+            result: arg.additionalOutput + (hasText(contents) ? result : leftOut || result),
             ...answerEnd(res.data.stop_reason),
         };
     }

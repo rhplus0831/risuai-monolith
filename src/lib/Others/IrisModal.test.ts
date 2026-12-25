@@ -153,9 +153,11 @@ it("sends RisuAccess instructions in the prompt and the tool list only as reques
     sendButton().click();
     await vi.runAllTimersAsync();
 
-    const { formated, tools } = vi.mocked(requestChatData).mock.calls[0][0];
+    const { formated, tools, rememberToolUsage } = vi.mocked(requestChatData).mock.calls[0][0];
     expect(formated[0].content).toContain(client.serverInfo.instructions);
     expect(tools).toEqual(expected);
+    // Set, so that what Iris says before a tool call is part of her answer. She has no chat to remember the call in.
+    expect(rememberToolUsage).toBe(false);
     expect(list).toHaveBeenCalledOnce();
     expect(formated[0].content).not.toContain(JSON.stringify(tools));
 });

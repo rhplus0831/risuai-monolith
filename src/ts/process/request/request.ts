@@ -93,6 +93,8 @@ interface requestDataArgument {
     staticModel?: string;
     /** A model profile the request runs on instead of its mode's slot (`RequestArgs.profileId`). */
     profileId?: string;
+    /** Set when a person reads the answer as it is (`RequestArgs.rememberToolUsage`). */
+    rememberToolUsage?: boolean;
     /**
      * The ids a request without a chat runs with, captured by a caller that sends several requests as
      * one run (the tab's translator pipeline), so a selection change between them does not move the

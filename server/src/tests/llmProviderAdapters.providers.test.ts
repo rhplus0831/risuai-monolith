@@ -478,6 +478,7 @@ describe("Anthropic, Bedrock, Google, Vertex, and NanoGPT provider adapters", ()
                         { role: "system", content: "Stable", ...(initiallyMarked ? { cachePoint: true } : {}) },
                         { role: "user", content: "Roll twice" },
                     ],
+                    rememberToolUsage: false,
                 },
                 tools: [ROLL_DICE],
                 toolAnswer: [{ type: "text", text: "4" }],
@@ -1159,6 +1160,58 @@ describe("Anthropic, Bedrock, Google, Vertex, and NanoGPT provider adapters", ()
             expect(result).toEqual(success(`${marker("one")}<Thoughts>\nA four.</Thoughts>\n\nYou rolled a 4.`));
         });
 
+        it("uses the text before the last call with simplified tool usage when Claude has nothing to add to it", async () => {
+            const answers = (last: object[] | CannedResponse) => [
+                [thinking("Plan the roll."), text("Let me see."), call("one")],
+                [text("You will roll a 4."), call("two")],
+                last,
+            ];
+            const simplified = { providers: { simplifiedToolUse: true } };
+            const reused = `${marker("one")}${marker("two")}You will roll a 4.`;
+            const silent = await reply(answers([]), simplified);
+            expect(silent.result).toEqual(success(reused));
+            expect(silent.alerts).toEqual([]);
+
+            const down = await reply(answers(json({ error: { message: "down" } }, 500)), simplified);
+            expect(down.result).toMatchObject(success(reused));
+            expect(down.alerts).toHaveLength(1);
+        });
+
+        it("gives a request that is not a reply Claude's last answer alone", async () => {
+            const aside = { arg: { rememberToolUsage: undefined } };
+            const round = [thinking("Plan the roll."), text("Let me roll."), call("one")];
+            const { result } = await reply([round, [text('{"mood":"happy"}')]], aside);
+            expect(result).toEqual(success('{"mood":"happy"}'));
+
+            // The text of a tool round is no answer to it either.
+            for (const last of [[], json({ error: { message: "down" } }, 500)]) {
+                const { result, alerts } = await reply([round, last], aside);
+                expect(result).toMatchObject({ type: "fail", noRetry: true });
+                expect(alerts).toEqual([]);
+            }
+        });
+
+        it("names the token limit that cut the last answer off, whatever became of the words before the call", async () => {
+            const round = [text("Let me roll."), call("one")];
+            const cut = (...content: object[]) => json({ content, stop_reason: "max_tokens" });
+            const simplified = { providers: { simplifiedToolUse: true } };
+            const aside = { arg: { rememberToolUsage: undefined } };
+            const kept = `Let me roll.\n\n${marker("one")}`;
+            const standIn = `${marker("one")}Let me roll.`;
+            for (const { settings, last, answer } of [
+                { settings: {}, last: cut(text("You rol")), answer: success(`${kept}You rol`) },
+                { settings: simplified, last: cut(thinking("A fo")), answer: success(standIn) },
+                { settings: aside, last: cut(text("You rol")), answer: success("You rol") },
+                // The limit left no room for an answer. The tools must not run again for one.
+                { settings: {}, last: cut(), answer: { ...success(kept), noRetry: true } },
+                { settings: simplified, last: cut(), answer: { ...success(standIn), noRetry: true } },
+                { settings: aside, last: cut(), answer: { type: "fail", result: expect.any(String), noRetry: true } },
+            ]) {
+                const { result } = await reply([round, last], settings);
+                expect(result).toEqual({ ...answer, endReason: "length" });
+            }
+        });
+
         it("applies Extract JSON to a tool round's text as to the last answer", async () => {
             const { result } = await reply(
                 [
@@ -1179,7 +1232,7 @@ describe("Anthropic, Bedrock, Google, Vertex, and NanoGPT provider adapters", ()
 
             // A tool marker alone is no answer, so there the empty one still counts as a failure.
             const silent = await reply([[call("one")], []]);
-            expect(silent.result).toEqual(success(marker("one")));
+            expect(silent.result).toEqual({ ...success(marker("one")), noRetry: true });
             expect(silent.alerts).toHaveLength(1);
         });
 
@@ -1200,7 +1253,7 @@ describe("Anthropic, Bedrock, Google, Vertex, and NanoGPT provider adapters", ()
                 [[call("one")], marker("one")],
             ] as const) {
                 const { result, alerts } = await reply([[...blocks], row.answer]);
-                expect(result).toEqual(success(collected));
+                expect(result).toEqual({ ...success(collected), noRetry: true });
                 expect(alerts).toEqual([
                     expect.stringMatching(
                         new RegExp(`^Failed to fetch model response after tool execution: .*${row.reason}`),

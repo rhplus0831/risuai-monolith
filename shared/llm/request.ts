@@ -126,6 +126,11 @@ export type RequestArgs = {
      * missing profile refuses; it never falls back to the slot.
      */
     profileId?: string;
+    /**
+     * Set by the requests whose answer a person reads as it is (the reply, Iris): what the model writes before a tool
+     * call belongs to that answer. True also stores each call and leaves its marker in the text. Absent, the caller
+     * wants the last answer alone.
+     */
     rememberToolUsage?: boolean;
     /** An automatically listed empty MCP set still permits configured provider tools. */
     allowConfiguredTools?: boolean;

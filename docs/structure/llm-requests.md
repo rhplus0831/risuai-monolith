@@ -160,7 +160,8 @@
 - Both outer loops run `responseRejection` after replacers on buffered successes. The script ban covers the whole
   answer. The minimum measures trimmed visible code points and skips continues. Server `requestChatDataOuter` skips
   preview checks and, with `escape`, turns streaming off and escapes replies before replacers. Rejections keep attempt
-  metadata for job errors and can trigger a fresh attempt even after a successful tool round.
+  metadata for job errors and can trigger a fresh attempt even after a successful tool round, but not after a failed
+  Claude follow-up (`noRetry`).
 - A stream passes through only to a caller with `useStreaming` or, on the server, `forceStreaming`. A Plugin provider
   can stream unasked: both outer loops read that answer to its end and treat it as buffered.
 - `runSpeaker` in `server/src/prompt/runner.ts` checks the first raw choice of the last reply snapshot, ignoring `__`
@@ -297,6 +298,7 @@
   abort or exhaustion. `requestHTTPResponsesAPI` returns `noRetry` on follow-up failure, while Gemini and, after a
   transient one, `requestClaudeHTTP` alert and return the output collected so far. [Response checks](#response-checks)
   run separately after a successful follow-up.
+- Claude keeps a tool round's text only for requests that set `rememberToolUsage` (the reply, Iris).
 - Each `createLlmRequests` `start` shares `MAX_STANDALONE_TOOL_CALLS` and `MAX_STANDALONE_GENERATION_POSTS` across
   continuations and retries within that request. Exhaustion terminates it, with `noRetry` before stream delivery.
   `cleanup` calls are free. A job has its own tool budget.

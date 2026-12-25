@@ -523,6 +523,7 @@ function runToolFollowUpOuter(
         antiServerOverloads?: boolean;
         minResponseLengthModel?: number;
         controller?: AbortController;
+        arg?: Partial<RequestArgs>;
         upstream: (call: { body: unknown }, followUpCount: number) => ReturnType<typeof json>;
     },
 ) {
@@ -546,7 +547,7 @@ function runToolFollowUpOuter(
             ? { aiModel: "claude-sonnet-4-5-20250929" }
             : { customAPIFormat: LLMFormat.OpenAIResponseAPI };
 
-    const pending = runOuterRequest(prompt(), "model", {
+    const pending = runOuterRequest({ ...prompt(), ...options.arg }, "model", {
         db: providers,
         signal: controller.signal,
         reportRetry,
@@ -797,6 +798,33 @@ describe("Anthropic buffered tool follow-up status matrix and abort", () => {
             expect(vi.getTimerCount()).toBe(0);
         },
     );
+
+    it("does not run the tool again when the text kept from before it is refused as too short", async () => {
+        let runs = 0;
+        const { state, pending, waiting } = runToolFollowUpOuter("anthropic", {
+            requestRetrys: 1,
+            minResponseLengthModel: 200,
+            arg: { rememberToolUsage: false },
+            upstream: (call) => {
+                if (!JSON.stringify(call.body).includes("tool_result")) {
+                    runs += 1;
+                    return json({ content: [{ type: "text", text: "Let me roll." }, ANTHROPIC_TOOL_1] });
+                }
+                // A second run would get its answer.
+                return runs === 1
+                    ? json({ error: { type: "api_error", message: "Internal error" } }, 500)
+                    : json({ content: [{ type: "text", text: "You rolled a 4. ".repeat(20) }] });
+            },
+        });
+
+        expect(await waiting()).toBe(1);
+        await vi.advanceTimersByTimeAsync(1000);
+        const result = await pending;
+
+        expect(state.allToolCalls).toHaveLength(1);
+        expect(state.upstreamCalls).toHaveLength(3);
+        expect(result).toMatchObject({ type: "fail", result: expect.stringContaining("(12 < 200)") });
+    });
 
     it.each([
         {

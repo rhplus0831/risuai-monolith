@@ -5,6 +5,7 @@ import type { ChatGroup } from "../../../shared/chats.ts";
 import type { Chat } from "../../../shared/database.ts";
 import { extractCardSnapshot } from "../../../shared/characterVersions.ts";
 import type { EventFeedFrame } from "../../../shared/events.ts";
+import { LLMFormat } from "../../../shared/llm.ts";
 import { translationSourceHash } from "../../../shared/translation/hash.ts";
 import { storedTranslation } from "../../../shared/translation/messageTranslation.ts";
 import { createTokenizers } from "../prompt/tokenizers/index.ts";
@@ -52,8 +53,8 @@ import {
     notices,
 } from "./promptRunnerHarness.ts";
 
-// A send as a server job end to end (`server/src/prompt/runner.ts`): trigger stage chat copies,
-// stored trigger command jobs, input trigger grants, automatic translation of a send's messages,
+// A send as a server job end to end (`server/src/prompt/runner.ts`): trigger stage chat copies, tools in requests
+// beside the reply, stored trigger command jobs, input trigger grants, automatic translation of a send's messages,
 // chat activity without character writes, buffered output hooks, and OOC previews.
 
 it("assembles the pinned v1 prompt, lore, triggers and greeting after a v2 head update, and uses v2 when unpinned", async () => {
@@ -551,6 +552,117 @@ describe("trigger stage chat copies", () => {
                 }
             }
         }
+    });
+});
+
+describe("a tool in a request beside the reply", () => {
+    const answer = (content: unknown[], stop_reason = "end_turn") => ({
+        json: {
+            type: "message",
+            role: "assistant",
+            content,
+            stop_reason,
+            usage: { input_tokens: 5, output_tokens: 3 },
+        },
+    });
+    const text = (text: string) => ({ type: "text", text });
+    const round = answer(
+        [text("Let me look."), { type: "tool_use", id: "roll", name: "rollDice", input: { notation: "1d1" } }],
+        "tool_use",
+    );
+    const down = { json: { type: "error", error: { type: "api_error", message: "Internal error" } }, status: 500 };
+
+    /** Changes a whole record and puts it back after the test. */
+    async function change(kind: string, edit: (data: any) => unknown) {
+        const { data } = await single(kind);
+        const write = async (next: unknown) => {
+            const { revision } = await single(kind);
+            const op = { kind, id: "main", baseRevision: revision ?? null, data: next };
+            expect((await batch({ ops: [op] })).status).toBe(200);
+        };
+        onTestFinished(() => write(data ?? []));
+        await write(edit(data));
+    }
+
+    beforeEach(async () => {
+        const previousMode = providerState.mode;
+        onTestFinished(() => {
+            providerState.mode = previousMode;
+            providerState.respond = null;
+        });
+        await change("modules", (all) => [
+            ...(all ?? []),
+            { id: "aside-dice", name: "Dice", mcp: { url: "internal:dice" } },
+        ]);
+        await change("providers", (all) => ({
+            ...all,
+            useStreaming: false,
+            autoContinueChat: false,
+            requestRetrys: 0,
+            inlayErrorResponse: false,
+        }));
+        await change("modelProfiles", (all) =>
+            all.map((entry: any) =>
+                entry.id === profileId ? { ...entry, customAPIFormat: LLMFormat.Anthropic, maxContext: 600 } : entry,
+            ),
+        );
+    });
+
+    it("gives a trigger's question the model's last answer alone, and the reply all it wrote", async () => {
+        const chaId = await seedCharacter({
+            name: "Ann",
+            chat: { modules: ["aside-dice"] },
+            triggerscript: [
+                trig("output", [
+                    ef("v2Header"),
+                    ef("v2RunLLM", { ...v("Give the mood as JSON."), outputVar: "mood", model: "model" }),
+                ]),
+            ],
+        });
+        const answers = [round, answer([text("Reply.")]), round, answer([text('{"mood":"happy"}')])];
+        providerState.respond = () => answers.shift();
+
+        const { terminal } = await job("send", chaId, { input: "Hello." });
+
+        expect(terminal).toMatchObject({ type: "done" });
+        const chat = await readChat(chaId);
+        expect(chat.data.scriptstate).toMatchObject({ $mood: '{"mood":"happy"}' });
+        // The reply itself keeps what stood before its call.
+        expect(texts(chat).at(-1)).toMatch(/^char:Let me look\.\n\n<tool_call>.+<\/tool_call>\n\nReply\.$/s);
+    });
+
+    it("stores no summary when the model only announced its tool before the request failed", async () => {
+        await change("hypaV3Presets", (all) => ({
+            ...all,
+            items: all.items.map((item: any) =>
+                item.id === all.selectedId ? { ...item, settings: { ...item.settings, budgetMode: "ratio" } } : item,
+            ),
+        }));
+        const chaId = await seedCharacter({
+            name: "Ann",
+            extra: { supaMemory: true, lowLevelAccess: true },
+            chat: { memoryMode: "hypaV3", modules: ["aside-dice"] },
+            // A request trigger keeps the summaries inside the send, where a request offers the chat's tools.
+            triggerscript: [trig("request", [ef("v2SetVar", { var: "asked", operator: "=", ...v("1") })])],
+            messages: Array.from({ length: 8 }, (_, i) => ({
+                role: i % 2 ? "char" : "user",
+                chatId: `old-${i}`,
+                data: `History ${i}: ` + "The party explored the forest and discussed the journey. ".repeat(12),
+            })),
+        });
+        const asked: string[] = [];
+        providerState.respond = ({ body }) => {
+            const request = JSON.stringify(body);
+            if (!request.includes("Summarize")) return answer([text("Reply.")]);
+            asked.push(request);
+            return request.includes("tool_result") ? down : round;
+        };
+
+        const { terminal } = await job("send", chaId, { input: "Go on." });
+
+        expect(asked.length).toBeGreaterThan(0);
+        expect((await readChat(chaId)).data.hypaV3Data?.summaries ?? []).toEqual([]);
+        expect(terminal).toMatchObject({ type: "error", message: expect.stringContaining("Summarization failed") });
     });
 });
 
