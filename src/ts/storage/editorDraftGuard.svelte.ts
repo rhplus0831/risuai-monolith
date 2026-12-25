@@ -50,6 +50,8 @@ export function storeEditorDrafts(): Promise<unknown> | null {
     removeSettledTexts();
     for (const { id, label, value, mayHoldKey } of unsavedEditorDrafts()) {
         const text = draftText(value);
+        // An emptied field has nothing to offer, and what it held at an earlier hide was removed on purpose.
+        if (!text && filed.delete(id)) start(file(id, label, null));
         if (!text || !isJournalEligible({ scope: "editor", mayHoldKey })) continue;
         filed.add(id);
         start(file(id, label, text));

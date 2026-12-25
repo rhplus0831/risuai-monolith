@@ -213,8 +213,8 @@
   drafts, determines Apply availability and marks a character `deletion`, which the row and its Apply question state.
   Export keeps the draft and reads its original intent even after a partial Apply.
 - A hidden page files each changed editor draft (`putEditorText`) as a displaced send with `editor` set. `listDrafts`
-  offers it once that page is gone, to copy or discard. A text saved, cancelled or discarded in its page takes its row
-  along.
+  offers it once that page is gone, to copy or discard. A text saved, cancelled, emptied or discarded in its page takes
+  its row along.
 - [Reload Notice's Review](global-api.md#terminal-and-reload-notices) and Settings → Advanced "Recovered changes"
   (`adv.recoveredChanges`, shown while drafts exist) both call `recoveryDrafts.open`.
 

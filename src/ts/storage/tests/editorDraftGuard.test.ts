@@ -152,6 +152,18 @@ describe("text of an open editor when its page is thrown away", () => {
         expect(await (await reopen(page)).listed()).toEqual([]);
     });
 
+    it("does not list an older text of a field that was emptied since", async () => {
+        const page = await openPage();
+        const id = page.type("typed text");
+        setVisibility("hidden");
+        setVisibility("visible");
+        page.drafts.updateEditorDraft(id, "");
+        flushSync();
+        expect(await page.warns()).toBe(true);
+        setVisibility("hidden");
+        expect(await (await reopen(page)).listed()).toEqual([]);
+    });
+
     it("tries again at the next hide to drop the row of a discarded text", async () => {
         const page = await openPage();
         const id = page.type("typed text");
