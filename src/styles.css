@@ -551,6 +551,24 @@ body {
     flex-shrink: 0;
 }
 
+/* A message's own labels on a light surface: the accents are chosen for dark ones and cannot be read there. */
+[data-message-surface="light"] {
+    --color-emerald-400: var(--color-emerald-800);
+    --color-amber-400: var(--color-amber-800);
+    --color-rose-400: var(--color-rose-800);
+    --color-blue-400: var(--color-blue-700);
+    --color-yellow-400: var(--color-yellow-700);
+    --color-danger-500: var(--color-danger-700);
+}
+
+/* `messageSurface` colors the labels for the row's surface. A box in the message and the partial editor's dialog
+   draw the scheme's own background, so they keep the scheme's colors. */
+[data-message-surface] :is(.chattext, .partial-edit-overlay) {
+    --color-textcolor: var(--risu-theme-textcolor);
+    --color-textcolor2: var(--risu-theme-textcolor2);
+    --color-darkbutton: var(--risu-theme-darkbutton);
+}
+
 .default-chat-screen.metatron-chat-theme .chat-message-container {
     border-top: 1px solid #222222;
 }

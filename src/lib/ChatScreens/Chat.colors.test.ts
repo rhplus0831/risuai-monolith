@@ -24,6 +24,7 @@ import { selectCharacter } from "src/ts/storage/selection.svelte";
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 import { createSimpleCharacter } from "src/ts/stores.svelte";
+import { noteTranslationFrame } from "src/ts/translator/translationRuns.svelte";
 import Chat from "./Chat.svelte";
 
 // Whether a message can be read, for every chat theme with every color scheme and both built-in text color settings.
@@ -41,8 +42,11 @@ interface Rule {
     except: string[];
     weight: number;
     layer: string;
+    important: boolean;
     declarations: Map<string, string>;
 }
+
+const colorProperty = /^(?:--.*|color|background-(?:color|image)|opacity|filter)$/;
 
 const over = ([red, green, blue, alpha]: Color, below: Color): Color => [
     red * alpha + below[0] * (1 - alpha),
@@ -102,6 +106,9 @@ function parseColor(source: string): Color {
     return [...channels, 1] as Color;
 }
 
+const toHex = ([red, green, blue]: Color) =>
+    `#${[red, green, blue].map((channel) => Math.round(channel).toString(16).padStart(2, "0")).join("")}`;
+
 /** `:where()` weighs nothing, and happy-dom misreads one with a path in it: the plain selectors it stands for. */
 function plainSelectors(selector: string): string[] {
     const where = /:where\(((?:[^()]|\([^()]*\))*)\)/.exec(selector);
@@ -141,27 +148,27 @@ function readRules(css: string): Rule[] {
                     own.includes("&") ? own.replaceAll("&", parent) : `${parent} ${own}`.trim(),
                 ),
             );
-            const declarations = new Map<string, string>();
-            for (const child of node.nodes) {
-                if (
-                    child.type === "decl" &&
-                    /^(?:--.*|color|background-(?:color|image)|opacity|filter)$/.test(child.prop)
-                )
-                    declarations.set(child.prop, child.value);
-            }
-            for (const full of declarations.size > 0 ? selectors : []) {
+            for (const full of selectors) {
                 if (/::|:host|-moz-|-webkit-/.test(full)) continue;
                 // The typography plugin's opt-out class, which no row carries.
                 const selector = full.replaceAll(':not(:where([class~="not-prose"], [class~="not-prose"] *))', "");
-                for (const plain of plainSelectors(selector)) {
-                    const except = [...plain.matchAll(/:not\(([^()]* [^()]*)\)/g)];
-                    rules.push({
-                        selector: except.reduce((rest, not) => rest.replace(not[0], ""), plain),
-                        except: except.map((not) => not[1]),
-                        weight: weigh(selector),
-                        layer,
-                        declarations,
-                    });
+                for (const important of [true, false]) {
+                    const declarations = new Map<string, string>();
+                    for (const child of node.nodes) {
+                        if (child.type === "decl" && !!child.important === important && colorProperty.test(child.prop))
+                            declarations.set(child.prop, child.value);
+                    }
+                    for (const plain of declarations.size > 0 ? plainSelectors(selector) : []) {
+                        const except = [...plain.matchAll(/:not\(([^()]* [^()]*)\)/g)];
+                        rules.push({
+                            selector: except.reduce((rest, not) => rest.replace(not[0], ""), plain),
+                            except: except.map((not) => not[1]),
+                            weight: weigh(selector),
+                            layer,
+                            important,
+                            declarations,
+                        });
+                    }
                 }
             }
             read(node.nodes, selectors, layer);
@@ -182,8 +189,6 @@ class Cascade {
     }
 
     #declared(element: Element, property: string) {
-        const inline = (element as HTMLElement).style.getPropertyValue(property);
-        if (inline) return inline;
         let matching = this.#matching.get(element);
         if (!matching) {
             matching = this.#rules.filter(
@@ -191,7 +196,10 @@ class Cascade {
             );
             this.#matching.set(element, matching);
         }
-        return matching.find((rule) => rule.declarations.has(property))?.declarations.get(property);
+        const strongest = (important: boolean) =>
+            matching.find((rule) => rule.important === important && rule.declarations.has(property));
+        const inline = (element as HTMLElement).style.getPropertyValue(property);
+        return strongest(true)?.declarations.get(property) ?? (inline || strongest(false)?.declarations.get(property));
     }
 
     #substitute(element: Element, value: string): string | undefined {
@@ -278,24 +286,38 @@ beforeEach(() => {
                 emotionImages: [],
                 additionalAssets: [],
                 triggerscript: [],
+                supaMemory: true,
                 chats: [
                     {
                         id: ref.chatId,
                         name: "Chat",
                         note: "",
                         localLore: [],
-                        message: [{ role: "char", chatId: "message", data: message, time: 1 }],
+                        memoryMode: "structuredMemory",
+                        message: [
+                            {
+                                role: "char",
+                                chatId: "message",
+                                data: message,
+                                time: 1,
+                                generationInfo: {
+                                    memory: { state: "failed", customPrompt: true, error: "lost field" },
+                                },
+                            },
+                        ],
                     },
                 ],
             },
         ],
         personas: [],
-        translator: "",
+        translator: "ko",
+        translatorType: "llm",
+        llmTranslationTarget: "message",
         theme: "",
         textTheme: "standard",
         customCSS: "",
         customBackground: "",
-        guiHTML: "<div><risutextbox></risutextbox><risubuttons></risubuttons></div>",
+        guiHTML: "<div><risutextbox></risutextbox><risubuttons></risubuttons><risugeninfo></risugeninfo></div>",
         zoomsize: 100,
         lineHeight: 1.25,
         iconsize: 100,
@@ -338,18 +360,27 @@ async function render(theme: string, place: "transcript" | "bookmarks" = "transc
             isLastMemory: false,
             candidateCarrier: true,
             candidateCount: 3,
-            messageGenerationInfo: { model: "gpt4o" },
+            messageGenerationInfo: {
+                model: "gpt4o",
+                usage: { inputTokens: 100, cacheReadTokens: 80, outputTokens: 1 },
+            },
         } as ComponentProps<typeof Chat>,
     });
     flushSync();
     await instance.whenRendered();
+    // What a row can grow around the message: a receipt's details and a translation that failed.
+    target.querySelector<HTMLElement>("[data-memory-receipt] [aria-expanded]")?.click();
+    const run = { runId: "run", characterId: ref.chaId, chatId: ref.chatId, messageId: "message", startedAt: 1, at: 1 };
+    noteTranslationFrame({ state: "running", ...run });
+    noteTranslationFrame({ state: "ended", ...run, outcome: "failed" });
     flushSync();
+    expect(readRow().map(({ text }) => text)).toEqual(expect.arrayContaining(["Plain", "“double”", "fenced", "tool"]));
 }
 
 interface Reading {
     text: string;
     color: string;
-    surface: Color;
+    surface: string;
     contrast: number;
     /** The row's own small print around the message: times, counters, button texts. */
     label: boolean;
@@ -360,11 +391,15 @@ let sheet = { css: "", rules: [] as Rule[] };
 const cascades = new Map<string, { row: Element; cascade: Cascade }>();
 function readStyles(row: Element) {
     const elements = [document.documentElement, ...document.querySelectorAll("body [class]")];
-    const css = compiler.build([...new Set(elements.flatMap((element) => [...element.classList]))]);
+    const css =
+        compiler.build([...new Set(elements.flatMap((element) => [...element.classList]))]) +
+        document.querySelector("#customcss")!.textContent;
     if (css !== sheet.css) sheet = { css, rules: readRules(css) };
-    const state = elements
-        .map((element) => element.className + element.getAttributeNames().filter((name) => name !== "style"))
-        .join();
+    const state =
+        css +
+        elements
+            .map((element) => element.className + element.getAttributeNames().filter((name) => name !== "style"))
+            .join();
     let held = cascades.get(state);
     if (held?.row !== row) cascades.set(state, (held = { row, cascade: new Cascade(sheet.rules) }));
     return held.cascade;
@@ -380,39 +415,45 @@ function readRow(): Reading[] {
         const text = walker.currentNode.textContent!.trim();
         if (text) texts.push({ text, element: walker.currentNode.parentElement! });
     }
+    for (const element of row.querySelectorAll("textarea")) texts.push({ text: "edit box", element });
     return texts.map(({ text, element }) => {
         const color = cascade.value(element, "color")!;
         const [red, green, blue, alpha] = parseColor(color);
         const shown: Color = [red, green, blue, alpha * cascade.strength(element)];
         const [hardest] = cascade
             .surfaces(element)
-            .map((surface) => ({ surface, contrast: contrastOn(surface, shown) }))
+            .map((surface) => ({ surface: toHex(surface), contrast: contrastOn(surface, shown) }))
             .sort((a, b) => a.contrast - b.contrast);
-        return { text, color, ...hardest, label: !element.closest(".chattext") && text !== "Sender" };
+        return { text, color, ...hardest, label: !element.closest(".chattext, textarea") && text !== "Sender" };
     });
 }
 
 const lightSchemes = colorSchemeList.filter((name) => colorSchemePresets[name].type === "light");
 
 /** What cannot be read in the mounted row, over `schemes` and both built-in text color settings. */
-function unreadable(schemes: readonly string[]) {
+function unreadable(schemes: readonly string[], { labels }: { labels: boolean }) {
     const failures: string[] = [];
     for (const textTheme of ["standard", "highcontrast"]) {
         settings.ui.textTheme = textTheme;
         for (const scheme of schemes) {
             changeColorScheme(scheme);
             flushSync();
-            const texts = readRow();
-            expect(texts.map(({ text }) => text)).toEqual(
-                expect.arrayContaining(["Plain", "“double”", "fenced", "tool"]),
-            );
-            for (const { text, contrast, label, color } of texts) {
-                if (contrast < READABLE && !label)
+            for (const { text, contrast, label, color } of readRow()) {
+                if (contrast < READABLE && (labels || !label))
                     failures.push(`${scheme}, ${textTheme}: ${text} ${color} ${contrast.toFixed(2)}`);
             }
         }
     }
     return failures;
+}
+
+/** Color and surface of the named texts as they show now. */
+function look(...names: string[]) {
+    const texts = readRow();
+    return names.map((name) => {
+        const { color, surface } = texts.find(({ text }) => text === name)!;
+        return `${name}: ${color} on ${surface}`;
+    });
 }
 
 it.each([
@@ -421,5 +462,80 @@ it.each([
     ["in the bookmark list", "", "bookmarks"],
 ] as const)("reads the message %s under every light color scheme", async (_name, theme, place) => {
     await render(theme, place);
-    expect(unreadable(lightSchemes)).toEqual([]);
+    expect(unreadable(lightSchemes, { labels: false })).toEqual([]);
+});
+
+const bubbles = [
+    ["Mobile Chat", "mobilechat", "#f3f4f6"],
+    ["CardBoard", "cardboard", "#e5e7eb"],
+] as const;
+
+it.each(bubbles)("reads everything on the light bubble of %s under every color scheme", async (_name, theme) => {
+    await render(theme);
+    expect(unreadable(colorSchemeList, { labels: true })).toEqual([]);
+
+    target.querySelector<HTMLElement>(".chattext")!.click();
+    flushSync();
+    expect(readRow().map(({ text }) => text)).toContain("edit box");
+    expect(unreadable(["default", "light"], { labels: true })).toEqual([]);
+});
+
+it.each(bubbles)("keeps the bubble of %s and the boxes inside a message in their colors", async (_n, theme, bubble) => {
+    await render(theme);
+    changeColorScheme("default");
+    flushSync();
+    const { darkbg, darkbutton, textcolor } = colorSchemePresets.default;
+    expect(look("Plain", "comment", "tool", "press")).toEqual([
+        `Plain: #0f172a on ${bubble}`,
+        `comment: ${textcolor} on ${darkbg}`,
+        `tool: ${textcolor} on ${darkbg}`,
+        `press: ${textcolor} on ${darkbutton}`,
+    ]);
+});
+
+it("keeps a person's own text colors on a light bubble", async () => {
+    await render("mobilechat");
+    settings.ui.textTheme = "custom";
+    settings.ui.customTextTheme = {
+        FontColorStandard: "#100000",
+        FontColorItalic: "#100001",
+        FontColorBold: "#100002",
+        FontColorItalicBold: "#100003",
+        FontColorQuote1: "#100004",
+        FontColorQuote2: "#100005",
+    };
+    changeColorScheme("default");
+    flushSync();
+    expect(look("Plain", "italic", "bold", "both", "‘single’", "“double”")).toEqual([
+        "Plain: #100000 on #f3f4f6",
+        "italic: #100001 on #f3f4f6",
+        "bold: #100002 on #f3f4f6",
+        "both: #100003 on #f3f4f6",
+        "‘single’: #100004 on #f3f4f6",
+        "“double”: #100005 on #f3f4f6",
+    ]);
+});
+
+it.each([
+    [
+        "colors the text through its variable",
+        ":root { --FontColorStandard: #123456 !important; }",
+        ["Plain: #123456 on #f3f4f6", "‘single’: #155e75 on #f3f4f6"],
+    ],
+    [
+        "colors the text itself",
+        ".chattext p { color: #123456; }",
+        ["Plain: #123456 on #f3f4f6", "‘single’: #155e75 on #f3f4f6"],
+    ],
+    [
+        "darkened the bubble",
+        ".bg-gray-100 { background-color: #1f2937; }",
+        ["Plain: #fafafa on #1f2937", "‘single’: #8BE9FD on #1f2937"],
+    ],
+])("keeps what custom CSS that %s made of a light bubble", async (_name, customCSS, expected) => {
+    await render("mobilechat");
+    settings.ui.customCSS = customCSS;
+    changeColorScheme("default");
+    flushSync();
+    expect(look("Plain", "‘single’")).toEqual(expected);
 });

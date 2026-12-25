@@ -312,6 +312,114 @@ export async function importColorScheme() {
     }
 }
 
+/** The message colors of the built-in text color settings, by the type of the surface the text is read on. */
+const textColors: Record<string, Record<"dark" | "light", Record<string, string>>> = {
+    standard: {
+        dark: {
+            FontColorStandard: "#fafafa",
+            FontColorItalic: "#8C8D93",
+            FontColorBold: "#fafafa",
+            FontColorItalicBold: "#8C8D93",
+            FontColorQuote1: "#8BE9FD",
+            FontColorQuote2: "#FFB86C",
+        },
+        // The pale tones of a dark scheme cannot be read on a light surface: the same hues, darker.
+        light: {
+            FontColorStandard: "#0f172a",
+            FontColorItalic: "#57585c",
+            FontColorBold: "#0f172a",
+            FontColorItalicBold: "#57585c",
+            FontColorQuote1: "#155e75",
+            FontColorQuote2: "#9a3412",
+        },
+    },
+    highcontrast: {
+        dark: {
+            FontColorStandard: "#f8f8f2",
+            FontColorItalic: "#F1FA8C",
+            FontColorBold: "#8BE9FD",
+            FontColorItalicBold: "#FFB86C",
+            FontColorQuote1: "#8BE9FD",
+            FontColorQuote2: "#FFB86C",
+        },
+        light: {
+            FontColorStandard: "#0f172a",
+            FontColorItalic: "#4d5a00",
+            FontColorBold: "#155e75",
+            FontColorItalicBold: "#9a3412",
+            FontColorQuote1: "#155e75",
+            FontColorQuote2: "#9a3412",
+        },
+    },
+};
+
+/** The contrast of two `#rrggbb` colors; null when one of them has another notation. */
+function contrast(a: string, b: string): number | null {
+    if (![a, b].every((color) => /^#[0-9a-f]{6}$/i.test(color))) return null;
+    const [dark, light] = [a, b]
+        .map((color) => {
+            const [red, green, blue] = [1, 3, 5].map((at) => {
+                const channel = parseInt(color.slice(at, at + 2), 16) / 255;
+                return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+            });
+            return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+        })
+        .sort((x, y) => x - y);
+    return (light + 0.05) / (dark + 0.05);
+}
+
+/** `color` as it is where it can be read on `surface` (contrast 4.5), else its nearest darker or lighter tone that can. */
+function readableOn(surface: string, color: string): string {
+    const end = (contrast(surface, "#000000") ?? 0) > (contrast(surface, "#ffffff") ?? 0) ? 0 : 255;
+    let tone = color;
+    for (let step = 1; step <= 32 && (contrast(surface, tone) ?? 21) < 4.5; step++) {
+        const channels = [1, 3, 5].map((at) => {
+            const channel = parseInt(color.slice(at, at + 2), 16);
+            return Math.round(channel + ((end - channel) * step) / 32);
+        });
+        tone = `#${channels.map((channel) => channel.toString(16).padStart(2, "0")).join("")}`;
+    }
+    return tone;
+}
+
+/** `gray-200`, the darker end of the bubbles that Mobile Chat and CardBoard draw under every scheme. */
+const bubbleColor = "#e5e7eb";
+
+/**
+ * What a message row is drawn on: the type of that surface, and the text colors that have to differ from the page's
+ * there, as inline declarations. Colors a person set stay theirs: a custom text theme, and what `customCSS` declares.
+ */
+export function messageSurface(bubble: boolean, customCSS: string): { type: "dark" | "light"; style: string } {
+    const scheme = settings.ui.colorScheme ?? defaultColorScheme;
+    const page = schemeType(scheme);
+    // CSS that names the bubble's grays has recolored it, and was written for the page's colors.
+    if (!bubble || /\bgray-[123]00\b/.test(customCSS)) return { type: page, style: "" };
+
+    const type = "light";
+    const colors: Record<string, string> = {};
+    if (type !== page) {
+        for (const [name, color] of Object.entries(textColors[settings.ui.textTheme]?.[type] ?? {})) {
+            colors[`--${name}`] = color;
+        }
+    }
+    // The row's own labels, and `darkbutton` as the chip some of them have.
+    const labels = type === page ? scheme : colorShemes[type];
+    for (const name of ["textcolor", "textcolor2", "draculared", "darkbutton"] as const) {
+        const color =
+            name === "darkbutton"
+                ? labels.darkbutton
+                : readableOn(bubbleColor, readableOn(labels.darkbutton, labels[name]));
+        if (color !== scheme[name]) colors[`--color-${name}`] = color;
+    }
+    return {
+        type,
+        style: Object.entries(colors)
+            .filter(([name]) => !new RegExp(`${name.replace("--color", "")}\\s*:`).test(customCSS))
+            .map(([name, color]) => `${name}: ${color};`)
+            .join(" "),
+    };
+}
+
 export function updateTextThemeAndCSS() {
     const root = document.querySelector(":root") as HTMLElement;
     if (!root) {
@@ -320,40 +428,10 @@ export function updateTextThemeAndCSS() {
     let textTheme = settings.ui.textTheme;
     const colorScheme = schemeType(settings.ui.colorScheme ?? defaultColorScheme);
     switch (textTheme) {
-        case "standard": {
-            if (colorScheme === "dark") {
-                root.style.setProperty("--FontColorStandard", "#fafafa");
-                root.style.setProperty("--FontColorItalic", "#8C8D93");
-                root.style.setProperty("--FontColorBold", "#fafafa");
-                root.style.setProperty("--FontColorItalicBold", "#8C8D93");
-                root.style.setProperty("--FontColorQuote1", "#8BE9FD");
-                root.style.setProperty("--FontColorQuote2", "#FFB86C");
-            } else {
-                // The pale tones of a dark scheme cannot be read on a light page: the same hues, darker.
-                root.style.setProperty("--FontColorStandard", "#0f172a");
-                root.style.setProperty("--FontColorItalic", "#57585c");
-                root.style.setProperty("--FontColorBold", "#0f172a");
-                root.style.setProperty("--FontColorItalicBold", "#57585c");
-                root.style.setProperty("--FontColorQuote1", "#155e75");
-                root.style.setProperty("--FontColorQuote2", "#9a3412");
-            }
-            break;
-        }
+        case "standard":
         case "highcontrast": {
-            if (colorScheme === "dark") {
-                root.style.setProperty("--FontColorStandard", "#f8f8f2");
-                root.style.setProperty("--FontColorItalic", "#F1FA8C");
-                root.style.setProperty("--FontColorBold", "#8BE9FD");
-                root.style.setProperty("--FontColorItalicBold", "#FFB86C");
-                root.style.setProperty("--FontColorQuote1", "#8BE9FD");
-                root.style.setProperty("--FontColorQuote2", "#FFB86C");
-            } else {
-                root.style.setProperty("--FontColorStandard", "#0f172a");
-                root.style.setProperty("--FontColorItalic", "#4d5a00");
-                root.style.setProperty("--FontColorBold", "#155e75");
-                root.style.setProperty("--FontColorItalicBold", "#9a3412");
-                root.style.setProperty("--FontColorQuote1", "#155e75");
-                root.style.setProperty("--FontColorQuote2", "#9a3412");
+            for (const [name, color] of Object.entries(textColors[textTheme][colorScheme])) {
+                root.style.setProperty(`--${name}`, color);
             }
             break;
         }

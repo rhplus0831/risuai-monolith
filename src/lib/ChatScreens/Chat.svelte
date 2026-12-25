@@ -106,7 +106,7 @@
         showDisplayTransformSource,
     } from "src/ts/parser/displayTransformRecovery.svelte";
     import { aiLawApplies, changeChatTo, foldChatToMessage, createChatCopyName } from "src/ts/globalApi.svelte";
-    import { ColorSchemeTypeStore } from "src/ts/gui/colorscheme";
+    import { messageSurface } from "src/ts/gui/colorscheme";
     import { longpress } from "src/ts/gui/longtouch";
     import { getModelInfo } from "src/ts/model/modellist";
     import { createInheritingChat } from "src/ts/process/chatMemoryInherit.svelte";
@@ -181,7 +181,7 @@
         setChatMeta,
         setMessageText,
     } from "../../ts/storage/chatStore.svelte";
-    import { HideIconStore, ReloadGUIPointer, SafeModeStore } from "../../ts/stores.svelte";
+    import { CustomCSSStore, HideIconStore, ReloadGUIPointer, SafeModeStore } from "../../ts/stores.svelte";
     import AutoresizeArea from "../UI/GUI/TextAreaResizable.svelte";
     import { STRUCTURED_MEMORY_ALGORITHM } from "../../../shared/structuredMemory.ts";
     import ChatBody from "./ChatBody.svelte";
@@ -1785,6 +1785,12 @@
     let blankMessage = $derived(
         ((message === "{{none}}" || message === "{{blank}}" || message === "") && idx === -1) || isComment,
     );
+    const surface = $derived(
+        messageSurface(
+            !blankMessage && (settings.ui.theme === "mobilechat" || settings.ui.theme === "cardboard"),
+            $CustomCSSStore,
+        ),
+    );
     let renderRawStreaming = $derived(isOptimizedStreamingMessage && streamingOptimizationMode === "strong");
 
     function updateDisplayedMessage() {
@@ -2352,7 +2358,7 @@
             data-memo-source={displayedChat && messageId ? messageSelectionSource(displayedChat, messageId) : undefined}
             class:opacity-50={firstMessage && firstMessageDisabled}
             class:hidden={editTranslationMode}
-            class:prose-invert={$ColorSchemeTypeStore !== "light"}
+            class:prose-invert={surface.type === "dark"}
             bind:this={bodyRoot}
             onclick={(event) => {
                 if (
@@ -3054,6 +3060,8 @@
                     class="bg-gray-100 rounded-lg p-3 max-w-[70%] mx-2"
                     class:rounded-tl-none={role !== "user"}
                     class:rounded-tr-none={role === "user"}
+                    data-message-surface={surface.type}
+                    style={surface.style}
                 >
                     <p class="text-gray-800">{@render textBox()}</p>
                     {#if rowMessage?.time}
@@ -3075,7 +3083,11 @@
                 {/if}
             </div>
         {:else if settings.ui.theme === "cardboard" && !blankMessage}
-            <div class="w-full flex flex-col px-0 sm:px-4 py-4 relative">
+            <div
+                class="w-full flex flex-col px-0 sm:px-4 py-4 relative"
+                data-message-surface={surface.type}
+                style={surface.style}
+            >
                 <div
                     class="bg-linear-to-b from-gray-100 to-gray-200 rounded-lg shadow-lg border-gray-400 border p-4 flex flex-col"
                 >
@@ -3084,7 +3096,7 @@
                             <div class="sm:h-96 sm:w-72 sm:min-w-72 w-48 h-64">
                                 {@render senderIcon({ rounded: false, styleFix: "height:100%;width:100%;" })}
                             </div>
-                            <h2 class="text-base font-bold text-gray-500 text-center mt-2 max-w-full text-ellipsis">
+                            <h2 class="text-base font-bold text-gray-600 text-center mt-2 max-w-full text-ellipsis">
                                 {name}
                             </h2>
                         </div>
@@ -3102,8 +3114,10 @@
                     </div>
                     {@render memoryReceipt()}
                 </div>
+                <!-- The counters take the bar's own color: it is darker than the bubble. -->
                 <div
-                    class="absolute bottom-0 right-0 bg-linear-to-b from-gray-200 to-gray-300 p-2 rounded-md border border-gray-400 text-gray-400"
+                    class="absolute bottom-0 right-0 bg-linear-to-b from-gray-200 to-gray-300 p-2 rounded-md border border-gray-400 text-gray-600"
+                    style:--color-textcolor2="currentcolor"
                 >
                     {@render iconButtons({ applyTextColors: false })}
                 </div>
