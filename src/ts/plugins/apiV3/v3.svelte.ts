@@ -245,7 +245,7 @@ import { classifyCssImport } from "../../../../shared/cssImportPolicy.ts";
 import { hasher, risuChatParser, risuChatParserScoped, type CbsConditions } from "src/ts/parser/parser.svelte";
 import { closeRemoteMedia } from "src/ts/parser/remoteMedia";
 import { canNameFileServer, MAX_FILE_SERVERS } from "./pluginFramePolicy";
-import { guardedChanges, type GuardedChange } from "./pluginGuardedWrites";
+import { guardedChanges, styleServers, styleSettings, type GuardedChange } from "./pluginGuardedWrites";
 import { customV3ProviderMetaStore } from "./providerMeta";
 import { registerV3Runtime } from "./runtime";
 import {
@@ -1174,6 +1174,8 @@ const declinedQuestions = new Map<string, "no" | "closed">();
 const agreedChanges = new Set<string>();
 const agreedChangeKey = (plugin: PluginIdentity, { what, value }: GuardedChange) =>
     permissionAnswerKey(plugin.name, `${plugin.scriptDigest}_${what}_${value}`);
+/** The servers in the texts of `styleSettings` that a plugin saved over. It may put them back. */
+const replacedStyleServers = new Set<string>();
 /** The open question about guarded changes, by plugin. */
 const guardedQuestions = new Map<string, Promise<void>>();
 const permissionResetGenerations = new Map<string, number>();
@@ -1235,7 +1237,8 @@ onPermissionGrantsRemoved((removed, resetPlugins) => {
 });
 
 const forgetPluginPermissions = (pluginName: string, unloading = false) => {
-    for (const answers of unloading ? [permissionAnswers] : [permissionAnswers, declinedQuestions, agreedChanges]) {
+    const kept = [declinedQuestions, agreedChanges, replacedStyleServers];
+    for (const answers of unloading ? [permissionAnswers] : [permissionAnswers, ...kept]) {
         for (const key of [...answers.keys()]) if (key.startsWith(`${pluginName}\u0000`)) answers.delete(key);
     }
 };
@@ -1514,14 +1517,20 @@ const getPluginPermission = (
     return checkPluginConsent(plugin, permissionDesc, prompt, reconfirm, mode);
 };
 
-const getPluginFetchPermission = (plugin: PluginIdentity, host: string, mode: ConsentMode): Promise<boolean> =>
-    checkPluginConsent(
-        plugin,
-        `fetch_${host}`,
-        () => language.pluginFetchConsent(textInQuestion(plugin.name), host),
-        false,
-        mode,
-    );
+/** `setting` is the name of the setting that would load files from this server, if the plugin does not do it itself. */
+const getPluginFetchPermission = (
+    plugin: PluginIdentity,
+    host: string,
+    mode: ConsentMode,
+    setting?: string,
+): Promise<boolean> => {
+    const prompt = () => {
+        const name = textInQuestion(plugin.name);
+        const server = textInQuestion(host, 300);
+        return setting ? language.pluginStyleConsent(name, setting, server) : language.pluginFetchConsent(name, server);
+    };
+    return checkPluginConsent(plugin, `fetch_${host}`, prompt, false, mode);
+};
 
 /**
  * A check that opens no prompt: the page's answer when there is one, else whether the script holds a
@@ -4241,6 +4250,39 @@ export const makeRisuaiAPIV3 = (
         await setChar(context, char, safety, chaId, owners, !!reportedHookChatPage, archivedAtEntry);
         return options ? safety.result : undefined;
     };
+    /**
+     * Takes Custom CSS and Chat HTML out of a save that adds a server to them without a Yes. An address there can carry
+     * what the plugin has read, and every device requests it. So it needs the permission that the plugin's own requests
+     * to this server need. Asks for one server after the other, up to a No.
+     */
+    const leaveOutStyles = async (newDb: Record<string, unknown>, mode: ConsentMode, safety: PluginWriteSafety) => {
+        for (const key of ["customCSS", "guiHTML"] as const) {
+            if (!Object.hasOwn(newDb, key)) continue;
+            // Handed back as it was read, the text only takes back the plugin's own change.
+            if (databaseValuePrint(key, newDb[key]) === safety.databaseRead?.copy[key]) continue;
+            const known = (server: string) =>
+                permissionAnswerKey(identity.name, `${identity.scriptDigest}_${key}_${server}`);
+            for (const server of styleServers(key, readSettingsRoot(key))) replacedStyleServers.add(known(server));
+            const servers = [...styleServers(key, newDb[key])];
+            const added = servers.filter((server) => !replacedStyleServers.has(known(server)));
+            let refusal = "";
+            if (added.some((server) => server.startsWith("?"))) {
+                refusal = "holds an address that the app cannot read";
+                warnMutationRefused(`the database key ${key}`, new MutationValidationError(key, refusal));
+            }
+            for (const server of refusal ? [] : added) {
+                const host = pluginFetchHost(new URL(`http://${server}`));
+                const label = styleSettings[key].label();
+                if (await getPluginFetchPermission(identity, host, mode, label)) continue;
+                refusal = "needs the user's agreement";
+                if (chat) blockedUnsafeWrite(key, language.pluginGuardedLeftOut);
+                break;
+            }
+            if (!refusal) continue;
+            delete newDb[key];
+            safety.result.conflicts.push(`${key}: ${refusal}`);
+        }
+    };
     const setDatabaseWithPermission = async (
         api: "setDatabase" | "setDatabaseLite",
         newDb: any,
@@ -4310,6 +4352,7 @@ export const makeRisuaiAPIV3 = (
             ...guardedEntryChanges("modules", newDb.modules, safety.databaseRead),
             ...guardedEntryChanges("personas", newDb.personas, safety.databaseRead),
         ]);
+        await leaveOutStyles(newDb, mode, safety);
         if (unloading) return;
         if (api === "setDatabaseLite") {
             await setPluginDatabaseLite(newDb, context, scope, targets, owners, unchangedChats, safety);

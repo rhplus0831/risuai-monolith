@@ -6,8 +6,8 @@ Part of the [Risuai Plugin Development Guide](README.md).
 
 The iframe blocks direct network connections. Both host fetch APIs reject invalid URLs and requests to
 `risuai.xyz`, `risuai.net`, `sionyw.com`, and their subdomains. They ask the user once for each server. The answer also
-covers the [files your iframe loads](architecture.md#the-iframe-sandbox) from that server, and those in your chat panels
-and icons.
+covers the [files your iframe loads](architecture.md#the-iframe-sandbox) from that server, those in your chat panels
+and icons, and those you add to [`customCSS` or `guiHTML`](data.md#database-access).
 
 ### nativeFetch
 

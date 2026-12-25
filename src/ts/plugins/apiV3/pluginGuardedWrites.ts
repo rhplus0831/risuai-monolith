@@ -1,8 +1,11 @@
 // What a plugin may not save on its dbWrite permission alone, because it lets text or keys leave the app in a new way.
 import { language } from "src/lang";
 import { normalizeOpenAITTSBaseURL } from "../../../../shared/auxTargets.ts";
+import { classifyCssImport } from "../../../../shared/cssImportPolicy.ts";
 import { shortenMcpAddress } from "../../../../shared/logRedaction.ts";
 import { isJsonData } from "../../../../shared/mutationValidation.ts";
+import { remoteCssAddresses } from "../../parser/remoteMedia";
+import { guiHtmlStyles } from "../../parser/safeHtml";
 import { settings } from "../../storage/settingsViews.svelte";
 import { textInQuestion } from "./permissionIdentity";
 
@@ -107,4 +110,24 @@ export function guardedChanges(kind: RecordKind, record: Fields, stored?: Fields
             },
         };
     });
+}
+
+/** The settings whose CSS goes into the page of every device as it is: how to find it in their text, and their names. */
+export const styleSettings = {
+    customCSS: { styles: (css: string) => [css], label: () => language.customCSS },
+    guiHTML: { styles: guiHtmlStyles, label: () => language.chatHTML },
+};
+
+/**
+ * The servers that every device connects to for such a text, without the font servers that a message may import from.
+ * An address that the app cannot read is among them as a "?" and its piece of the text.
+ */
+export function styleServers(key: keyof typeof styleSettings, text: unknown): Set<string> {
+    const addresses = styleSettings[key].styles(String(text ?? "")).flatMap(remoteCssAddresses);
+    return new Set(
+        addresses.flatMap((address) => {
+            if (typeof address === "string") return `?${address}`;
+            return classifyCssImport(`"${address.href}"`, []).outcome === "allow" ? [] : address.server;
+        }),
+    );
 }

@@ -346,6 +346,21 @@ it("custom GUI quotes attribute values and keeps style text owned by the templat
     expect(box.textContent).not.toContain("from a variable");
 });
 
+it.each([
+    ["a variable", `<i class=" style=color:{{getvar::color}} ">x</i>`],
+    ["a name in two parts", `<i class=" sty{{#if 1}}le=color:red{{/if}} ">x</i>`],
+])("custom GUI makes no style of %s behind a tag that a macro cuts", async (_, behind) => {
+    chatStore.mergeChatMeta(ref, "scriptstate", { $color: "red" });
+    settings.ui.theme = "customHTML";
+    const own = '<div class="owner-template" style="color:blue"><style>/* <table> */</style>';
+    settings.ui.guiHTML = `${own}<p class="{{#if 0}}">{{/if}}${behind}</p></div>`;
+    await render();
+    const box = target.querySelector(".owner-template")!;
+    expect(box.querySelector("style")?.textContent?.trim()).toBe("/* <table> */");
+    const styled = [box, ...box.querySelectorAll("[style]")];
+    expect(styled.map((element) => element.getAttribute("style")).filter(Boolean)).toEqual(["color: blue;"]);
+});
+
 it.each(["name", "nickname"] as const)(
     "custom GUI keeps the character %s, bot alias, and persona as text while prompt CBS keeps raw names",
     async (source) => {

@@ -92,9 +92,10 @@ function readAddress(value: string, { imported = false, part, playable }: Place)
         for (let i = 0; i < 5; i++) path = percentDecoded(path);
         return /hub-proxy/i.test(path) ? { server: RELAYED_SERVER, href, imported } : "own";
     }
-    // No server has a longer name.
-    if (url.hostname.length > 255) return "never";
-    return { server: url.hostname.replace(/\.+$/, "") + (url.port && `:${url.port}`), href, imported };
+    const name = url.hostname.replace(/\.+$/, "");
+    // No server has a longer name, or one of dots.
+    if (!name || url.hostname.length > 255) return "never";
+    return { server: name + (url.port && `:${url.port}`), href, imported };
 }
 
 /** What takes the place of an address, or `undefined` to keep it. `value` is missing where only a browser knows it. */
@@ -268,6 +269,20 @@ export function openRemoteMedia(root: ParentNode, mayLoad: MayLoad): Map<string,
 /** `openRemoteMedia` for a closed style sheet that is not in the tree. Adds to `waiting`. */
 export function openRemoteCss(text: string, mayLoad: MayLoad, waiting: Map<string, string>): string {
     return changeCss(text, opening(mayLoad, waiting));
+}
+
+/**
+ * The addresses on other servers in CSS that goes into the page as it is. One that nothing may request is there as its
+ * piece of the text: this browser cannot tell whose it is, though another may, or it is a file that can name others.
+ */
+export function remoteCssAddresses(text: string): (RemoteAddress | string)[] {
+    return cssAddresses(text).flatMap(({ start, end, value, bad, imported }) => {
+        const piece = text.slice(start, end);
+        // No browser requests a cut address, but after an escaped bracket Firefox reads on where others still skip.
+        if (bad) return piece.includes("\\)") ? piece : [];
+        const address = value === undefined ? "never" : readAddress(value, { imported, part: true });
+        return address === "own" ? [] : address === "never" ? piece : address;
+    });
 }
 
 /** The servers that the closed picture, sound or video at `target` waits for. A tap on a link or button is its own. */

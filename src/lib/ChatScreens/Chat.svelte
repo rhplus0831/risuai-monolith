@@ -149,6 +149,7 @@
         type CbsConditions,
         type simpleCharacterArgument,
     } from "../../ts/parser/parser.svelte";
+    import { drawnGuiHtml } from "../../ts/parser/safeHtml";
     import {
         type Message,
         type MessageGenerationInfo,
@@ -1880,12 +1881,9 @@
 
     function RenderGUIHtml(html: string) {
         try {
-            const parser = new DOMParser();
-            const doc = parser.parseFromString(
-                risuChatParser(html ?? "", { cbsConditions: getCbsCondition(), renderMode: "gui" }),
-                "text/html",
-            );
-            return doc.body;
+            const template = html ?? "";
+            const finished = risuChatParser(template, { cbsConditions: getCbsCondition(), renderMode: "gui" });
+            return drawnGuiHtml(finished, template);
         } catch (error) {
             const placeholder = document.createElement("div");
             return placeholder;

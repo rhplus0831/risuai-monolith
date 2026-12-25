@@ -470,9 +470,9 @@ interface DatabaseSubset {
         translate: string;
         otherAx: string;
     };
-    /** Custom CSS styles */
+    /** Custom CSS styles. A save that adds a server to it asks the user for that server, as a request does. */
     customCSS?: string;
-    /** Custom GUI HTML */
+    /** Custom GUI HTML. A save that adds a server to its styles asks the user for that server, as a request does. */
     guiHTML?: string;
     /** Color scheme name */
     colorSchemeName?: string;

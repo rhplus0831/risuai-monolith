@@ -20,8 +20,8 @@ edits.
   `stableStreamingPrefix`, `StreamingRenderCache`, `StreamingPrePass`). See [Display](#display) for the callers.
 - `src/ts/parser/assetSearch.ts`: the bounded asset-name distance (`boundedDistance`) and
   `src/lib/ChatScreens/ChatBody.svelte`'s image prefix scan (`findAssetPrefix`).
-- `src/ts/parser/safeHtml.ts` provides `parseGuiHtml` for GUI templates, `escapeHtml` for scalar names and
-  `sanitizeExportHtml` for exports and `parseMarkdownSafe`.
+- `src/ts/parser/safeHtml.ts` provides `parseGuiHtml`, `drawnGuiHtml` and `guiHtmlStyles` for GUI templates,
+  `escapeHtml` for scalar names and `sanitizeExportHtml` for exports and `parseMarkdownSafe`.
 - `src/ts/parser/chatStyleSyntax.ts`: `replaceStyleBlocks` scans style tags for Markdown encoding, render reuse checks,
   and [translation placeholders](../translation.md#llm-translation). `cssAddresses` finds the addresses in CSS text, cut
   as a browser's tokenizer cuts it. `withoutBackgroundUrls` and `scopeCss` use it to strip declarations that load an
@@ -32,6 +32,7 @@ edits.
   `src/ts/parser/cssImportTrust.svelte.ts` owns session prompts and policy invalidation;
   `src/lib/ChatScreens/CssImportBanner.svelte` offers session dismissal and opens the dialog that approves a host.
 - `src/ts/parser/remoteMedia.ts` closes the media addresses of other servers in rendered content and opens them again.
+  `remoteCssAddresses` lists those in CSS that nothing closes, for [plugin saves](../plugin-data-access.md#writes).
   `src/ts/parser/remoteMediaTrust.svelte.ts` reads and stores the answers (`remoteMedia` on the character or group).
   `src/lib/ChatScreens/RemoteMediaBanner.svelte` refuses or opens the dialog. A card can cover and reword both bars, so
   only the [dialog about servers](../ui-theming.md#dialogs-popovers-and-portals) may let one in.
@@ -176,6 +177,9 @@ edits.
   classes and links can use substitutions. Keep CSS literal in `style` elements and attributes. To select styles with
   CBS, put the condition around the element. Ordinary CBS keeps raw values. HTML chat exports and rich copy escape
   scalar names. Export bodies pass through `sanitizeExportHtml` after transformations.
+- `drawnGuiHtml` draws no CSS of a GUI template but that of `guiHtmlStyles`, which reads the text of the template alone.
+  A block can cut a tag in two and so make a style of the text behind it, and browsers read `noscript` or `select`
+  differently. So one device can judge a [plugin's save](../plugin-data-access.md#writes) for all of them.
 - `{{codeblock::lang::code}}` must evaluate to readable text, because a send stores evaluated messages and prompts carry
   them. `shared/cbs/registry.ts` therefore writes the code entity-escaped inside a `pre-hljs-placeholder` tag.
   `renderHighlightableMarkdown` takes that body out of the source before Markdown can rewrite it (`renderCarryingCode`),

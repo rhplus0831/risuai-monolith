@@ -17,7 +17,8 @@
 - `src/ts/plugins/apiV3/pluginReadBaselines.ts` retains the read baselines behind write tokens. See
   `rememberPluginRead`, `capturePluginRead`, `consumePluginRead`, `stripPluginReadTokens`, `takeDatabaseValue` and
   `PLUGIN_READ_TOKEN`. `pluginAllowsLegacyUnsafeWrites` in `shared/plugins.ts` reads the opt-in.
-- `src/ts/plugins/apiV3/pluginGuardedWrites.ts` lists the values that need an agreement beyond `dbWrite`. See `guards`.
+- `src/ts/plugins/apiV3/pluginGuardedWrites.ts` lists the values that need an agreement beyond `dbWrite` (`guards`) and
+  finds the servers in Custom CSS and Chat HTML (`styleServers`).
 - `src/ts/plugins/apiV3/detachedChatCache.ts` owns cache eligibility and invalidation. See `bodyCurrent` and
   `cachedDetachedChatsForRead`.
 - `src/ts/storage/chatEdits.ts` supplies detached bodies through `readChatRefsDetached`.
@@ -103,6 +104,11 @@
 - A No to such a question is kept like a [refused permission](plugin-sandbox.md#state), under the record and field. In
   modules and personas `withoutGuardedEntries` leaves the change out before the merge, so the rest of the entry can
   merge, and checks again after it.
+- Every device requests the addresses in Custom CSS and Chat HTML, and an address can carry text. So `leaveOutStyles`
+  asks for each server that a save adds to them. It is the permission that the plugin's own requests to the server need
+  (`fetch_<host>`), so a later save asks nothing. Without a Yes, or with an address that the app cannot read, the
+  setting keeps its text and `conflicts` names it. Free are the servers in the stored text, those in a text that this
+  script has saved over since the page was loaded, and the font servers of `shared/cssImportPolicy.ts`.
 - Character setters refuse a payload whose `chaId` differs from the captured target, and `setChatToIndex` refuses a
   `chat.id` other than the captured member. No opt-in lifts this.
 - Setters capture supplied tokens before consent and strip them before validation. A token authorizes a write only when
@@ -154,6 +160,8 @@
 
 - Route new host setters through the owning mutation module. For chat writes, use `applyPluginCharacter`,
   `applyPluginCharacters` or `applyChatResult`.
+- A key in `allowedDbKeys` (`plugins.svelte.ts`) whose text goes into the page as CSS or HTML belongs in
+  `styleSettings`, unless the page closes its files (`closeRemoteMedia`).
 - Index setters capture the visible `chaId` and owner before consent. `setChatToIndex` rechecks the captured chat's
   active membership before and after loading. Both character and chat setters refuse archived targets, and the character
   setter also refuses an archived payload. A group payload or id in a database setter refuses its `characters` key.

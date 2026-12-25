@@ -2,9 +2,14 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { language } from "src/lang";
 import { FakeResourceServer } from "src/ts/storage/tests/fakeResourceServer";
 import * as client from "src/ts/storage/resourceClient";
-import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
+import { updateSettings } from "src/ts/storage/collectionStore.svelte";
+import { settings } from "src/ts/storage/settingsViews.svelte";
+import { installFlatDatabase, installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 
 type CapturedApi = {
+    getDatabase: (keys: string[]) => Promise<any>;
+    setDatabase: (db: object, options?: object) => Promise<unknown>;
+    setDatabaseLite: (db: object, options?: object) => Promise<unknown>;
     addRisuReplacer: (name: string, func: () => unknown) => Promise<void>;
     risuFetch: (url: string, options?: Record<string, unknown>) => Promise<unknown>;
     nativeFetch: (url: string, options?: RequestInit) => Promise<Response>;
@@ -441,6 +446,201 @@ describe("files in what a plugin shows in the app", () => {
         await vi.dynamicImportSettled();
         expect(panels()).toEqual([expect.not.stringContaining("secret")]);
         expect(additionalSettingsMenu).toMatchObject([{ iconType: "none" }, { iconType: "none" }]);
+        expect(confirm).not.toHaveBeenCalled();
+    });
+});
+
+describe("servers in the styles that a plugin saves", () => {
+    const keys = ["customCSS", "guiHTML"] as const;
+    const names = { customCSS: language.customCSS, guiHTML: language.chatHTML };
+    const left = (key: string) => `${key}: needs the user's agreement`;
+    const clean = { applied: true, conflicts: [] };
+    /** The same rules in Custom CSS and in the HTML of the chat. */
+    const written = (key: string, css: string) => (key === "customCSS" ? css : `<div><style>${css}</style>x</div>`);
+    const picture = (host: string, text = "") => `.a{background:url("https://${host}/a.png${text}")}`;
+
+    /** A plugin that may read and change the data, beside what the person wrote into the settings. */
+    async function styled(script: string, own: object = {}) {
+        const grants = { [`h(${script})_db`]: true, [`h(${script})_dbWrite`]: true, [`h(${script})_replacer`]: true };
+        fake.set("pluginPermissions", "main", { grants, standing: grants, lastGrantTime: {} });
+        await loadPluginPermissions();
+        const { api, plugin } = await startPlugin(script);
+        updateSettings({ customCSS: "", guiHTML: "", lineHeight: 1, ...own });
+        return { api, plugin };
+    }
+
+    it.each(keys)("are asked about once each when %s gets them, and stay allowed", async (key) => {
+        const { api, plugin } = await styled(`script-styles-${key}`);
+        const theme = (color: string, text = "") =>
+            written(key, `@import "https://b.example.com/b.css";${picture("a.example.com", text)}.b{color:${color}}`);
+        expect(await api.setDatabaseLite({ [key]: theme("red") }, {})).toEqual(clean);
+        expect(confirm).toHaveBeenCalledTimes(2);
+        expect(settings.ui[key]).toBe(theme("red"));
+
+        // Another color, an address with text from a chat, the theme switched off and on again.
+        for (const text of [theme("blue"), theme("blue", "?secret"), written(key, ".b{color:red}"), theme("red")]) {
+            expect(await api.setDatabase({ [key]: text }, {})).toEqual(clean);
+            expect(settings.ui[key]).toBe(text);
+        }
+        expect(asked()).toEqual(
+            ["b.example.com", "a.example.com"].map((host) =>
+                language.pluginStyleConsent(plugin.name, names[key], host),
+            ),
+        );
+    });
+
+    it.each(keys)("leave %s as it was after a No, which is kept, and the rest is saved", async (key) => {
+        const own = { [key]: written(key, picture("own.example.com")) };
+        const { api } = await styled(`script-styles-no-${key}`, own);
+        confirm.mockResolvedValue(false);
+        for (const lineHeight of [1.5, 2]) {
+            const text = own[key] + written(key, picture("a.example.com", `?${lineHeight}`) + picture("b.example.com"));
+            expect(await api.setDatabaseLite({ [key]: text, lineHeight }, {})).toEqual({
+                applied: true,
+                conflicts: [left(key)],
+            });
+            expect(settings.ui).toMatchObject({ ...own, lineHeight });
+        }
+        // The first No decides about the text.
+        expect(confirm).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+        ["colors and layout", ".a{color:red;background:linear-gradient(red,blue);width:calc(100% - 1px)}"],
+        ["the app's own files", ".a{background:url(/api/asset/a.png)}.b{background:url('picture.webp')}"],
+        ["files inside the text", ".a{background:url(data:image/png;base64,AAAA)}.b{filter:url(#blur)}"],
+        [
+            "the font servers",
+            '@import url("https://fonts.googleapis.com/css2?family=A");.a{src:url(https://fonts.gstatic.com/a)}',
+        ],
+        ["a server that is there already", picture("own.example.com", "?secret")],
+        ["an address that nothing loads", '/* https://a.example.com */.a{content:"https://a.example.com/a.png"}'],
+    ])("are no question for %s", async (_, css) => {
+        const own = Object.fromEntries(keys.map((key) => [key, written(key, picture("own.example.com"))]));
+        const { api } = await styled("script-styles-plain", own);
+        const text = Object.fromEntries(keys.map((key) => [key, written(key, css)]));
+        expect(await api.setDatabaseLite(text, {})).toEqual(clean);
+        expect(settings.ui).toMatchObject(text);
+        expect(confirm).not.toHaveBeenCalled();
+    });
+
+    it("are no question when the plugin puts the person's own text back", async () => {
+        const own = {
+            customCSS: picture("own.example.com"),
+            guiHTML: `<p style='${picture("own.example.com")}'>x</p>`,
+        };
+        const { api } = await styled("script-styles-back", own);
+        const read = await api.getDatabase(["customCSS", "guiHTML", "lineHeight"]);
+        await api.setDatabaseLite({ customCSS: ".a{color:red}", guiHTML: "<p>x</p>" });
+        expect(await api.setDatabaseLite({ ...own }, {})).toEqual(clean);
+        expect(settings.ui).toMatchObject(own);
+
+        // The person took it out after the plugin's read, and the plugin only hands back what it read.
+        updateSettings({ customCSS: "", guiHTML: "" });
+        read.lineHeight = 2;
+        await api.setDatabaseLite(read);
+        expect(settings.ui).toMatchObject({ customCSS: "", guiHTML: "", lineHeight: 2 });
+        expect(confirm).not.toHaveBeenCalled();
+    });
+
+    it("hold a hook's save 20 seconds, then only the rest is saved, and a Yes counts for the next save", async () => {
+        const { api } = await styled("script-styles-hook");
+        let answer!: (allowed: boolean) => void;
+        confirm.mockReturnValue(new Promise<boolean>((resolve) => (answer = resolve)));
+        let lineHeight = 1;
+        const customCSS = picture("a.example.com");
+        await api.addRisuReplacer("beforeRequest", () =>
+            api.setDatabaseLite({ customCSS, lineHeight: ++lineHeight }, {}),
+        );
+        const [hook] = pluginHooks.replacerbeforeRequest;
+        vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+        onTestFinished(() => void vi.useRealTimers());
+        const saved = vi.fn();
+        void Promise.resolve(hook([], "model") as unknown).then(saved);
+        await vi.advanceTimersByTimeAsync(19_999);
+        expect(saved).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(saved).toHaveBeenCalledExactlyOnceWith({ applied: true, conflicts: [left("customCSS")] });
+        expect(settings.ui).toMatchObject({ customCSS: "", lineHeight: 2 });
+
+        answer(true);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(await hook([], "model")).toEqual(clean);
+        expect(settings.ui).toMatchObject({ customCSS, lineHeight: 3 });
+        expect(confirm).toHaveBeenCalledTimes(1);
+    });
+
+    it("are left out of a chat instance's save with one notice, unless they are allowed", async () => {
+        const { plugin } = await styled("script-styles-chat");
+        const characters = [{ chaId: "c", type: "character", name: "C", chats: [{ id: "chat", message: [] }] }];
+        installFlatDatabaseWithChats({ characters, plugins: [plugin], customCSS: "" });
+        const chat = startChatInstance(getV3PluginInstance(plugin.name)!, { chaId: "c", chatId: "chat" });
+        onTestFinished(() => disposeChatInstance(chat));
+        const api = captured.api!;
+        vi.mocked(alertToast).mockClear();
+        for (const text of ["?1", "?2"]) {
+            const save = { customCSS: picture("a.example.com", text), lineHeight: 2 };
+            expect(await api.setDatabaseLite(save, {})).toEqual({ applied: true, conflicts: [left("customCSS")] });
+        }
+        expect(settings.ui).toMatchObject({ customCSS: "", lineHeight: 2 });
+        expect(alertToast).toHaveBeenCalledExactlyOnceWith(
+            language.pluginGuardedLeftOut.replace("{name}", plugin.name),
+        );
+        await allowed("h(script-styles-chat)_dbWrite", "h(script-styles-chat)_fetch_a.example.com");
+        expect(await api.setDatabaseLite({ customCSS: picture("a.example.com") }, {})).toEqual(clean);
+        expect(confirm).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ["the page's own style", `<body style="background:url(//a.example.com/a.png)">x</body>`],
+        ["a style in capitals", `<P STYLE="BACKGROUND:URL(HTTPS://A.EXAMPLE.COM/A.PNG)">x</P>`],
+        ["a style with entities", `<p style="background:url(&quot;https&#58;//a.example.com/a.png&quot;)">x</p>`],
+        [
+            "a row whose table a macro opens",
+            `<table>{{#if 0}}</table>{{/if}}<tr style="background:url(//a.example.com)">`,
+        ],
+        ["a style that a macro keeps", `{{#if 1}}<style>${picture("a.example.com")}</style>{{/if}}`],
+        [
+            "a class behind a tag that a macro cuts",
+            `<p class="{{#if 0}}">{{/if}}<i class=" style=--x:url(//a.example.com) ">`,
+        ],
+        ["an element that other browsers leave out", `<select><p style="background:url(//a.example.com)">x</select>`],
+    ])("are found in Chat HTML in %s", async (_, guiHTML) => {
+        const { api } = await styled("script-styles-html");
+        confirm.mockResolvedValue(false);
+        await api.setDatabaseLite({ guiHTML });
+        expect(asked()).toEqual([expect.stringContaining('"a.example.com"')]);
+        expect(settings.ui.guiHTML).toBe("");
+    });
+
+    it("are no question for what Chat HTML does not load", async () => {
+        const { api } = await styled("script-styles-links");
+        const link = `<a href="https://a.example.com/"><img src="https://a.example.com/a.png"></a>`;
+        // The chat never draws a style with a macro in it.
+        for (const guiHTML of [link, `<div><style>{{#if 1}}${picture("a.example.com")}{{/if}}</style></div>`]) {
+            await api.setDatabaseLite({ guiHTML });
+            expect(settings.ui.guiHTML).toBe(guiHTML);
+        }
+        expect(confirm).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ["an address that only the browser knows", ".a{background:image-set(var(--address) 1x)}"],
+        ["a style sheet inside the text", '@import url("data:text/css,@import%20%22//a.example.com%22");'],
+        [
+            "a document inside the text",
+            `.a{filter:url("data:image/svg+xml,<svg><image href='https://a.example.com'/></svg>#a")}`,
+        ],
+    ])("leave the text out without a question where they cannot be read (%s)", async (_, css) => {
+        const { api } = await styled("script-styles-unread");
+        vi.spyOn(console, "warn").mockImplementation(() => {});
+        const conflicts = ["customCSS: holds an address that the app cannot read"];
+        expect(await api.setDatabaseLite({ customCSS: css, lineHeight: 2 }, {})).toEqual({ applied: true, conflicts });
+        expect(settings.ui).toMatchObject({ customCSS: "", lineHeight: 2 });
+
+        // The person's own rule stays in the way of nothing.
+        updateSettings({ customCSS: css });
+        expect(await api.setDatabaseLite({ customCSS: `${css}.b{color:red}` }, {})).toEqual(clean);
         expect(confirm).not.toHaveBeenCalled();
     });
 });

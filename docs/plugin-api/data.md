@@ -257,6 +257,13 @@ After this check, `setDatabase` and `setDatabaseLite` apply keys independently.
   changes. A Yes counts for one save, and for scripts until the page is loaded again. In a hook the setter waits at most
   20 seconds and then saves without the change; a later Yes counts for your next save. A chat instance asks nobody and
   leaves the change out.
+- `customCSS` and `guiHTML`: every device loads the files that their styles name. If you add a server that the stored
+  text does not name, the setter asks the user for it, once for each server. The answer is the one that
+  [your requests](network.md#network-requests) to this server need, so later saves do not ask. Without a Yes the setting
+  keeps its text, the rest is saved, and `conflicts` lists `customCSS: needs the user's agreement`. Hooks and chat
+  instances behave as described above. The app's own files, `data:` addresses and a few well-known font servers such as
+  `fonts.googleapis.com` need no answer. An address that the app cannot read, for example in
+  `image-set(var(--picture) 1x)` or in a `data:` style sheet, is refused without a question.
 - `plugins`: `setDatabase` asks the user to confirm new or changed API 3.0 entries and saves the confirmed ones.
   Omitted plugins stay installed. `setDatabaseLite` ignores the key. Chat instances skip installing any entries. A
   confirmed update of another plugin keeps the values the user typed into it.

@@ -6,8 +6,10 @@ import {
     openRemoteCss,
     openRemoteMedia,
     type RemoteAddress,
+    remoteCssAddresses,
     withoutClosedMedia,
 } from "../remoteMedia";
+import { guiHtmlStyles } from "../safeHtml";
 
 vi.mock(import("../../globalApi.svelte"), async () =>
     (await import("../../tests/globalApiMock")).createGlobalApiMock({ getFileSrc: () => Promise.resolve("") }),
@@ -259,6 +261,61 @@ describe("closed content", () => {
             expect(closed).not.toContain("image-set");
             expect(closed).toContain("url(/own.webp)");
         }
+    });
+});
+
+describe("the servers in CSS that goes into the page as it is", () => {
+    const found = (css: string) =>
+        remoteCssAddresses(css).map((address) => (typeof address === "string" ? address : address.server));
+
+    it.each([
+        `.a{background:url(${far})}`,
+        `.a{background:U\\72L('${far}')}`,
+        `.a{background:image-set("${far}" 1x)}`,
+        ".a{--x:url(//far.example/leak)}",
+        `@import "${far}";`,
+        "@import url(\\68ttps\\3a //far.example./leak) screen;",
+        `.a{background:url(https://far.example/leak`,
+    ])("names the server of %s", (css) => {
+        expect(found(css)).toEqual(["far.example"]);
+    });
+
+    it.each([
+        ".a{color:red;background:url(/api/asset/a.png) url('b.webp') url(#c) url(blob:x)}",
+        `.a{background:url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg'><image href='${far}'/></svg>")}`,
+        `.a{filter:url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg'><filter id='f'/></svg>#f")}`,
+        `/* url(${far}) */.a[title="url(${far})"]{content:"${far}"}`,
+        `@namespace url(${far});`,
+        `.a{background:url(${far} x)}`,
+        `.a{background:url("${far}\n")}`,
+    ])("names none for %s", (css) => {
+        expect(found(css)).toEqual([]);
+    });
+
+    it.each([
+        ["image-set(var(--x) 1x)", (piece: string) => `.a{background:${piece}}`],
+        [`"data:text/css,@import '${far}'"`, (piece: string) => `@import ${piece};`],
+        [`"data:image/svg+xml,<svg><image href='${far}'/></svg>#a"`, (piece: string) => `.a{filter:url(${piece})}`],
+        ["url(http:far.example/leak)", (piece: string) => `.a{background:${piece}}`],
+        ["url(ftp://far.example/leak)", (piece: string) => `.a{background:${piece}}`],
+        // Chrome takes this name, other browsers do not.
+        ["url(https://a%20b.far.example/leak)", (piece: string) => `.a{background:${piece}}`],
+        ["url(https://../leak)", (piece: string) => `.a{background:${piece}}`],
+        // Firefox reads on after the first bracket.
+        [`url(a \\) url(${far})`, (piece: string) => `.a{background:${piece}}`],
+    ])("hands out what it cannot read: %s", (piece, css) => {
+        expect(found(css(piece))).toEqual([piece]);
+    });
+
+    it("finds a template's sheet behind and around a comment that names the tag", () => {
+        const sheets = ["/* <style> */.a{color:red}", ".b{color:red}"];
+        const html = `<!-- <style> goes here -->${sheets.map((css) => `<style media="all">${css}</style>`).join("")}`;
+        expect(guiHtmlStyles(html)).toEqual(expect.arrayContaining(sheets));
+    });
+
+    // Each of them could go to the end of the text, and every drawn message reads the template.
+    it.each(["<style>", "/style="])("takes no more than ten styles from a text full of %s", (piece) => {
+        expect(guiHtmlStyles(piece.repeat(3000)).length).toBeLessThanOrEqual(10);
     });
 });
 

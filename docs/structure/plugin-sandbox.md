@@ -404,7 +404,8 @@ replacers, script modes, body interceptors, `chatOutput`, providers and plugin M
 - `pluginQuiet.test.ts` times `waitForPluginsQuiet` with fake timers. `shared/plugins.test.ts` checks
   `pluginCompletionQuietMs`.
 - `permissionStore.test.ts` uses `FakeResourceServer`. `pluginFetchSecurity.test.ts` covers host consent, restricted
-  networks, silent denial and `pluginFetch`. `hostApiRouting.test.ts` checks `getArg` and `setArg` isolation.
+  networks, silent denial, `pluginFetch` and the servers in saved styles. `hostApiRouting.test.ts` checks `getArg` and
+  `setArg` isolation.
 - [Browser probes](playwright-harness.md#check-and-measurement-scripts) outside the gate include
   `util/playwright/checkJobProtocol.mjs` (v3 provider) and `checkJobHandoff.mjs` (two tabs, newly hidden worker).
 - Not tested end to end are the `hotReloadPluginFiles` picker and polling loop, and hooks waiting on timers after
@@ -441,6 +442,8 @@ replacers, script modes, body interceptors, `chatOutput`, providers and plugin M
   covers. Nor are name lookups and WebRTC covered. An allowed server receives whatever the plugin sends. A plugin with
   `replacer` writes the provider's request (`registerBodyIntercepter`), which can name an address for it to load.
   `language.pluginPermissionLimits` tells the person.
+- A plugin with `dbWrite` can fill text into addresses of servers that Custom CSS or Chat HTML name already, and of the
+  font servers that are [free there](plugin-data-access.md#writes).
 - `nativeFetch` uses `fetchNative` (userscript when available, else direct fetch) with client URL checks and per-host
   grants. Server DNS and redirect checks apply on `/proxy2` for `risuFetch`. Owner decision, 2026-12-11.
 - A document inside a plugin's frame, such as a preview in an `srcdoc` iframe, inherits the frame's policies. The
