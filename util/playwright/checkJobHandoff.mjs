@@ -175,7 +175,8 @@ try {
                     window.__handoffVisibility.push({ at: Date.now(), state: document.visibilityState }),
                 );
                 new MutationObserver(() => {
-                    for (const node of document.querySelectorAll(".toast-anime")) {
+                    // `src/lib/Others/AlertToast.svelte`
+                    for (const node of document.querySelectorAll('.toast[role="button"]')) {
                         const text = node.textContent.trim();
                         if (window.__handoffToasts.at(-1) !== text) window.__handoffToasts.push(text);
                     }
