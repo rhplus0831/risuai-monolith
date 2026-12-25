@@ -443,6 +443,80 @@ describe("a line sent while the end of the chat is not on screen", () => {
     });
 });
 
+describe("a line sent before the tab heard of a change on another device", () => {
+    const remove = (id: string) => ({ op: "remove", ids: [id] });
+    const add = (anchor: object) => ({ op: "append", messages: [m("n", "new")], anchor });
+    /** Sends the line with C and D on screen of A to E, as a long chat is held, once another device made the change. */
+    async function sendAfter(change: object, line: string, rows: { startIndex?: number } = { startIndex: 2 }) {
+        const ref = freshChat();
+        chat.appendMessage(ref, m("e", "E", "char"));
+        commit();
+        vi.spyOn(await import("../storage/serverAuth"), "authFetch").mockImplementation(server.fetch);
+        expect(await chat.loadChatWindow(ref, { ...rows, limit: 2 })).toBe(true);
+        expect(texts(ref)).toEqual(rows.startIndex === 2 ? ["C", "D"] : ["D", "E"]);
+        const { revision } = server.chat("c", ref.chatId)!;
+        server.chatBatch([{ characterId: "c", chatId: ref.chatId, baseRevision: revision, ops: [change as any] }]);
+        const changed = server.texts("c", ref.chatId);
+        const send = async () => {
+            const stopped = await processMultiCommand(line, ref).then(
+                () => null,
+                (error: Error) => error.message,
+            );
+            commit();
+            return { stopped, stored: server.texts("c", ref.chatId) };
+        };
+        return { changed, send };
+    }
+
+    it.each<[string, object, string[]]>([
+        ["/cut 2", remove("a"), ["B", "C", "E"]],
+        ["/cut 3", remove("c"), ["A", "B", "D"]],
+        ["/cut 2", add({ start: true }), ["new", "A", "C", "D", "E"]],
+        // Not held, so only its number tells it from the others.
+        ["/cut 1", remove("a"), ["B", "D", "E"]],
+        ["/cut 4", remove("a"), ["B", "C", "D", "E"]],
+        ["/cut a | /cut 1", remove("b"), ["C", "E"]],
+        ["/trigger go | /cut 2", remove("a"), ["B", "C", "E"]],
+    ])(
+        "stops %s, whose number means another message after %j, until it is sent again",
+        async (line, change, expected) => {
+            const { changed, send } = await sendAfter(change, line);
+            expect(await send()).toEqual({ stored: changed, stopped: language.slashCommandEndNotShown });
+            expect(await send()).toEqual({ stored: expected, stopped: null });
+        },
+    );
+
+    it.each<[string, object, string[]]>([
+        ["/cut -2", remove("d"), ["A", "B", "E"]],
+        ["/cut 2-5", remove("a"), ["D", "E"]],
+        ["/pass 2 | /cut", remove("a"), ["B", "C", "E"]],
+        ["/del 3 | /cut 0", remove("d"), ["C", "E"]],
+    ])("stops %s after %j also with the end on screen", async (line, change, expected) => {
+        const { changed, send } = await sendAfter(change, line, {});
+        expect(await send()).toEqual({ stored: changed, stopped: language.slashCommandEndNotShown });
+        expect(await send()).toEqual({ stored: expected, stopped: null });
+    });
+
+    it.each<[string, object, string[]]>([
+        ["/cut 2", remove("d"), ["A", "B", "E"]],
+        ["/cut 0", remove("c"), ["B", "D", "E"]],
+        ["/cut 3", add({ end: true }), ["A", "B", "C", "E", "new"]],
+        ["/cut 1 | /cut 0", add({ end: true }), ["C", "D", "E", "new"]],
+        ["/cut d", remove("a"), ["B", "C", "E"]],
+        ["/cut d | /cut 4", { op: "meta", set: { name: "Renamed" } }, ["A", "B", "C", "E"]],
+        ["/cut 4 | /cut 0", { op: "meta", set: { name: "Renamed" } }, ["B", "C", "D"]],
+        ["/trigger go | /cut 2", { op: "meta", set: { name: "Renamed" } }, ["A", "B", "D", "E"]],
+    ])("runs %s at once after %j, which leaves its numbers as they were", async (line, change, expected) => {
+        const { send } = await sendAfter(change, line);
+        expect(await send()).toEqual({ stored: expected, stopped: null });
+    });
+
+    it("runs /del at once when an older message went", async () => {
+        const { send } = await sendAfter(remove("a"), "/del 2", {});
+        expect(await send()).toEqual({ stored: ["D", "E"], stopped: null });
+    });
+});
+
 describe("the messages a line's numbers count in", () => {
     const append = (anchor: object) => ({ op: "append", messages: [m("n", "new")], anchor });
     /** What another device, or a trigger of the line, does to the chat. */

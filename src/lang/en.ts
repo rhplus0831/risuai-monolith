@@ -2371,7 +2371,7 @@ export const languageEnglish = {
     slashCommandHelp: englishSlashCommandHelp("composer"),
     multisendRemoved: "The /multisend command was removed.",
     slashCommandEndNotShown:
-        "The last message of this chat is not the one that was on screen, so the command did not run. Check the newest messages, then send the command again.",
+        "The messages of this chat are not the ones that were on screen, so the command did not run. Check them, then send the command again.",
     chatGenerating: "This chat is generating a reply. Wait until it finishes.",
     rerollRepliesNotRestored:
         "The reroll brought no reply, and the replies it removed could not be put back safely: this chat is being generated elsewhere, or its latest copy could not be read.",

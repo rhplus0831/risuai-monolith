@@ -5,6 +5,7 @@ import { selectedCharacter } from "../storage/characterStore.svelte";
 import { resolveEffectiveCharacter, type ResolvedEffectiveCharacter } from "../storage/characterVersions.svelte";
 import {
     appendMessage,
+    chatCoordinates,
     type ChatRef,
     currentChatRef,
     ensureChatLoaded,
@@ -45,9 +46,9 @@ import { runServerManualTrigger } from "./serverCommands";
  * contains an unknown command, even when an earlier part of it ran: the screen then sends the line as
  * ordinary text. `/send` only appends a user message; it does not generate.
  *
- * Throws, before any command ran, when the chat's character version cannot be read or is gone, and when the
- * line works from the chat's end and the chat does not end with the message this tab held last. The screen
- * shows the error and keeps the line.
+ * Throws, before any command ran, when the chat's character version cannot be read or is gone, when the
+ * line works from the chat's end and the chat does not end with the message this tab held last, and when a
+ * number in the line means another message by now. The screen shows the error and keeps the line.
  */
 export async function processMultiCommand(command: string, ref: ChatRef | null = currentChatRef()) {
     const release = ref ? pinChat(ref) : null;
@@ -58,6 +59,9 @@ export async function processMultiCommand(command: string, ref: ChatRef | null =
     }
 }
 
+/** The commands of a line, and the messages the tab held when it was sent: from number `start` on, of `total`. */
+type SentLine = { commands: string[]; held: string[]; start: number; total: number };
+
 /** The messages a line's numbers count in. */
 type LineView = {
     /**
@@ -66,11 +70,8 @@ type LineView = {
      * and after a `/trigger`, whose edits belong to the line.
      */
     ids: string[] | null;
-    /**
-     * The last message held when the line was sent, for a line that works from the chat's end
-     * (`worksFromEnd`); null once the first command has checked it.
-     */
-    shown: { last: string | undefined } | null;
+    /** Where the line was sent; null once the first command has checked its numbers (`meansTheSame`). */
+    sent: SentLine | null;
     /** The card the command before used (`characterOf`). */
     character?: ResolvedEffectiveCharacter["character"];
 };
@@ -111,10 +112,9 @@ export function isCommandLine(line: string): boolean {
 async function processPinnedCommands(command: string, ref: ChatRef | null) {
     let pipe: string | undefined = "";
     const splited = splitLine(command);
-    const view: LineView = {
-        ids: null,
-        shown: ref && splited.some(worksFromEnd) ? { last: findChat(ref)?.message.at(-1)?.chatId } : null,
-    };
+    const { startIndex: start = 0, totalMessages: total = 0 } = chatCoordinates(ref) ?? {};
+    const held = ref ? (findChat(ref)?.message ?? []).map((message) => message.chatId) : [];
+    const view: LineView = { ids: null, sent: { commands: splited, held, start, total } };
     for (let i = 0; i < splited.length; i++) {
         if (i > 0 && ref && (!findChat(ref) || !isActiveChat(ref))) {
             // The chat was deleted or trashed while an earlier command waited: the line is consumed, not sent.
@@ -149,13 +149,13 @@ async function processCommand(
         if (!loaded) return "";
         if (!view.ids) {
             view.ids = loaded.message.map((message) => message.chatId);
-            if (view.shown && view.ids.at(-1) !== view.shown.last) {
-                // The load brought another end of the chat than the one on screen. The line would delete, or
-                // write into, messages the person has not seen. It stops before its first command, so sending
-                // it again repeats none of them.
+            if (view.sent && !meansTheSame(view.sent, view.ids)) {
+                // The load brought another end of the chat than the one on screen, or moved the messages. The line
+                // would delete, or write into, messages the person did not mean. It stops before its first command,
+                // so sending it again repeats none of them.
                 throw new Error(language.slashCommandEndNotShown);
             }
-            view.shown = null;
+            view.sent = null;
         }
     }
     const currentChar = ref ? (view.character = await characterOf(ref, view.character)) : selectedCharacter();
@@ -379,6 +379,41 @@ async function characterOf(ref: ChatRef, before: ResolvedEffectiveCharacter["cha
     if (resolved.missingVersionId === undefined) return resolved.character;
     if (before) return before;
     throw new Error(language.characterVersions.gone);
+}
+
+/**
+ * Whether a line means the messages in the loaded chat (`now`) that it meant where it was sent. One that works from
+ * the end (`worksFromEnd`) must find the message there that the tab held last, and each number of a `/cut` must name
+ * the same message. Those before and behind the held ones count as the same while there are as many.
+ */
+function meansTheSame({ commands, held, start, total }: SentLine, now: string[]): boolean {
+    if (commands.some(worksFromEnd) && now.at(-1) !== held.at(-1)) return false;
+    const known = new Set(held);
+    const older = now.findIndex((id) => known.has(id)) === start ? now.slice(0, start) : Array(start).fill(null);
+    const newer = now.slice(now.findLastIndex((id) => known.has(id)) + 1);
+    let before: string[] = [...older, ...held, ...(newer.length === total - start - held.length ? newer : [])];
+    const same = (a: string[], b: string[]) => a.length === b.length && a.every((id, index) => id === b[index]);
+    const parsed = commands.map((command) => commandParser(command.trim(), "{{pipe}}"));
+    // Only `/cut` takes the number of a message, which counts in what the commands before it leave.
+    const numbered = parsed.slice(0, parsed.findLastIndex(({ commandName }) => commandName === "cut") + 1);
+    for (const { commandName, arg } of numbered) {
+        // What a `/del` or a trigger leaves for the next number, or a number known only when it runs, needs an
+        // unchanged chat.
+        const runtime = commandName === "cut" && (!arg || arg.includes("{{"));
+        if (commandName === "del" || commandName === "trigger" || runtime) return same(before, now);
+        if (commandName !== "cut") continue;
+        const range = /^(-?\d+)-(\d+)$/.exec(arg);
+        if (range) {
+            // What is left is then the same for the rest of the line.
+            const [first, end] = [parseInt(range[1]), parseInt(range[2])];
+            return same(before.slice(first, end), now.slice(first, end));
+        }
+        const index = /^-?\d+$/.test(arg) ? parseInt(arg) : undefined;
+        if (index !== undefined && before.at(index) !== now.at(index)) return false;
+        const cut = index === undefined ? arg : now.at(index);
+        [before, now] = [before, now].map((ids) => ids.filter((id) => id !== cut));
+    }
+    return true;
 }
 
 /**
