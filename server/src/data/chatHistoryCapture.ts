@@ -169,7 +169,7 @@ export function openCapture(file: string, id: string) {
                 let comma = "";
                 for await (const page of messages(signal)) {
                     for (const message of page) {
-                        yield comma + JSON.stringify(message);
+                        yield comma + JSON.stringify({ ...message, discarded: undefined });
                         comma = ",";
                     }
                 }

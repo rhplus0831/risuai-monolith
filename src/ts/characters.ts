@@ -434,6 +434,7 @@ export async function exportChat(target: string | ChatRef) {
             if (!includeMemos) {
                 delete chat.memos;
             }
+            for (const message of chat.message) delete message.discarded;
             let folders = [];
             if (chat.folderId) {
                 folders = char.chatFolders?.filter((f) => f.id === chat.folderId);

@@ -350,6 +350,103 @@ describe("server/src/data/promptSnapshots", () => {
         snapshots.close();
     });
 
+    it("counts the other versions of a reply and what was discarded for it in the totals, each request once", async () => {
+        const snapshots = createPromptSnapshots({ filePath: tempFile("prompt-snapshots.sqlite") });
+        const paid = (tokens: number, cost?: number) => {
+            const usage = parseOpenAIUsage({ prompt_tokens: tokens, completion_tokens: 0, cost })!;
+            return { usage, ...(cost === undefined ? {} : { cost: calculateGenerationCost("custom-m", usage)! }) };
+        };
+        const request = (requestId: string, messageId: string, { usage, cost }: ReturnType<typeof paid>) => {
+            snapshots.begin({ requestId, jobId: null, chaId: "char-1", chatId: "chat-1", messageId, createdAt: 1 });
+            snapshots.setUsage(requestId, usage, cost ?? null);
+        };
+        request("req-shown", "m-1", paid(1, 0.5));
+        request("req-other", "m-2", paid(20, 2));
+        request("req-failed", "m-3", paid(300, 4));
+        const uncosted = paid(400_000);
+        const listed = calculateGenerationCost("gemini-3.6-flash", uncosted.usage)!;
+        const text = (id: string) => ({ role: "char", chatId: id, data: id });
+        const fakeChat = {
+            id: "chat-1",
+            name: "Chat 1",
+            message: [
+                {
+                    ...text("m-1"),
+                    generationInfo: { model: "custom-m", requestId: "req-shown", ...paid(1, 0.5) },
+                    candidates: [
+                        // Its snapshot is gone.
+                        {
+                            id: "old",
+                            data: "Old",
+                            generationInfo: { model: "custom-m", requestId: "req-old", ...paid(2, 1) },
+                        },
+                        // The slot of the shown version is refreshed only when another one is chosen.
+                        {
+                            id: "shown",
+                            data: "Shown",
+                            generationInfo: { model: "custom-m", requestId: "req-shown", ...paid(7, 7) },
+                        },
+                    ],
+                    selected: 1,
+                    discarded: paid(10, 0.25),
+                },
+                // The shown reply names no request, and the message's newest one belongs to the other version.
+                {
+                    ...text("m-2"),
+                    generationInfo: { model: "custom-m" },
+                    candidates: [
+                        { id: "shown", data: "Shown" },
+                        {
+                            id: "other",
+                            data: "Other",
+                            generationInfo: { model: "custom-m", requestId: "req-other", ...paid(20, 2) },
+                        },
+                    ],
+                },
+                // Here it belongs to a reroll that failed.
+                { ...text("m-3"), generationInfo: { model: "custom-m" }, discarded: paid(300, 4) },
+                // A reply from elsewhere, with a version whose price was not known yet.
+                {
+                    ...text("m-4"),
+                    candidates: [
+                        { id: "shown", data: "Shown" },
+                        { id: "priced", data: "Priced", generationInfo: { model: "gemini-3.6-flash", ...uncosted } },
+                    ],
+                },
+                // A typed message that was continued.
+                {
+                    ...text("u-5"),
+                    role: "user",
+                    generationInfo: { model: "custom-m", requestId: "req-typed", ...paid(4_000, 8) },
+                },
+                { ...text("u-6"), role: "user" },
+            ],
+        };
+        const app = new Hono<AppEnv>();
+        registerPromptSnapshotRoutes(app, {
+            snapshots,
+            store: { readChatSource: () => ({ data: fakeChat }) } as never,
+            modelProfiles: () => null,
+            auth: { checkAuth: async () => null } as never,
+            limiter: async (_c, next) => next(),
+            shuttingDown: () => false,
+        });
+        const body = (await (
+            await app.request(`${PROMPT_SNAPSHOTS_CHAT_PATH}/char-1/chat-1`)
+        ).json()) as ChatPromptSnapshotsResponse;
+        expect(listed.totalUsd).toBeGreaterThan(0);
+        expect(body.totals).toMatchObject({ turns: 5, turnsWithUsage: 5, inputTokens: 404_333 });
+        expect(body.totals.totalUsd).toBeCloseTo(15.75 + listed.totalUsd, 9);
+        // The rows stay one request each.
+        expect(body.items.map((item) => [item.requestId, item.usage?.inputTokens]).sort()).toEqual([
+            ["req-failed", 300],
+            ["req-other", 20],
+            ["req-shown", 1],
+            ["req-typed", 4_000],
+        ]);
+        snapshots.close();
+    });
+
     it("reverse-matches uncosted reverse_proxy rows against Custom API connections, preserves stored costs, and leaves ambiguous orphans uncosted", async () => {
         const snapshots = createPromptSnapshots({ filePath: tempFile("prompt-snapshots.sqlite") });
         const usage = parseOpenAIUsage({ prompt_tokens: 2_000, completion_tokens: 500 })!;

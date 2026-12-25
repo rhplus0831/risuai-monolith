@@ -744,6 +744,16 @@ describe("buildUpstreamDatabase: characters and chats", () => {
         expect(excluded(report, "message-candidates")).toBeUndefined();
     });
 
+    it("leaves out what the discarded replies of a message had cost", async () => {
+        const reply = { chatId: "reply", role: "char", data: "Reply" };
+        const cost = { totalUsd: 1, inputUsd: 1, cacheReadUsd: 0, outputUsd: 0, pricingSource: "catalog" };
+        const snapshot = await snapshotOf((w) => {
+            w.put("characters", "paid", { chaId: "paid", name: "Paid", type: "character" });
+            w.chat("paid", "chat", { message: [{ ...reply, discarded: { cost } }] });
+        });
+        expect(chatsOf(exportOf(snapshot).db, "Paid")[0].message).toEqual([reply]);
+    });
+
     it("omits writer settings from every preset and Structured Memory overrides from characters, groups, and their chats", async () => {
         const snapshot = await snapshotOf((w) => {
             seedLibrary(w);

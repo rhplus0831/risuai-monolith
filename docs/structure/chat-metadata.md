@@ -143,6 +143,11 @@ Chats and summaries carry `bindedPersona`, `promptPresetId`, `modelPresetId` and
   state. The message itself carries the selected reply. `normalizeCandidateFields` refuses malformed fields for tab chat
   imports and strict op writes. Non-strict server reads and imports drop invalid fields. The server owns
   `candidatesRevision`.
+- `discarded` sums the usage and cost of what a message no longer holds: versions `trimCandidates` dropped, failed
+  rerolls in place, and replies a removal reroll replaced (`withDiscardedOf` hands them back on Undo). `messageFigures`
+  lists all that was paid for a message, each request once, for the chat's cost chip and the
+  [overview's totals](diagnostics.md#history-and-checked-failures). Chat files, the dataset, RisuAI exports and the CBS
+  history macros leave the field out.
 - `candidateOf` omits `promptInfo.promptText` and omits `generationInfo.context` unless `memory.placement` or
   `lore.cache` diagnostics are present (keeping a list-stripped `ContextReport`). `selectCandidateChange` refreshes the
   departing slot. It can evict older alternatives to fit the byte budget and refuses a switch if the pair cannot fit

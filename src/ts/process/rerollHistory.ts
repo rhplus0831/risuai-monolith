@@ -1,6 +1,6 @@
 import type { DeepReadonly } from "../../../shared/readonly.ts";
 import type { ScriptstateSnapshot } from "../../../shared/database.ts";
-import { restoredScriptstate } from "../../../shared/rerollCandidates.ts";
+import { restoredScriptstate, withDiscardedOf } from "../../../shared/rerollCandidates.ts";
 import type { Message } from "../storage/database.svelte";
 import { editChatSync } from "../storage/chatEdits";
 import {
@@ -117,7 +117,9 @@ export function createRerollHistory() {
             const arrivingAfter = arriving.findLast((message) => !message.isComment && message.role === "char")
                 ?.scriptstateCheckpoint?.after;
             slot.bundles[slot.cursor] = safeStructuredClone(leaving);
-            chat.message = [...chat.message.slice(0, anchorIndex + 1), ...safeStructuredClone(arriving)];
+            // Both turns were paid for, so what the leaving one had cost stays counted in the chat.
+            const paid = withDiscardedOf(leaving, safeStructuredClone(arriving));
+            chat.message = [...chat.message.slice(0, anchorIndex + 1), ...paid];
             if (leavingAfter !== undefined && arrivingAfter !== undefined) {
                 chat.scriptstate = restoredScriptstate(arrivingAfter, leavingAfter, chat.scriptstate);
             }

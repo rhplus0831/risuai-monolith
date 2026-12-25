@@ -132,6 +132,8 @@ export async function readChatsDetached(chaIds: readonly string[]): Promise<Map<
         );
         assertSaveAdmission();
         for (const collection of read.chatCollections ?? []) {
+            // No exported file carries what discarded replies had cost.
+            for (const { data } of collection.chats) for (const message of data.message) delete message.discarded;
             result.set(
                 collection.characterId,
                 orderChats(collection.characterId, collection.chats, collection.order?.ids ?? []),

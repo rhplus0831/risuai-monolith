@@ -4,6 +4,8 @@ import { type GenerationEvent, NO_GENERATION_HOOKS } from "../../../shared/jobs.
 import type { ChangeFeedEvent } from "../data/changeFeed.ts";
 import { translationSourceHash } from "../../../shared/translation/hash.ts";
 import { LLMFormat } from "../../../shared/llm.ts";
+import { sumFigures } from "../../../shared/llm/usage.ts";
+import { messageFigures } from "../../../shared/rerollCandidates.ts";
 import { DICE_TOOLS } from "../mcp/dice.ts";
 import { trimUntilPunctuation } from "../prompt/runner.ts";
 import * as resourceStores from "../data/resourceStore.ts";
@@ -856,6 +858,95 @@ describe("usage and cost of a reply made by several requests", () => {
         expect((await job("send", chaId)).terminal).toMatchObject({ type: "done" });
         expect(answers).toEqual([]);
         expect(await lastInfo(chaId)).toMatchObject({ ...figures(100, 0.01), requestId: expect.any(String) });
+    });
+
+    /** What the whole chat has cost, versions and discarded replies included. */
+    const paid = async (chaId: string) => sumFigures((await readChat(chaId)).data.message.flatMap(messageFigures));
+
+    it.each([true, false])(
+        "keeps what failed rerolls had cost with the reply that comes back (streaming: %s)",
+        async (useStreaming) => {
+            await patchProviders({ useStreaming });
+            const chaId = await seed();
+            for (const calls of [1, 2]) {
+                answers = [{ text: "Привет.", tokens: 400, usd: 0.04 }];
+                const { terminal } = await job("reroll", chaId, { rerollMessageId: "r" });
+                expect(terminal).toMatchObject({ type: "error", stage: "request" });
+                expect((await readChat(chaId)).data.message.at(-1)).toMatchObject({
+                    data: "First part.",
+                    generationInfo: { requestId: "first", ...figures(100, 0.01) },
+                    discarded: figures(400 * calls, 0.04 * calls, calls),
+                });
+            }
+            answers = [{ text: "Hello.", tokens: 200, usd: 0.02 }];
+            expect((await job("reroll", chaId, { rerollMessageId: "r" })).terminal).toMatchObject({ type: "done" });
+            expect(await lastInfo(chaId)).toMatchObject(figures(200, 0.02));
+            expect(await paid(chaId)).toEqual(figures(1100, 0.11, 4));
+        },
+    );
+
+    it("gives a reroll that ends before its request none of the previous version's figures", async () => {
+        const profile = (await single("modelProfiles")).data.find((entry: any) => entry.id === profileId);
+        onTestFinished(() => patchPreset("modelProfiles", profileId, { maxContext: profile.maxContext }));
+        await patchPreset("modelProfiles", profileId, { maxContext: 100 });
+        await patchProviders({ inlayErrorResponse: true });
+        const chaId = await seed({
+            messages: [
+                { role: "user", chatId: "u", data: "A question longer than the context. ".repeat(50) },
+                { role: "char", chatId: "r", data: "First part.", generationInfo: figures(100, 0.01) },
+            ],
+        });
+        expect((await job("reroll", chaId, { rerollMessageId: "r" })).terminal).toMatchObject({ type: "done" });
+        const reply = (await readChat(chaId)).data.message.at(-1);
+        expect(reply.data).toContain("risuerror");
+        expect(reply.candidates[0].generationInfo).toEqual(figures(100, 0.01));
+        expect(await paid(chaId)).toEqual(figures(100, 0.01));
+    });
+
+    it.each([
+        ["streamed", { useStreaming: true }],
+        ["whole", { useStreaming: false }],
+        ["quietly streamed", { useStreaming: false, halfStreaming: true }],
+    ])("gives the first %s reply of a rerolled turn what the removed replies had cost", async (_name, settings) => {
+        await patchProviders(settings);
+        const chaId = await seed({
+            messages: [
+                { role: "char", chatId: "earlier", data: "Earlier.", generationInfo: figures(1, 0.125) },
+                { role: "user", chatId: "u", data: "Question." },
+                {
+                    role: "char",
+                    chatId: "a",
+                    saying: "somebody else",
+                    data: "First.",
+                    candidates: [
+                        { id: "old", data: "Older.", generationInfo: figures(20, 0.25) },
+                        { id: "shown", data: "First." },
+                    ],
+                    selected: 1,
+                    generationInfo: figures(100, 0.5),
+                    discarded: figures(40, 1),
+                },
+                { role: "char", chatId: "b", data: "Second.", generationInfo: figures(200, 2) },
+            ],
+        });
+        answers = [
+            { text: "Hello.", tokens: 400, usd: 4 },
+            { text: "Hello again.", tokens: 800, usd: 8 },
+        ];
+        expect((await job("reroll", chaId)).terminal).toMatchObject({ type: "done" });
+        const [, , reply, ...rest] = (await readChat(chaId)).data.message;
+        expect(rest).toEqual([]);
+        expect(reply).toMatchObject({
+            data: "Hello.",
+            generationInfo: figures(400, 4),
+            discarded: figures(360, 3.75, 4),
+        });
+        expect((await job("reroll", chaId)).terminal).toMatchObject({ type: "done" });
+        expect(await paid(chaId)).toEqual(figures(1561, 15.875, 7));
+        // The next turn replaces nothing.
+        answers = [{ text: "Next.", tokens: 5, usd: 0.005 }];
+        await job("send", chaId, { input: "More.", userMessageId: "u2" });
+        expect((await readChat(chaId)).data.message.at(-1)).not.toHaveProperty("discarded");
     });
 });
 

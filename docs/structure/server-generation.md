@@ -177,14 +177,16 @@ memory step recovers or completes, a later error keeps its own status.
   `scopeHistoryChat` hides that row during assembly. Candidate changes and eviction wait for the final write.
 - `rerollAttempt` journals the original row and attempt-owned variable changes in `chatRerollAttempts`
   (`server/src/data/chatStore.ts`). Over `MAX_REROLL_ROLLBACK_BYTES`, begin fails before clearing text.
-- `finalize` rolls back on failure, abort or no reply. An error saved by Inlay Error Response counts as a reply and
-  becomes selected. At forced end the registry calls `prepareRerollRollback` before retiring the token. Later rounds
-  follow ordinary sends.
+- `finalize` rolls back on failure, abort or no reply, and adds what the attempt cost to the reply's
+  [`discarded`](chat-metadata.md#messages). An error saved by Inlay Error Response counts as a reply and becomes
+  selected. At forced end the registry calls `prepareRerollRollback` before retiring the token. Later rounds follow
+  ordinary sends.
 - If that write fails too, or the process stopped, `settleRerollAttempt` restores the original before the chat's next
   write or job, or in `openChatSchema`. Text typed over the unfinished reply stays, with the original as a candidate. A
   write that would remove the reply is refused once.
 - A reroll without that id removes the last turn (`rerollTurnStart`) and restores variables after admission. It refuses
-  with 409 if the chat advanced past `context.chatRevision`.
+  with 409 if the chat advanced past `context.chatRevision`. The first reply that `writeOwn` appends takes over what the
+  removed ones had cost.
 
 ### Chat-slot lookup and stop
 

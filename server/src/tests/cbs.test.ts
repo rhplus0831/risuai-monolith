@@ -193,6 +193,21 @@ describe("host parity (cbs-parity.json) from a Node host", () => {
         expect(risuChatParser("{{authornote}}", arg)).toBe("Fallback char");
     });
 
+    it("prints messages in the history macros without what their discarded replies had cost", () => {
+        const owner = db.characters[0];
+        const chat = owner.chats[0] as Chat;
+        const cost = { totalUsd: 1, inputUsd: 1, cacheReadUsd: 0, outputUsd: 0, pricingSource: "catalog" as const };
+        const question = { role: "user" as const, data: "Question", chatId: "q" };
+        const answer = { role: "char" as const, data: "Answer", chatId: "a", time: 5 };
+        chat.message = [question, answer].map((message) => ({ ...message, discarded: { cost } }));
+        const { risuChatParser } = createCbsEvaluator(createNodeCbsHost(db, { selectedCharID: 0 }));
+        const printed = (macro: string) =>
+            (JSON.parse(risuChatParser(macro, { chatID: 1 })) as string[]).map((entry) => JSON.parse(entry));
+        expect(printed("{{userhistory}}")).toEqual([question]);
+        expect(printed("{{charhistory}}")).toEqual([answer]);
+        expect(printed("{{history}}").slice(1)).toEqual([question, answer]);
+    });
+
     it("keeps underscore-only names literal, including calls with arguments", () => {
         expect(parse("{{__}} / {{__::x}}")).toBe("{{__}} / {{__::x}}");
     });

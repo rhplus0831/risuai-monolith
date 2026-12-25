@@ -8,10 +8,12 @@ import {
 } from "../../../shared/structuredMemory.ts";
 import type { RerollAttemptWrite } from "../data/chatStore.ts";
 import {
+    addDiscarded,
     candidateOf,
     isLatestReply,
     isRerollCarrier,
     isScriptstateSnapshot,
+    messageFigures,
     scriptstateRestorePatch,
     rerollTurnStart,
     trimCandidates,
@@ -463,6 +465,8 @@ async function runSend(
         }
     }
 
+    /** What the replies a reroll removed had cost, until the first reply in their place takes it over. */
+    let replaced: GenerationFigures[] = [];
     /** Writes the job's chat as the job itself (no Lua fence: the abort grace may still persist text). */
     const writeOwn = (
         ops: ChatOp[],
@@ -476,12 +480,15 @@ async function runSend(
         if (ops.some((op) => op.op === "append") && scopeChat(scope)?.suggestMessages?.length) {
             ops.push({ op: "meta", set: { suggestMessages: [] } });
         }
+        const reply = ops.flatMap((op) => (op.op === "append" ? op.messages : [])).find(({ role }) => role === "char");
+        if (reply) addDiscarded(reply, replaced);
         const applied = job.write(
             () => ({
                 chats: [{ characterId, chatId, baseRevision: scope.chatRevision, ops }],
             }),
             { covers, rerollAttempt: options?.rerollAttempt },
         );
+        if (reply) replaced = [];
         refreshChatAfterWrite(store, scope, applied.chats[0], applied.written?.chats[0]);
         job.emitRecords({ chats: [{ characterId, id: chatId }] });
         return applied.chats[0]?.checkpoints ?? [];
@@ -508,6 +515,7 @@ async function runSend(
         }
         if (removed.length) ops.push({ op: "remove", ids: removed.map((message) => message.chatId!) });
         if (ops.length) writeOwn(ops);
+        replaced = removed.flatMap(messageFigures);
     }
 
     // The user message of this send (appended here, or already in the chat): auto-translated with the replies.
@@ -1358,9 +1366,13 @@ async function runSpeaker(arg: {
             generation.final = true;
             return;
         }
-        const info = { ...(finalGenerationInfo ?? stored.generationInfo), ...figures() };
+        const { generationInfo: written, ...row } = stored;
+        const info: MessageGenerationInfo = { ...(finalGenerationInfo ?? written), ...figures() };
+        // Until assembly ends, a reroll's row still holds the metadata of the version it replaces, which counts itself.
+        if (originalReply && !generationInfo)
+            for (const key of ["usage", "cost", "requestId"] as const) delete info[key];
         let message: Message = structuredClone({
-            ...stored,
+            ...row,
             data: text ?? partialImages?.() ?? stored.data,
             ...(Object.keys(info).length > 0 ? { generationInfo: info } : {}),
         });
@@ -1368,6 +1380,8 @@ async function runSpeaker(arg: {
         const rollback = !!previousCandidate && (failed || noReply || job.signal.aborted || message.data.length === 0);
         if (rollback) {
             message = structuredClone(originalReply!);
+            // Nothing of the attempt is kept, but it was paid for.
+            addDiscarded(message, [figures()]);
         } else {
             const after = structuredClone(chat.scriptstate ?? null);
             if (!arg.replyBaselines.has(generation.messageId)) arg.replyBaselines.set(generation.messageId, before);

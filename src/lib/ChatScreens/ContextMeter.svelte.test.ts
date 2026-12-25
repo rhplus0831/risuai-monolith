@@ -38,6 +38,7 @@ import {
     report,
     settle,
     setupContextMeter,
+    target,
     trimmed,
 } from "./tests/contextMeterHarness";
 
@@ -829,6 +830,39 @@ describe("dismissal and focus", () => {
         expect(panel()).toBeNull();
         expect(document.activeElement).toBe(chip());
     });
+});
+
+it("adds other versions, discarded replies and a continued typed message to the cost, each request once", () => {
+    const paid = (totalUsd: number, cacheReadTokens: number) => ({
+        cost: { totalUsd, inputUsd: totalUsd, cacheReadUsd: 0, outputUsd: 0, pricingSource: "catalog" as const },
+        usage: {
+            inputTokens: 100,
+            uncachedInputTokens: 100 - cacheReadTokens,
+            cacheReadTokens,
+            outputTokens: 0,
+            totalTokens: 100,
+            source: "provider" as const,
+            cacheReadReported: true,
+        },
+    });
+    const version = (id: string, totalUsd: number, cacheReadTokens: number) => ({
+        id,
+        data: id,
+        generationInfo: paid(totalUsd, cacheReadTokens),
+    });
+    const shown = {
+        ...reply("r", { context: report(), ...paid(0.1, 0) } as never),
+        // The slot of the shown version is refreshed only when another one is chosen.
+        candidates: [version("other", 0.2, 50), version("shown", 5, 100)],
+        selected: 1,
+        discarded: paid(0.4, 100),
+    };
+    const typed = { chatId: "u", role: "user" as const, data: "typed", generationInfo: paid(0.05, 50) as never };
+    install([shown, typed]);
+    render();
+    expect(target.querySelector("[data-context-meter-cost-chip]")?.textContent?.trim()).toBe(
+        language.promptInspector.chipSummary.replace("{cost}", "$0.750").replace("{rate}", "50"),
+    );
 });
 
 it("shows not loaded for a window with newer rows or without a held structured report, including legacy counts", async () => {

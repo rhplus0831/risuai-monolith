@@ -1410,6 +1410,7 @@ function upstreamChat(
         delete entry.selected;
         delete entry.candidatesRevision;
         delete entry.scriptstateCheckpoint;
+        delete entry.discarded;
         if (
             typeof entry.time === "number" &&
             Number.isFinite(entry.time) &&

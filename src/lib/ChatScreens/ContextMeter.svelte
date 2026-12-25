@@ -67,6 +67,7 @@
     import { openPromptInspector } from "src/ts/promptInspector.svelte";
     import { formatUsd } from "../../../shared/llm/pricing.ts";
     import { reportsCacheRead } from "../../../shared/llm/usage.ts";
+    import { messageFigures } from "../../../shared/rerollCandidates.ts";
 
     /**
      * The composer's context line: how the last request spent the model's context, read from the open chat's
@@ -1043,9 +1044,7 @@
         let inputTokens = 0;
         let cacheReadTokens = 0;
         let hasUsage = false;
-        for (const msg of messages) {
-            if (msg?.role !== "char") continue;
-            const u = msg.generationInfo?.usage;
+        for (const { usage: u, cost: c } of messages.flatMap(messageFigures)) {
             // The rate is over the replies that reported a cache count; another one says nothing of its reads.
             if (u && reportsCacheRead(u)) {
                 hasUsage = true;
@@ -1054,7 +1053,6 @@
             } else if (u) {
                 hasUsage = true;
             }
-            const c = msg.generationInfo?.cost;
             if (c) {
                 hasCost = true;
                 totalUsd += c.totalUsd;

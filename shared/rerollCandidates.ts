@@ -1,6 +1,13 @@
 import { parseContextReport, type ContextReport } from "./contextReport.ts";
-import type { Chat, Message, MessageCandidate, ScriptstateSnapshot } from "./database.ts";
-import { isMessageGenerationCost, isMessageTokenUsage } from "./llm/usage.ts";
+import type { Chat, Message, MessageCandidate, MessageGenerationInfo, ScriptstateSnapshot } from "./database.ts";
+import {
+    figuresWithout,
+    type GenerationFigures,
+    isMessageGenerationCost,
+    isMessageTokenUsage,
+    sumFigures,
+} from "./llm/usage.ts";
+import type { DeepReadonly } from "./readonly.ts";
 import { isMessageTranslation } from "./translation/messageTranslation.ts";
 
 /** Pure candidate copies, size bounds, optional-field validation, and per-key variable restoration. */
@@ -195,6 +202,46 @@ export function candidateOf(message: Message, id: string): MessageCandidate {
     return result;
 }
 
+/** The metadata of one reply or version that tells what was paid for it. */
+export type PaidInfo = Pick<MessageGenerationInfo, "model" | "requestId" | "usage" | "cost">;
+
+/**
+ * All that was paid for a message, each request once: the reply it shows, its other versions and what was discarded for
+ * it. The chosen version's own slot can be older than the reply, so it is skipped.
+ */
+export function messageFigures(message: DeepReadonly<Message>): PaidInfo[] {
+    const { generationInfo, candidates = [], selected = 0, discarded } = message;
+    const others = candidates.filter((_version, index) => index !== selected).map((version) => version.generationInfo);
+    return [generationInfo, ...others, discarded && sumFigures([discarded])].filter((info) => !!info);
+}
+
+/** Adds the figures of what a message no longer holds to its own `discarded`. */
+export function addDiscarded(message: Message, parts: readonly (GenerationFigures | undefined)[]): void {
+    const discarded = sumFigures([message.discarded, ...parts]);
+    if (discarded.usage || discarded.cost) message.discarded = discarded;
+}
+
+/**
+ * The replies that come back when a reroll is undone or redone. The first of them takes over what the leaving ones had
+ * cost and had taken over themselves, without the figures of the returning ones, which would count twice.
+ */
+export function withDiscardedOf(leaving: DeepReadonly<Message[]>, arriving: DeepReadonly<Message[]>): Message[] {
+    const own = (messages: DeepReadonly<Message[]>) =>
+        messages.map(({ discarded: _discarded, ...message }) => message as Message);
+    const replies = own(arriving);
+    const taken = sumFigures(leaving.map((message) => message.discarded));
+    const heir = replies.find((message) => message.role === "char" && !message.isComment);
+    if (heir) {
+        // No reply took over from ones that were deleted by hand, so these bring back everything they had.
+        const rest = figuresWithout(taken, sumFigures(replies.flatMap(messageFigures)));
+        addDiscarded(heir, [
+            ...own(leaving).flatMap(messageFigures),
+            ...(rest ? [rest] : [taken, ...arriving.map((message) => message.discarded)]),
+        ]);
+    }
+    return replies;
+}
+
 /** Refreshes a selected slot without changing its stable id. */
 export function withCandidate(message: Message): Message {
     if (!message.candidates) return message;
@@ -271,7 +318,10 @@ export function withoutCandidateCheckpoints(message: Message): Message {
     return copy;
 }
 
-/** Drops the oldest unselected slots first. A switch also protects the departing reply under the byte limit. */
+/**
+ * Drops the oldest unselected slots first. A switch also protects the departing reply under the byte limit. The figures
+ * of a dropped slot stay with the message.
+ */
 export function trimCandidates(
     message: Message,
     notice: (code: CandidateNoticeCode) => void,
@@ -290,6 +340,13 @@ export function trimCandidates(
     if (!copy.candidates) return copy;
     let selected = copy.selected ?? 0;
     let candidates = [...copy.candidates];
+    const others = candidates.filter((_entry, index) => index !== selected);
+    const trimmed = () => {
+        const kept = new Set(copy.candidates?.map(({ id }) => id));
+        const dropped = others.filter(({ id }) => !kept.has(id)).map((entry) => entry.generationInfo);
+        addDiscarded(copy, dropped);
+        return copy;
+    };
     for (let index = candidates.length - 1; index >= 0; index--) {
         if (
             candidateBytes(candidates[index]) > MAX_CANDIDATE_BYTES ||
@@ -299,7 +356,7 @@ export function trimCandidates(
             if (index === selected) {
                 delete copy.candidates;
                 delete copy.selected;
-                return copy;
+                return trimmed();
             }
             candidates.splice(index, 1);
             if (index < selected) selected--;
@@ -332,7 +389,7 @@ export function trimCandidates(
         copy.candidates = candidates;
         copy.selected = selected;
     }
-    return copy;
+    return trimmed();
 }
 
 /** Restore only keys whose stored value still matches the selected reply's after state. */

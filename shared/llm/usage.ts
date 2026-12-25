@@ -255,7 +255,25 @@ function addCosts(a: MessageGenerationCost, b: MessageGenerationCost): MessageGe
 export function sumFigures(parts: readonly (Readonly<GenerationFigures> | undefined)[]): GenerationFigures {
     const usage = mergeTokenUsages(parts.map((part) => part?.usage).filter(isMessageTokenUsage));
     const costs = parts.map((part) => part?.cost).filter(isMessageGenerationCost);
-    return { ...(usage ? { usage } : {}), ...(costs.length > 0 ? { cost: costs.reduce(addCosts) } : {}) };
+    return { ...(usage ? { usage } : {}), ...(costs.length > 0 ? { cost: { ...costs.reduce(addCosts) } } : {}) };
+}
+
+/** What is left of a sum without `part`, or null when the sum cannot hold it. */
+export function figuresWithout(sum: GenerationFigures, part: GenerationFigures): GenerationFigures | null {
+    const rest = { usage: { ...sum.usage }, cost: { ...sum.cost } };
+    for (const key of ["usage", "cost"] as const) {
+        const left = rest[key] as Record<string, unknown>;
+        for (const [field, value] of Object.entries(part[key] ?? {})) {
+            if (typeof value !== "number") continue;
+            const remaining = Math.round((((left[field] as number | undefined) ?? 0) - value) * 1e9) / 1e9;
+            if (remaining < 0) return null;
+            left[field] = remaining;
+        }
+    }
+    return {
+        ...(rest.usage.totalTokens ? { usage: rest.usage as MessageTokenUsage } : {}),
+        ...(rest.cost.totalUsd ? { cost: rest.cost as MessageGenerationCost } : {}),
+    };
 }
 
 /**

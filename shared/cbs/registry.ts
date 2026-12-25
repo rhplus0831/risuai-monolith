@@ -144,6 +144,8 @@ export function registerCBS(arg: CBSRegisterArg) {
     };
 
     const totalMessages = (arg: matcherArg) => arg.totalMessages ?? arg.getChatCoordinates?.().totalMessages;
+    /** A message as the history macros print it. What its discarded replies had cost belongs in no prompt. */
+    const printed = (message: object) => JSON.stringify({ ...message, discarded: undefined });
 
     // Basic character/user variables
     registerFunction({
@@ -337,7 +339,7 @@ export function registerCBS(arg: CBSRegisterArg) {
                         return v.role === "user";
                     })
                     .map((v) => {
-                        return JSON.stringify({ ...v, data: risuChatParser(v.data, matcherArg) });
+                        return printed({ ...v, data: risuChatParser(v.data, matcherArg) });
                     }),
             );
         },
@@ -356,7 +358,7 @@ export function registerCBS(arg: CBSRegisterArg) {
                         return v.role === "char";
                     })
                     .map((v) => {
-                        return JSON.stringify({ ...v, data: risuChatParser(v.data, matcherArg) });
+                        return printed({ ...v, data: risuChatParser(v.data, matcherArg) });
                     }),
             );
         },
@@ -1647,7 +1649,7 @@ export function registerCBS(arg: CBSRegisterArg) {
                     messages.map((message) => {
                         const copy = safeStructuredClone(message);
                         copy.data = risuChatParser(copy.data, matcherArg);
-                        return JSON.stringify(copy);
+                        return printed(copy);
                     }),
                 );
             }

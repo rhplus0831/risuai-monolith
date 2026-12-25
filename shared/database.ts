@@ -14,7 +14,7 @@ import type {
 } from "./memory.ts";
 import type { RequestInterception } from "./llm/interception.ts";
 import type { ToolCallRecord } from "./llm/request.ts";
-import type { MessageGenerationCost, MessageTokenUsage } from "./llm/usage.ts";
+import type { GenerationFigures, MessageGenerationCost, MessageTokenUsage } from "./llm/usage.ts";
 import type { RisuModule } from "./modules.ts";
 import type { OocLog, OocSegment } from "./ooc.ts";
 import type { DeepReadonly } from "./readonly.ts";
@@ -1647,6 +1647,12 @@ export interface Message {
     candidatesRevision?: number;
     /** After append, only the newest non-comment message and live job rows retain variable checkpoints. */
     scriptstateCheckpoint?: { before: ScriptstateSnapshot; after?: ScriptstateSnapshot };
+    /**
+     * What replies that are no longer kept had used and cost: ones a reroll replaced, failed rerolls and versions
+     * dropped for a limit. Only the chat's totals count it (`messageFigures`). Chat files, RisuAI exports and the
+     * history macros leave it out.
+     */
+    discarded?: GenerationFigures;
 }
 
 /** A translation of a message's `data`, kept while `sourceHash` matches the current `data`. */

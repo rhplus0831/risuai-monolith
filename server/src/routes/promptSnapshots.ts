@@ -1,7 +1,8 @@
 import type { Context, Hono, MiddlewareHandler } from "hono";
-import type { Chat, Message, MessageCandidate, MessageGenerationInfo, ModelProfile } from "../../../shared/database.ts";
+import type { Chat, Message, MessageCandidate, ModelProfile } from "../../../shared/database.ts";
 import { calculateGenerationCost, matchReverseProxyProfileRates } from "../../../shared/llm/pricing.ts";
 import { reportsCacheRead } from "../../../shared/llm/usage.ts";
+import { messageFigures, type PaidInfo } from "../../../shared/rerollCandidates.ts";
 import {
     extractPromptSnapshotCachePlacement,
     PROMPT_SNAPSHOTS_CHAT_PATH,
@@ -66,7 +67,8 @@ export function orderChatSnapshotItems(items: readonly PromptSnapshotSummary[]):
  * 1. Every snapshot linked to a live message receives its current `messageIndex` and `replyPreview`.
  * 2. Chat replies whose wire snapshot was pruned (or created before snapshot capture) still appear
  *    in the session cost/cache overview using their persisted `generationInfo.usage` and `cost`.
- * 3. `totals` aggregates the live chat's turns accurately even when the browser only loaded a window.
+ * 3. `totals` aggregates the live chat's turns accurately even when the browser only loaded a window. A turn counts
+ *    all that was paid for it, so also its other versions and discarded replies (`messageFigures`).
  *
  * A stored `cost` is kept as it was when the reply was generated; a row without one is priced now,
  * reverse-matching Custom API (`reverse_proxy`) rows against configured priced connections (`modelProfiles`)
@@ -106,12 +108,12 @@ function buildChatSnapshotsResponse(
         }
         return calculateGenerationCost(row.snapshotModelId ?? row.generationModel, usage) ?? null;
     };
-    /** What a reply holds, else what its request's snapshot does. */
-    const paidFor = (info: MessageGenerationInfo | undefined, snap: PromptSnapshotSummary) => {
-        const usage = info?.usage ?? snap.usage;
-        const { modelId: snapshotModelId, provider, endpoint } = snap;
-        const model = { snapshotModelId, generationModel: info?.model ?? null, provider, endpoint };
-        return { usage, cost: info?.cost ?? snap.cost ?? priceRow(model, usage) };
+    /** What a reply or a version of it holds, else what its request's snapshot does. */
+    const paidFor = (info: PaidInfo | undefined, snap?: PromptSnapshotSummary) => {
+        const usage = info?.usage ?? snap?.usage ?? null;
+        const { modelId: snapshotModelId, provider, endpoint } = snap ?? {};
+        const model = { snapshotModelId, generationModel: info?.model, provider, endpoint };
+        return { usage, cost: info?.cost ?? snap?.cost ?? priceRow(model, usage) };
     };
     const messages = Array.isArray(chat?.message) ? chat.message : [];
     const messageById = new Map<string, { message: Message; index: number }>();
@@ -141,15 +143,19 @@ function buildChatSnapshotsResponse(
     }
 
     const collected: PromptSnapshotSummary[] = [];
-    const liveItems: PromptSnapshotSummary[] = [];
+    const liveTurns: { hasWireBody: boolean; paid: ReturnType<typeof paidFor>[] }[] = [];
     const includedRequestIds = new Set<string>();
 
     // First walk live chat messages in chronological order so turn order matches the transcript.
     for (let i = 0; i < messages.length; i++) {
         const msg = messages[i];
-        if (!msg || msg.role !== "char") continue;
+        // A Continue can extend a typed message, whose row then holds what it cost.
+        if (!msg || (msg.role !== "char" && !msg.generationInfo)) continue;
         const gen = msg.generationInfo;
         const msgId = msg.chatId ?? null;
+        const others = messageFigures({ ...msg, generationInfo: undefined }).map((info) =>
+            paidFor(info, byRequestId.get(info.requestId ?? "")),
+        );
 
         let matchedSnap: PromptSnapshotSummary | undefined;
         if (gen?.requestId) {
@@ -183,11 +189,13 @@ function buildChatSnapshotsResponse(
                 cachePlacement,
             };
             collected.push(entry);
-            liveItems.push({ ...entry, ...paid });
+            // The newest snapshot of a reply that names no request can be one that is counted with the others.
+            const counted = msg.discarded || candidateByRequestId.has(matchedSnap.requestId);
+            const own = exactRequestMatch || !counted ? paid : paidFor(gen);
+            liveTurns.push({ hasWireBody: matchedSnap.hasWireBody, paid: [own, ...others] });
         } else if (gen?.usage || gen?.cost || gen?.model) {
-            const usage = gen.usage ?? null;
+            const paid = paidFor(gen);
             const modelId = gen.model ?? null;
-            const cost = gen.cost ?? priceRow({ generationModel: modelId }, usage);
             const cachePlacement = extractPromptSnapshotCachePlacement(gen.context);
             const entry: PromptSnapshotSummary = {
                 id: gen.requestId ?? `msg:${msgId ?? i}`,
@@ -202,15 +210,16 @@ function buildChatSnapshotsResponse(
                 provider: null,
                 endpoint: null,
                 createdAt: typeof msg.time === "number" && Number.isFinite(msg.time) ? msg.time : 0,
-                usage,
-                cost,
+                ...paid,
                 cachePlacement,
                 hasWireBody: false,
                 wireBodyBytes: 0,
                 truncated: false,
             };
             collected.push(entry);
-            liveItems.push(entry);
+            liveTurns.push({ hasWireBody: false, paid: [paid, ...others] });
+        } else if (others.length > 0) {
+            liveTurns.push({ hasWireBody: false, paid: others });
         }
     }
 
@@ -259,31 +268,34 @@ function buildChatSnapshotsResponse(
         avgCacheHitRate: null,
     };
 
-    const counted = liveItems.length > 0 ? liveItems : items;
+    const turns =
+        liveTurns.length > 0 ? liveTurns : items.map((item) => ({ hasWireBody: item.hasWireBody, paid: [item] }));
     /** The input of the replies that reported a cache read count, which the average hit rate is over. */
     let cacheReportedInput = 0;
-    for (const item of counted) {
+    for (const { hasWireBody, paid } of turns) {
         totals.turns += 1;
-        if (item.hasWireBody) totals.turnsWithSnapshot += 1;
-        if (item.usage) {
-            totals.turnsWithUsage += 1;
-            totals.inputTokens += item.usage.inputTokens;
-            totals.uncachedInputTokens += item.usage.uncachedInputTokens;
-            // A reply without a cache read count says nothing of its reads, so it adds none.
-            if (reportsCacheRead(item.usage)) {
-                totals.turnsWithCacheReport += 1;
-                cacheReportedInput += item.usage.inputTokens;
-                totals.cacheReadTokens += item.usage.cacheReadTokens;
+        if (hasWireBody) totals.turnsWithSnapshot += 1;
+        if (paid.some(({ usage }) => usage)) totals.turnsWithUsage += 1;
+        if (paid.some(({ usage }) => reportsCacheRead(usage))) totals.turnsWithCacheReport += 1;
+        for (const { usage, cost } of paid) {
+            if (usage) {
+                totals.inputTokens += usage.inputTokens;
+                totals.uncachedInputTokens += usage.uncachedInputTokens;
+                // A reply without a cache read count says nothing of its reads, so it adds none.
+                if (reportsCacheRead(usage)) {
+                    cacheReportedInput += usage.inputTokens;
+                    totals.cacheReadTokens += usage.cacheReadTokens;
+                }
+                // A cache write is its own count, known whether or not the reads were.
+                totals.cacheWriteTokens += usage.cacheWriteTokens ?? 0;
+                totals.outputTokens += usage.outputTokens;
+                totals.reasoningTokens += usage.reasoningTokens ?? 0;
+                totals.totalTokens += usage.totalTokens;
             }
-            // A cache write is its own count, known whether or not the reads were.
-            totals.cacheWriteTokens += item.usage.cacheWriteTokens ?? 0;
-            totals.outputTokens += item.usage.outputTokens;
-            totals.reasoningTokens += item.usage.reasoningTokens ?? 0;
-            totals.totalTokens += item.usage.totalTokens;
-        }
-        if (item.cost) {
-            totals.totalUsd += item.cost.totalUsd;
-            totals.savedUsd += item.cost.savedUsd ?? 0;
+            if (cost) {
+                totals.totalUsd += cost.totalUsd;
+                totals.savedUsd += cost.savedUsd ?? 0;
+            }
         }
     }
     totals.totalUsd = Math.round(totals.totalUsd * 1e9) / 1e9;

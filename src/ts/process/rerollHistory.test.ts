@@ -1,4 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { type GenerationFigures, sumFigures } from "../../../shared/llm/usage.ts";
+import type { DeepReadonly } from "../../../shared/readonly.ts";
+import { messageFigures } from "../../../shared/rerollCandidates.ts";
 import { StoreBackedServer } from "../storage/tests/storeBackedServer";
 import * as chat from "../storage/chatStore.svelte";
 import { editChatSync } from "../storage/chatEdits";
@@ -407,6 +410,83 @@ describe("createRerollHistory", () => {
         expect(history.back(ref)).toBe(true);
         commit();
         expect(server.texts("c", ref.chatId)).toEqual(["Hi", "Alice says", "Bob says, edited"]);
+    });
+
+    describe("what the turns had cost", () => {
+        const figures = (tokens: number): GenerationFigures => ({
+            usage: {
+                inputTokens: tokens,
+                uncachedInputTokens: tokens,
+                cacheReadTokens: 0,
+                outputTokens: 0,
+                totalTokens: tokens,
+                calls: 1,
+                source: "provider",
+            },
+            cost: {
+                totalUsd: tokens / 64,
+                inputUsd: tokens / 64,
+                cacheReadUsd: 0,
+                outputUsd: 0,
+                pricingSource: "catalog",
+            },
+        });
+        const reply = (id: string, tokens: number, discarded?: GenerationFigures): Message => ({
+            ...m(id, id),
+            generationInfo: figures(tokens),
+            ...(discarded ? { discarded } : {}),
+        });
+        const read = (tokens: number) => [tokens, tokens / 64];
+        /** The chat's input tokens and cost as its totals add them up. */
+        const total = (messages: readonly DeepReadonly<Message>[]) => {
+            const { usage, cost } = sumFigures(messages.flatMap(messageFigures));
+            return [usage?.inputTokens, cost?.totalUsd];
+        };
+
+        it("stays counted once, whichever turn is brought back", () => {
+            const history = createRerollHistory();
+            const ref = freshChat([m("u", "Hi", "user"), reply("r1", 100, figures(7))]);
+            history.record(ref, "u", tail(ref, "u"));
+            // As the reroll's job writes them: the first new reply takes over what the removed one had cost.
+            rerollTo(history, ref, "u", [reply("r2", 200, sumFigures([figures(100), figures(7)])), reply("r3", 400)]);
+            expect(total(chat.findChat(ref)!.message)).toEqual(read(707));
+
+            expect(history.back(ref)).toBe(true);
+            expect(ids(ref)).toEqual(["u", "r1"]);
+            expect(tail(ref, "u")[0].generationInfo).toEqual(figures(100));
+            expect(total(chat.findChat(ref)!.message)).toEqual(read(707));
+
+            // The turn that is back is continued before the other one is chosen again.
+            editChatSync(ref, (c) => {
+                c.message[1].generationInfo = figures(1100);
+            });
+            for (const [move, shown] of [
+                ["forward", ["u", "r2", "r3"]],
+                ["back", ["u", "r1"]],
+            ] as const) {
+                expect(history[move](ref)).toBe(true);
+                expect(ids(ref)).toEqual(shown);
+                expect(total(chat.findChat(ref)!.message)).toEqual(read(1707));
+            }
+            commit();
+            expect(total(server.chat("c", ref.chatId)!.data.message as Message[])).toEqual(read(1707));
+        });
+
+        it("comes back with a reply that was deleted by hand before the next one was made", () => {
+            const history = createRerollHistory();
+            const ref = freshChat([m("u", "Hi", "user"), reply("r1", 100, figures(7))]);
+            history.record(ref, "u", tail(ref, "u"));
+            chat.removeMessages(ref, ["r1"]);
+            editChatSync(ref, (c) => {
+                c.message.push(reply("r2", 200));
+            });
+            history.record(ref, "u", tail(ref, "u"));
+            expect(total(chat.findChat(ref)!.message)).toEqual(read(200));
+            for (const move of ["back", "forward", "back"] as const) {
+                expect(history[move](ref)).toBe(true);
+                expect(total(chat.findChat(ref)!.message), move).toEqual(read(307));
+            }
+        });
     });
 });
 

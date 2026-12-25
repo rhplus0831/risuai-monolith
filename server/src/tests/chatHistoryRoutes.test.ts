@@ -2064,6 +2064,25 @@ it.each([true, false])(
     },
 );
 
+it("leaves what discarded replies had cost out of a downloaded capture and restores it with the chat", async () => {
+    const client = await start();
+    await client.create("characters", active.characterId, { chaId: active.characterId, name: "Guide" });
+    const cost = { totalUsd: 1, inputUsd: 1, cacheReadUsd: 0, outputUsd: 0, pricingSource: "catalog" };
+    const message = [firstMessage, { ...reply, discarded: { cost } }];
+    const ops = [{ op: "create", chat: { name: "Harbor", message } }];
+    await answer(await client.json("/api/resources/batch", { chats: [{ ...active, baseRevision: null, ops }] }));
+    await answer(await run(client));
+    const [capture] = (await captures(client)).captures;
+    const file = await answer<ChatHistoryEnvelope>(
+        await client.json(history("download"), { id: capture.id }, {}, null),
+    );
+    expect(file.data.message).toEqual([firstMessage, reply]);
+    const restored = await answer<ChatHistoryRestoreAnswer>(
+        await client.json(history("restore"), { id: capture.id }, {}, null),
+    );
+    expect((await restoredChat(client, restored.chatId)).message).toEqual(message);
+});
+
 it.each(["cancel", "abort", "shutdown"])("releases a streaming capture snapshot on %s", async (end) => {
     const client = await start();
     await seed(client);

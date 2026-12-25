@@ -2,7 +2,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { normalizeModelProfiles } from "../../shared/presets.ts";
 import { language } from "src/lang";
 import { createHypaV3Preset } from "../../shared/hypaV3Presets.ts";
-import type { Chat } from "../../shared/database.ts";
+import type { Chat, Message } from "../../shared/database.ts";
 import {
     MEMORY_RESTORE_BODY_BYTES,
     sealHypaV3Data,
@@ -1182,6 +1182,26 @@ it("exports all chats with an entry for pages, events or threads, stripping rece
     expect(b.downloads[0].data).not.toContain("PRIVATE PROMPT");
     expect(alerts.normal).toHaveBeenCalledWith(language.successExport);
     expect(alerts.error).not.toHaveBeenCalled();
+});
+
+it("leaves what discarded replies had cost out of both chat files and the dataset", async () => {
+    const b = await boot();
+    const cost = { totalUsd: 1, inputUsd: 1, cacheReadUsd: 0, outputUsd: 0, pricingSource: "catalog" as const };
+    const message = { chatId: "paid-m0", role: "char" as const, data: "Reply" };
+    const input = { ...pausedChat("paid"), message: [{ ...message, discarded: { cost } }] };
+    b.chat.createChat(b.alpha, input);
+    await b.sync.flushResources();
+    serveMemory(b, (_chatId, route) => memoryRead({ pages: [], events: [], threads: [], facts: [] }, route));
+    alerts.select.mockResolvedValueOnce("0");
+    await b.characters.exportChat(input.id!);
+    await b.characters.exportAllChats();
+    const { exportAsDataset } = await import("./storage/exportAsDataset");
+    await exportAsDataset();
+    const [one, all, dataset] = b.downloads.map(({ data }) => JSON.parse(data));
+    expect(one.data.message).toEqual([message]);
+    expect(all.data.find((chat: Chat) => chat.id === input.id).message).toEqual([message]);
+    expect(dataset.flatMap((row: { chats: Message[] }) => row.chats)).toContainEqual(message);
+    expect(b.fake.chat(b.alpha, input.id!)!.data.message).toEqual(input.message);
 });
 
 it("downloads chats after a partial memory read fails and replaces the success notice while other chats still export", async () => {

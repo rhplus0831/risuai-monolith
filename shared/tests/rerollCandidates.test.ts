@@ -1,10 +1,12 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 import type { Chat, Message } from "../database.ts";
+import { type GenerationFigures, sumFigures } from "../llm/usage.ts";
 import {
     isLatestReply,
     isRerollCarrier,
     MAX_CANDIDATES_BYTES_PER_MESSAGE,
+    messageFigures,
     normalizeCandidateFields,
     rerollTurnStart,
     selectCandidateChange,
@@ -157,6 +159,84 @@ describe("trimCandidates", () => {
             expect(notices).toEqual(Array(dropped).fill("rerollCandidateDropped"));
         },
     );
+});
+
+describe("figures of a reply with versions", () => {
+    /** One request that read `tokens`, at a price that tells it from the others. */
+    const figures = (tokens: number): Required<GenerationFigures> => ({
+        usage: {
+            inputTokens: tokens,
+            uncachedInputTokens: tokens,
+            cacheReadTokens: 0,
+            outputTokens: 1,
+            totalTokens: tokens + 1,
+            calls: 1,
+            source: "provider",
+            cacheReadReported: true,
+        },
+        cost: {
+            totalUsd: tokens / 1000,
+            inputUsd: tokens / 1000,
+            cacheReadUsd: 0,
+            outputUsd: 0,
+            pricingSource: "catalog",
+        },
+    });
+    const version = (id: string, kilobytes: number, tokens: number) => ({
+        id,
+        data: id[0].repeat(kilobytes * 1024),
+        generationInfo: { model: id, ...figures(tokens) },
+    });
+    const total = (message: Message) => sumFigures(messageFigures(message));
+
+    it("counts each version once, whichever is chosen, also one that a choice drops for the limit", () => {
+        const candidates = [version("shown", 60, 1), version("other", 60, 2), version("dropped", 60, 4)];
+        // The reply grew by a Continue since its slot was refreshed: only its own figures count.
+        const current: Message = {
+            ...reply,
+            data: "s".repeat(100 * 1024),
+            generationInfo: { model: "shown", ...figures(8) },
+            candidates,
+            selected: 0,
+            discarded: figures(16),
+        };
+        const paid = sumFigures([8, 2, 4, 16].map(figures));
+        expect(total(current)).toEqual(paid);
+        const there = selectCandidateChange(current, "other", {})!.message;
+        expect(there.candidates?.map(({ id }) => id)).toEqual(["shown", "other"]);
+        expect(there.discarded).toEqual(sumFigures([16, 4].map(figures)));
+        expect(total(there)).toEqual(paid);
+        const back = selectCandidateChange(there, "shown", {})!.message;
+        expect(back.generationInfo).toEqual(current.generationInfo);
+        expect(total(back)).toEqual(paid);
+    });
+
+    it.each([
+        { bound: "count", kilobytes: 1, versions: 18, kept: 16 },
+        { bound: "size of the list", kilobytes: 50, versions: 5, kept: 3 },
+        { bound: "size of the chosen version", kilobytes: 200, versions: 3, kept: undefined },
+    ])("keeps the figures of versions dropped for the $bound", ({ kilobytes, versions, kept }) => {
+        const candidates = Array.from({ length: versions }, (_, index) =>
+            version(`${index}`, index === versions - 1 ? kilobytes : Math.min(kilobytes, 50), 2 ** index),
+        );
+        const { data, generationInfo } = candidates.at(-1)!;
+        const current: Message = { ...reply, data, generationInfo, candidates, selected: versions - 1 };
+        const trimmed = trimCandidates(current, () => {});
+        expect(trimmed.candidates?.length).toBe(kept);
+        expect(trimmed.generationInfo).toEqual(generationInfo);
+        expect(total(trimmed)).toEqual(total(current));
+        expect(current).not.toHaveProperty("discarded");
+    });
+
+    it("adds no field when the dropped versions hold no figures, and ignores a malformed one", () => {
+        const candidates = Array.from({ length: 17 }, (_, index) => ({ id: `${index}`, data: "x" }));
+        expect(trimCandidates({ ...reply, candidates, selected: 16 }, () => {})).not.toHaveProperty("discarded");
+        const discarded = { usage: { inputTokens: "many" }, cost: figures(4).cost } as never;
+        expect(total({ ...reply, generationInfo: figures(1), discarded })).toEqual({
+            usage: figures(1).usage,
+            cost: sumFigures([figures(1), figures(4)]).cost,
+        });
+    });
 });
 
 describe("reply tail predicates", () => {
