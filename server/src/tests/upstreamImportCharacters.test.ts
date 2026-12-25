@@ -1142,6 +1142,78 @@ describe("convertUpstreamDatabase: chats and messages", () => {
     });
 });
 
+describe("convertUpstreamDatabase: the server's inlays", () => {
+    const inlay = (id: string) => ({
+        id,
+        data: { name: id, ext: "png", type: "image", asset: `assets/inlay_${id}.png` },
+    });
+    const kept = (out: Out) =>
+        out.resources.filter(({ kind }) => kind === RESOURCE_KIND.inlays).map(({ id, data }) => ({ id, data }));
+
+    it("keeps those that a chat names in a message, a swipe, a note or a variable, and no others", () => {
+        const bare = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+        const named = ["shown", "assets/face.png", "noted", "stored", bare].map(inlay);
+        const out = convert(
+            {
+                formatversion: 5,
+                characters: [
+                    {
+                        chaId: "a",
+                        name: "A",
+                        firstMessage: "{{inlay::greeting}}",
+                        chats: [
+                            {
+                                note: "{{inlayed::noted}}",
+                                scriptstate: { $picture: '["{{inlay::stored}}"]', $id: `"${bare}"` },
+                                message: [
+                                    msg("user", "{{inlay::shown}} and again {{inlay::shown}}"),
+                                    msg("char", "b", { swipes: ["{{inlayeddata::assets/face.png}}", "b"], swipeId: 1 }),
+                                ],
+                            },
+                        ],
+                    },
+                    {
+                        chaId: "refused",
+                        name: "Refused",
+                        desc: deep(300),
+                        chats: [{ message: [msg("user", "{{inlay::refused}}")] }],
+                    },
+                ],
+            },
+            { inlays: [...named, ...["greeting", "refused", "unnamed"].map(inlay)], assetKeys: new Set() },
+        );
+        expect(kept(out)).toEqual(named);
+        expect(excluded(out, "invalid-character")?.examples).toEqual(["Refused"]);
+        expect(excluded(out, "inlays-not-in-backup")).toBeUndefined();
+        expect(out.report.missingAssets).toEqual([]);
+    });
+
+    it("reports a chat that also shows one the server lacks", () => {
+        const out = convert(
+            {
+                formatversion: 5,
+                characters: [
+                    {
+                        chaId: "a",
+                        name: "A",
+                        chats: [
+                            { message: [msg("user", "{{inlay::here}}")] },
+                            { message: [msg("user", "{{inlay::here}} {{inlay::gone}}")] },
+                        ],
+                    },
+                ],
+            },
+            { inlays: [inlay("here")] },
+        );
+        expect(kept(out)).toEqual([inlay("here")]);
+        expect(excluded(out, "inlays-not-in-backup")).toEqual({
+            code: "inlays-not-in-backup",
+            count: 1,
+            examples: ["A"],
+        });
+    });
+});
+
 describe("convertUpstreamDatabase: collections, modules, plugins", () => {
     it("keeps an imported group and its chat while omitting the group from character order and folders", () => {
         const out = convert({

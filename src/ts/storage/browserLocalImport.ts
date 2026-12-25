@@ -49,7 +49,8 @@ import { beginMutationScope, flushResources } from "./resourceSync.svelte";
  *
  * While the server holds no character, nothing moves. Someone coming from RisuAI starts here first and
  * then loads a RisuAI backup, which replaces everything on the server, the grants included: what had
- * moved before that load would be gone with it. It all moves at the first boot after it.
+ * moved before that load would be gone with it, except the inlays its chats name. It all moves at the
+ * first boot after it.
  */
 
 const LOCAL_PREFIX = "safe_plugin_";

@@ -43,6 +43,8 @@ export type UpstreamStageInput = {
     maxDecodedBytes: number;
     /** The `creation_date` of a character without one. */
     now: number;
+    /** The live store's `inlays` records (`UpstreamConversionOptions.inlays`). */
+    inlays?: readonly { id: string; data: unknown }[];
 };
 
 export type UpstreamStageResult = {
@@ -110,6 +112,7 @@ export async function stageUpstreamImport(
             report,
             cold,
             assetKeys: new Set(plan.assets.map((asset) => asset.key)),
+            inlays: input.inlays,
             now: input.now,
         });
         // The decoded database, KV namespaces, and payloads are not needed past the conversion.

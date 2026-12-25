@@ -91,7 +91,10 @@ export const UPSTREAM_EXCLUDED_CODES = [
     "plugin-unsupported-version",
     /** Upstream keeps plugin data outside the backup (browser storage, permissions); reported once. */
     "plugin-device-storage",
-    /** A chat that shows inlay images (`{{inlay::id}}`), which upstream keeps outside the backup, one per chat; examples are character names. */
+    /**
+     * A chat that shows inlay images (`{{inlay::id}}`) this server lacks, which upstream keeps outside the
+     * backup, one per chat; examples are character names.
+     */
     "inlays-not-in-backup",
     /** An archive record whose name has no asset storage location (too long, for example), one per record; examples are the names. */
     "asset-name-invalid",

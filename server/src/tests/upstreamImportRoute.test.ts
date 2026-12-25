@@ -420,6 +420,52 @@ describe("POST /api/backups/import-upstream/prepare and /commit", () => {
         expect((await read("providers")).data).toMatchObject(limits.providers);
     });
 
+    it("keeps the pictures on the server that the backup's chats name, and only when the load succeeds", async () => {
+        const s = await server();
+        const picture = (id: string) => ({ name: id, ext: "png", type: "image", asset: `assets/inlay_${id}.png` });
+        for (const id of ["named", "unnamed"]) {
+            await writeAsset(s, picture(id).asset, `${id} picture`);
+            await s.create("inlays", id, picture(id));
+        }
+        const pictures = async () => {
+            const { kinds } = (await (await s.readKinds("inlays")).json()) as ResourceReadKindsResult;
+            return Object.fromEntries(kinds.inlays.map(({ id, data }) => [id, data]));
+        };
+        const both = { named: picture("named"), unnamed: picture("unnamed") };
+        const db = structuredClone(UPSTREAM_FIXTURE_DATABASE);
+        db.characters[0].chats[0].message[0].data = "Look: {{inlay::named}}";
+        const bytes = buildArchive([
+            ["3f2a9c.png", PROFILE],
+            ["joy.png", JOY],
+            ["database.risudat", encodeUpstreamDatabase(db)],
+        ]);
+
+        const cancelled = await prepare(s, bytes);
+        expect((await cancelRequest(s, cancelled.token)).status).toBe(204);
+        expect(await pictures()).toEqual(both);
+
+        const failing = await prepare(s, bytes);
+        vi.spyOn(console, "error").mockImplementation(() => {});
+        const { exec } = DatabaseSync.prototype;
+        const install = vi.spyOn(DatabaseSync.prototype, "exec").mockImplementation(function (this: DatabaseSync, sql) {
+            exec.call(this, sql);
+            // The last table of the replacement: the pictures are replaced by then.
+            if (sql.includes("INSERT INTO main.chatCheckpointPolicy")) throw new Error("The replacement failed");
+        });
+        const failed = await commitRequest(s, { token: failing.token });
+        install.mockRestore();
+        expect(failed.status).toBe(500);
+        expect(await pictures()).toEqual(both);
+
+        const { token, report } = await prepare(s, bytes);
+        expect(report.excluded.map(({ code }: { code: string }) => code)).not.toContain("inlays-not-in-backup");
+        expect(report.missingAssets).toEqual([]);
+        expect((await commitRequest(s, { token })).status).toBe(200);
+        await s.readEpoch();
+        expect(await pictures()).toEqual({ named: both.named });
+        expect(await readAsset(s, picture("named").asset)).toBe("named picture");
+    });
+
     it("reports records with an unusable name as left out and extracts the rest", async () => {
         const s = await server();
         const prepared = await prepare(s, upstreamArchive([["n".repeat(300) + ".png", "long"]]));

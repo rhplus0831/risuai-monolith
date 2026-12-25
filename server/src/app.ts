@@ -1603,6 +1603,7 @@ export function createServerContext(options: {
             defaultUpstreamImportHeapMb(maxUpstreamDatabaseBytes),
         ),
         runner: options.upstreamImport?.runner,
+        inlaysKind: resourceKinds.get(RESOURCE_KIND.inlays),
     });
     // Reads one copy of the store and writes nothing live, so it takes no import slot.
     registerUpstreamExportRoutes(app, {

@@ -71,10 +71,11 @@ import { kinds, normalizeRecord, storedForm, storeNormalize, tryNormalize } from
  *
  * Hand-off (`importStage.ts` writes the output into a fresh `createResourceStore`, resolving each
  * kind name to the store's registered kind):
- * 1. `resources`: singletons (`SINGLETON_RESOURCE_ID`), each `(kind, id)` once. The settings kinds are
- *    materialized, so the fresh store holds them and they are updated at their current revision;
- *    `modules` and `plugins` (always emitted) and `pluginStorage` (when upstream had one) are not, and
- *    are created: `store.put(kind, id, data, store.get(kind, id)?.revision ?? null)` covers both.
+ * 1. `resources`: singletons (`SINGLETON_RESOURCE_ID`) and the inlays that stay (`options.inlays`), each
+ *    `(kind, id)` once. The settings kinds are materialized, so the fresh store holds them and they are
+ *    updated at their current revision; `modules` and `plugins` (always emitted), `pluginStorage` (when
+ *    upstream had one) and the inlays are not, and are created:
+ *    `store.put(kind, id, data, store.get(kind, id)?.revision ?? null)` covers both.
  * 2. `characters`: `store.put(characters, id, data, null)` each, in order; a character's create also
  *    creates its empty chat order.
  * 3. `chats`: ready `ChatGroup`s, one per chat, each `{ characterId, chatId, baseRevision: null,
@@ -107,6 +108,11 @@ export type UpstreamConversionOptions = {
      * no asset is classified missing (`report.missingAssets` stays empty).
      */
     assetKeys?: ReadonlySet<string>;
+    /**
+     * The `inlays` records of this server. No backup holds inlays, and `browserLocalImport.ts` may have
+     * moved those of the old chats here before, so the ones that a chat of the backup names stay.
+     */
+    inlays?: readonly { id: string; data: unknown }[];
     /** The `creation_date` of a character without one (default: `Date.now()`). */
     now?: number;
 };
@@ -189,8 +195,8 @@ const knownFields = new Set<string>([
 ]);
 
 /**
- * Synchronously converts without I/O or input mutation into singleton `{ kind, id, data }` records,
- * characters, ordered chat creates, the selection to apply, and a report. Output records are
+ * Synchronously converts without I/O or input mutation into `{ kind, id, data }` records (singletons and
+ * kept inlays), characters, ordered chat creates, the selection to apply, and a report. Output records are
  * normalizer/serialize fixed points (`server/src/data/upstream/importRecords.ts`). Rejected section
  * fields and generic settings-list entries are reported as `invalid-setting`, and rejected custom
  * model definitions as `invalid-custom-model`; library conversion uses its own refusal/repair codes.
@@ -239,6 +245,7 @@ export function convertUpstreamDatabase(db: unknown, options: UpstreamConversion
         selection,
         personaIds: new Set(personas.list.map((persona) => persona.id)),
         credentials,
+        inlays: new Set(options.inlays?.map(({ id }) => id)),
     });
     for (const section of Object.values(SECTION_KIND)) {
         const input = pick(root, SECTION_FIELDS[section]);
@@ -331,6 +338,12 @@ export function convertUpstreamDatabase(db: unknown, options: UpstreamConversion
                 // Upstream writes only its `.png` assets into a backup (U `drive/backuplocal.ts`).
                 report.missingAssets.push({ ...reference, expected: !reference.key.endsWith(".png") });
             }
+        }
+    }
+
+    for (const { id, data } of options.inlays ?? []) {
+        if (library.inlays.has(id)) {
+            resources.push({ kind: RESOURCE_KIND.inlays, id, data });
         }
     }
 

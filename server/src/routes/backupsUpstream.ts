@@ -44,6 +44,7 @@ import {
 } from "../data/upstream/importRunner.ts";
 import { type StagedFileReport, verifyStagedFile } from "../data/restore/stageValidatedSnapshot.ts";
 import { STAGED_ASSETS_DIR, STAGED_DATABASE_FILE, UpstreamFormatError } from "../data/upstream/importContract.ts";
+import type { ResourceKind } from "../data/kinds.ts";
 import { type DiagnosticsRecorder, recordSafely } from "../diagnostics/log.ts";
 import { readJsonBody } from "../http/body.ts";
 import { type FileImportStream, type ImportSlot, serveFileImport } from "../http/fileImport.ts";
@@ -194,10 +195,12 @@ export function createUpstreamImportStaging(options: { ttlMs?: number } = {}) {
  * the declared upload before spooling and bytes to add or repair before the worker starts (507).
  * The rest runs in a worker (`importRunner.ts`, a heap-capped `worker_threads` thread; the event loop stays free): the
  * decode, the cold-storage reads, the conversion, the staged store and its validation, and the asset
- * extraction. The answer is NDJSON: `{ phase, done, total }` lines (coalesced to the latest while the
- * client reads), then `{ token, report, selection }`, or one `{ error }` line for a backup the worker refused or
- * could not finish (out of memory included). The live store is not written. A client that leaves, or
- * shutdown (`staging.close`), terminates the worker; the folder is removed once it has ended.
+ * extraction. It gets the live store's `inlays` records: the staged store takes over those that the
+ * backup's chats name, so the commit installs them in its one transaction. The answer is NDJSON:
+ * `{ phase, done, total }` lines (coalesced to the latest while the client reads), then
+ * `{ token, report, selection }`, or one `{ error }` line for a backup the worker refused or could not
+ * finish (out of memory included). The live store is not written. A client that leaves, or shutdown
+ * (`staging.close`), terminates the worker; the folder is removed once it has ended.
  *
  * `POST /api/backups/import-upstream/commit` `{ token, acceptWrites? }`: 404 `Import expired` for a
  * token that names no waiting import; 409 while another import runs, 503 during maintenance, 412 for
@@ -241,9 +244,11 @@ export function registerUpstreamImportRoutes(
         runner?: UpstreamImportRunner;
         /** The converter's clock (a character's missing `creation_date`); default `Date.now`. */
         now?: () => number;
+        /** Without it no inlay stays. */
+        inlaysKind?: ResourceKind;
     },
 ) {
-    const { savePath, store, snapshots, auth, limiter, maxImportBytes, slot, diagnostics } = arg;
+    const { savePath, store, snapshots, auth, limiter, maxImportBytes, slot, diagnostics, inlaysKind } = arg;
     const staging = arg.staging ?? createUpstreamImportStaging();
     const maxDatabaseBytes = arg.maxDatabaseBytes ?? DEFAULT_MAX_UPSTREAM_DB_BYTES;
     const heapMb = arg.heapMb ?? defaultUpstreamImportHeapMb(maxDatabaseBytes);
@@ -362,6 +367,7 @@ export function registerUpstreamImportRoutes(
                     plan,
                     maxDecodedBytes: maxDatabaseBytes,
                     now: now(),
+                    inlays: inlaysKind && store.readKinds([inlaysKind]).kinds[inlaysKind.name],
                 },
                 {
                     signal,

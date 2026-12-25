@@ -165,6 +165,9 @@
   store append chats in their upstream order after creating their owners.
 - Cold storage is folded on import. See the `importCharacters.ts` header for cold characters, chats, and foreign swipes,
   and `convertPluginStorage` for cold plugin values. The compatible export writes characters and chats inline.
+- RisuAI puts no inlays into a backup. An inlay that this server already has, for example moved here from the old
+  browser, stays when a chat of the backup names it. The prepare adds its record to the staged store (`options.inlays`
+  in `convertUpstreamDatabase`), so the commit's one transaction installs it. No other inlay survives the replacement.
 - `convertChat` binds chats to the converted prompt and model selections. It preserves `bindedPersona` when the id
   survives and otherwise uses the selected persona. It removes nonboolean `firstMessageDisabled` and malformed `memos`
   (`chatMemosError`) while retaining the chat.

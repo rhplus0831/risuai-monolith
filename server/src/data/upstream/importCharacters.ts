@@ -72,7 +72,7 @@ import { kindOf, ownCopy, PendingReport, setOwn, storedValue, tryNormalize } fro
  *   is reset (`invalid-data`). The finished chat passes `prepareChatGroups`, the batch's own check, or
  *   is left out (`invalid-chat`).
  * - A chat whose messages or candidates show an inlay (`{{inlay::id}}`, `{{inlayed::id}}`, `{{inlayeddata::id}}`)
- *   is counted once (`inlays-not-in-backup`): upstream keeps inlays outside its backups.
+ *   that this server lacks is counted once (`inlays-not-in-backup`): upstream keeps inlays outside its backups.
  */
 
 /** Upstream's cold-chat marker (U `process/coldstorageData.ts` `coldStorageHeader`). */
@@ -89,7 +89,9 @@ const STRIPPED_FIELDS = [
     "reloadKeys",
     "remoteMedia",
 ];
-const INLAY_REFERENCE = /{{(?:inlay|inlayed|inlayeddata)::(.+?)}}/;
+const INLAY_REFERENCE = /{{(?:inlay|inlayed|inlayeddata)::(.+?)}}/g;
+/** A script can keep an inlay's bare id in a chat variable. */
+const BARE_INLAY_ID = /[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/g;
 const TOGGLE_PREFIX = "toggle_";
 /** The id a candidate character is checked under before its final id is known. */
 const CHECK_ID = "upstream-import-check";
@@ -101,6 +103,8 @@ export type ConvertedCharacters = {
     chats: ChatGroup[];
     /** An upstream id rewritten to a new one (an invalid id held by one character). */
     renamed: ReadonlyMap<string, string>;
+    /** The ids of `CharacterContext.inlays` that these chats name. */
+    inlays: ReadonlySet<string>;
 };
 
 export type CharacterContext = {
@@ -112,6 +116,8 @@ export type CharacterContext = {
     selection: UpstreamImportSelection;
     personaIds: ReadonlySet<string>;
     credentials: CredentialRegistry;
+    /** The ids of the inlays this server has. */
+    inlays: ReadonlySet<string>;
 };
 
 type PreparedChat = { index: number; chat: Record<string, unknown>; messages: Record<string, unknown>[] };
@@ -241,11 +247,24 @@ export function convertCharacters(value: unknown, context: CharacterContext): Co
         }
     });
     report.counts.chats += chats.length;
+    const inlays = new Set<string>();
     for (const group of chats) {
         const op = group.ops[0];
         report.counts.messages += op.op === "create" ? op.chat.message.length : 0;
+        collectInlays(op, context.inlays, inlays);
     }
-    return { characters, chats, renamed };
+    return { characters, chats, renamed, inlays };
+}
+
+/** Adds to `named` the ids of `inlays` that any string of a chat names: its messages, note, memory or variables. */
+function collectInlays(value: unknown, inlays: ReadonlySet<string>, named: Set<string>): void {
+    if (typeof value === "string") {
+        for (const [marker, id = marker] of [...value.matchAll(INLAY_REFERENCE), ...value.matchAll(BARE_INLAY_ID)]) {
+            if (inlays.has(id)) named.add(id);
+        }
+    } else if (value !== null && typeof value === "object") {
+        for (const child of Object.values(value)) collectInlays(child, inlays, named);
+    }
 }
 
 function nameOf(source: Record<string, unknown>, fallback: string): string {
@@ -565,12 +584,14 @@ function convertChat(
         }
         throw error;
     }
+    const lacksInlay = (text: unknown) =>
+        typeof text === "string" && [...text.matchAll(INLAY_REFERENCE)].some(([, id]) => !context.inlays.has(id));
     if (
         messages.some(
             (message) =>
-                (typeof message.data === "string" && INLAY_REFERENCE.test(message.data)) ||
+                lacksInlay(message.data) ||
                 (Array.isArray(message.candidates) &&
-                    message.candidates.some((candidate) => INLAY_REFERENCE.test(candidate.data))),
+                    message.candidates.some((candidate) => lacksInlay(candidate.data))),
         )
     ) {
         notes.excluded("inlays-not-in-backup", label);
