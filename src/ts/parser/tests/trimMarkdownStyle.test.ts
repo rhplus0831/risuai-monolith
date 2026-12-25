@@ -277,6 +277,33 @@ describe("sanitized images", () => {
             }
         });
 
+        it.each([
+            ["a string that ends at its line break", 'content:"\n;background:url(https://host.example/a);x:"'],
+            ["a line break before any property", '"\n;background:url(https://host.example/a)'],
+            ["an escape that takes in the line break", 'content:"\\41\n";background:url(https://host.example/a);x:"'],
+            ["a broken url", "url(a(b);background:url(https://host.example/a)"],
+            ["a sign that not every browser takes into a name", "background:\u00d7url(https://host.example/a)"],
+            ["a name in another script", "--x:\ud55curl(url(https://host.example/a))"],
+            ["an opened HTML comment", "--x:<!--url(https://host.example/a)"],
+            ["src()", 'background:src("https://host.example/a")'],
+        ])("finds an image after %s", (_, style) => {
+            const inline = document.createElement("p");
+            inline.setAttribute("style", `${style};color:red`);
+            for (const trim of trimPaths) {
+                expect(trim(inline.outerHTML)).not.toContain("host.example");
+                expect(trim(`<style>.probe{color:red;${style}}</style><p>kept</p>`)).not.toContain("host.example");
+            }
+        });
+
+        it("keeps text that only looks like an image", () => {
+            const keep = 'content:"url(a.png)\\\n url(b.png)";--a:url (c.png);--b:1url(d.png);--c:#url(e.png)';
+            const inline = document.createElement("p");
+            inline.setAttribute("style", keep);
+            for (const trim of trimPaths) {
+                expect(parse(trim(inline.outerHTML)).querySelector("p")?.getAttribute("style")).toBe(keep);
+            }
+        });
+
         it("filters style rules and keyframes when image visibility changes, including cached styles", () => {
             const sheet = `<style>
                 .probe{background:url(main.png);content:'url(example.png)';filter:url(#blur);color:red}

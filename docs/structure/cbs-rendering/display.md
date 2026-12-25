@@ -23,10 +23,11 @@ edits.
 - `src/ts/parser/safeHtml.ts` provides `parseGuiHtml` for GUI templates, `escapeHtml` for scalar names and
   `sanitizeExportHtml` for exports and `parseMarkdownSafe`.
 - `src/ts/parser/chatStyleSyntax.ts`: `replaceStyleBlocks` scans style tags for Markdown encoding, render reuse checks,
-  and [translation placeholders](../translation.md#llm-translation). `withoutBackgroundUrls` and `scopeCss` strip CSS
-  image `url(...)` and `image-set(...)` declarations (including inside keyframes) for Hide All Images.
-  `checkCssStatementStrings` checks string termination in `@import`, `@charset` and `@namespace` case-insensitively
-  before the CSS parser runs. Unfinished strings take the CSS error fallback.
+  and [translation placeholders](../translation.md#llm-translation). `cssAddresses` finds the addresses in CSS text, cut
+  as a browser's tokenizer cuts it. `withoutBackgroundUrls` and `scopeCss` use it to strip declarations that load an
+  image (including inside keyframes) for Hide All Images. `checkCssStatementStrings` checks string termination in
+  `@import`, `@charset` and `@namespace` case-insensitively before the CSS parser runs. Unfinished strings take the CSS
+  error fallback.
 - `shared/cssImportPolicy.ts`: CSS import target decoding, hostname normalization and the font allowlist.
   `src/ts/parser/cssImportTrust.svelte.ts` owns session prompts and policy invalidation;
   `src/lib/ChatScreens/CssImportBanner.svelte` offers host approval and session dismissal.

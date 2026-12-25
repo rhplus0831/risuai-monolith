@@ -47,88 +47,186 @@ export function replaceStyleBlocks(
     return result + text.slice(from);
 }
 
-/** Detect image-loading functions in declaration values while allowing local SVG references. */
-export function hasCssImageUrlValue(value: string): boolean {
-    const name = /[#@]?(?:[\w\u0080-\uffff-]|\\(?:[0-9a-f]{1,6}(?:\r\n|[\t\n\f\r ])?|[^\n\f\r]))+/iy;
-    const fragment = /[\t\n\f\r ]*(?:["'][\t\n\f\r ]*)?#/y;
-    let quote = "";
-    for (let i = 0; i < value.length; i++) {
-        const c = value[i];
-        if (quote) {
-            if (c === "\\") i++;
-            else if (c === quote) quote = "";
-        } else if (c === '"' || c === "'") {
-            quote = c;
-        } else if (c === "/" && value[i + 1] === "*") {
-            const end = value.indexOf("*/", i + 2);
-            if (end < 0) return false;
-            i = end + 1;
-        } else {
-            name.lastIndex = i;
-            const token = name.exec(value);
-            if (!token) continue;
-            i = name.lastIndex - 1;
-            if (value[i + 1] !== "(") continue;
+type CssToken = {
+    type: "string" | "url" | "function" | "at" | "name" | "other";
+    /** Without quotes and escapes; names in lower case. `?` is a function that browsers can read differently. */
+    value: string;
+    start: number;
+    end: number;
+};
 
-            // CSS identifiers can spell an ASCII function name using simple or hex escapes.
-            const functionName = token[0]
-                .replace(/\\(?:([0-9a-f]{1,6})(?:\r\n|[\t\n\f\r ])?|([^\n\f\r]))/gi, (_, hex, literal) => {
-                    if (!hex) return literal;
-                    const code = parseInt(hex, 16);
-                    return code < 128 ? String.fromCharCode(code) : "\ufffd";
-                })
-                .toLowerCase();
-            if (functionName === "image-set" || functionName === "-webkit-image-set") return true;
-            if (functionName === "url") {
-                fragment.lastIndex = i + 2;
-                if (!fragment.test(value)) return true;
+/** In these a plain string is an address. */
+const cssAddressFunction = /^(?:url|src|image|(?:-webkit-)?image-set)$/;
+/** What an image function can hold itself. Any other function in it, such as `var()`, can turn into an address. */
+const cssImagePart = /^(?:url|src|type|calc|image|element|(?:-webkit-)?(?:image-set|cross-fade)|(?!--).*gradient)$/;
+
+const cssSpace = /[\t\n\f\r ]*/y;
+const cssName = /(?:[\w\0\u0080-\uffff-]|\\(?:[\da-f]{1,6}(?:\r\n|[\t\n\f\r ])?|[^\n\f\r]))+/iy;
+const cssEscape = /\\(?:([\da-f]{1,6})(?:\r\n|[\t\n\f\r ])?|(\r\n|[\n\f\r])|([^]))/gi;
+/** Matches the characters that end a string or an unquoted `url(`, and each escape on the way there. */
+const cssEndOf = (ends: string) =>
+    new RegExp(String.raw`\\(?:[\da-f]{1,6}(?:\r\n|[\t\n\f\r ])?|\r\n|[^])|[${ends}]`, "gi");
+const cssEnds = { '"': cssEndOf('"\n\f\r'), "'": cssEndOf("'\n\f\r"), ")": cssEndOf(")") };
+
+function cssEnd(text: string, from: number, close: keyof typeof cssEnds): number {
+    const end = cssEnds[close];
+    end.lastIndex = from;
+    for (let match; (match = end.exec(text));) if (match[0][0] !== "\\") return match.index;
+    return text.length;
+}
+
+const cssUnescape = (text: string) =>
+    text.replace(cssEscape, (_, hex?: string, lineBreak?: string, char?: string) => {
+        if (!hex) return lineBreak ? "" : char!;
+        const code = parseInt(hex, 16);
+        return code === 0 || code > 0x10ffff || (code >= 0xd800 && code < 0xe000)
+            ? "\ufffd"
+            : String.fromCodePoint(code);
+    });
+
+/**
+ * Cuts CSS text where a browser's tokenizer cuts it, so nothing can hide from the readers below: an unescaped line
+ * break ends a string, an unquoted `url(` runs to the first unescaped parenthesis, and escapes can spell any name.
+ */
+function* cssTokens(text: string): Generator<CssToken> {
+    for (let i = 0; i < text.length;) {
+        const start = i;
+        const c = text[i];
+        if (c === "/" && text[i + 1] === "*") {
+            const end = text.indexOf("*/", i + 2);
+            i = end < 0 ? text.length : end + 2;
+        } else if (text.startsWith("<!--", i)) {
+            i += 4;
+        } else if (c === '"' || c === "'") {
+            const end = cssEnd(text, i + 1, c);
+            i = text[end] === c ? end + 1 : end;
+            yield { type: "string", value: cssUnescape(text.slice(start + 1, end)), start, end: i };
+        } else {
+            const mark = c === "@" || c === "#" ? 1 : 0;
+            cssName.lastIndex = i + mark;
+            const name = cssName.exec(text)?.[0];
+            if (!name) {
+                i++;
+                if (!/[\t\n\f\r ]/.test(c)) yield { type: "other", value: c, start, end: i };
+                continue;
             }
+            i += mark + name.length;
+            let value = cssUnescape(name).toLowerCase();
+            if (text[i] === "(") {
+                // The CSS standard lets some characters outside ASCII end a name, which browsers take as part of it.
+                let tail = name.length;
+                while (tail && name[tail - 1] > "\0" && name[tail - 1] < "\x80") tail--;
+                if (tail && cssAddressFunction.test(cssUnescape(name.slice(tail)).toLowerCase())) value = "?";
+            }
+            if ((mark && value !== "?") || text[i] !== "(") {
+                yield { type: c === "@" ? "at" : "name", value, start, end: i };
+                continue;
+            }
+            i++;
+            if (value === "url") {
+                cssSpace.lastIndex = i;
+                const inner = i + cssSpace.exec(text)![0].length;
+                if (text[inner] !== '"' && text[inner] !== "'") {
+                    const end = cssEnd(text, inner, ")");
+                    i = Math.min(end + 1, text.length);
+                    yield { type: "url", value: cssUnescape(text.slice(inner, end)), start, end: i };
+                    continue;
+                }
+            }
+            yield { type: "function", value, start, end: i };
         }
     }
-    return false;
+}
+
+export type CssAddress = {
+    /** The part of the text to replace: a whole unquoted `url(...)`, or a string with its quotes. */
+    start: number;
+    end: number;
+    /** Undefined when only the browser can tell the address, as in `image-set(var(--a) 1x)`. */
+    value?: string;
+    /** The address of an `@import`. */
+    imported: boolean;
+};
+
+/** Every address that CSS text can make a browser request, in order. The name in an `@namespace` is not one. */
+export function cssAddresses(text: string): CssAddress[] {
+    const found: CssAddress[] = [];
+    if (!/[(@]/.test(text)) return found;
+    /** `owner` is the innermost function around the block, itself for a function; `unknown` see `CssAddress.value`. */
+    type Block = { close: string; name: string; start: number; from: number; unknown: boolean; owner?: Block };
+    const blocks: Block[] = [];
+    // The at-rule whose address has not come yet. `@namespace` takes one name before it.
+    let rule: "" | "import" | "namespace" | "namespace name" = "";
+    const endBlock = (end: number) => {
+        const { unknown, from, start } = blocks.pop()!;
+        if (!unknown) return;
+        found.length = from;
+        found.push({ start, end, imported: false });
+    };
+    for (const { type, value, start, end } of cssTokens(text)) {
+        const owner = blocks.at(-1)?.owner;
+        if (type === "string" || type === "url") {
+            const requested = type === "url" || rule === "import" || cssAddressFunction.test(owner?.name ?? "");
+            if (requested && (rule === "" || rule === "import")) {
+                found.push({ start, end, value, imported: rule === "import" });
+            }
+            rule = "";
+        } else if (type === "at") {
+            rule = value === "import" || value === "namespace" ? value : "";
+        } else if (type === "name") {
+            if (rule !== "import") rule = rule === "namespace" ? "namespace name" : "";
+        } else {
+            const close = type === "function" ? ")" : { "(": ")", "[": "]", "{": "}" }[value];
+            if (close) {
+                const block: Block = { close, name: value, start, from: found.length, unknown: value === "?", owner };
+                if (type === "function") {
+                    block.owner = block;
+                    if (owner && owner.name !== "url" && cssAddressFunction.test(owner.name)) {
+                        owner.unknown ||= !cssImagePart.test(value);
+                    }
+                }
+                blocks.push(block);
+            } else if (value === blocks.at(-1)?.close) {
+                endBlock(end);
+            }
+            if (value !== "url" && (rule !== "import" || /[;{}]/.test(value))) rule = "";
+        }
+    }
+    while (blocks.length) endBlock(text.length);
+    return found;
+}
+
+/** Detect image-loading functions in declaration values while allowing local SVG references. */
+export function hasCssImageUrlValue(value: string): boolean {
+    if (!value.includes("(")) return false;
+    for (const token of cssTokens(value)) {
+        if (token.type === "function" && /^(?:-webkit-)?image-set$/.test(token.value)) return true;
+    }
+    return cssAddresses(value).some((address) => !/^\s*#/.test(address.value ?? ""));
 }
 
 /**
  * Remove declarations as units, so a semicolon in url(...) or quoted text cannot split one.
- * An incomplete image value consumes the rest of the attribute. Each character is scanned
- * once for boundaries, then a constant number of times within its declaration.
+ * An incomplete image value consumes the rest of the attribute.
  */
 export function withoutBackgroundUrls(style: string): string {
-    const kept: string[] = [];
+    let kept = "";
     let start = 0;
-    let valueStart = -1;
-    let quote = "";
     let depth = 0;
-    for (let i = 0; i <= style.length; i++) {
-        const c = style[i];
-        if (i === style.length || (c === ";" && !quote && !depth)) {
-            if (valueStart === -1 || !hasCssImageUrlValue(style.slice(valueStart, i))) {
-                kept.push(style.slice(start, i + 1));
-            }
-            start = i + 1;
-            valueStart = -1;
-            continue;
-        }
-        if (!quote && c === "/" && style[i + 1] === "*") {
-            const end = style.indexOf("*/", i + 2);
-            i = end < 0 ? style.length - 1 : end + 1;
-            continue;
-        }
-        if (c === "\\") {
-            if (i + 1 < style.length) i++;
-        } else if (quote) {
-            if (c === quote) quote = "";
-        } else if (c === "'" || c === '"') {
-            quote = c;
-        } else if (c === "(") {
-            depth++;
-        } else if (c === ")" && depth) {
-            depth--;
-        } else if (c === ":" && !depth && valueStart === -1) {
-            valueStart = i + 1;
-        }
+    const endDeclaration = (end: number) => {
+        const declaration = style.slice(start, end);
+        if (!hasCssImageUrlValue(declaration)) kept += declaration;
+        start = end;
+    };
+    for (const { type, value, end } of cssTokens(style)) {
+        if (type === "function") depth++;
+        else if (type !== "other") continue;
+        else if (value === "(") depth++;
+        else if (value === ")" && depth) depth--;
+        else if (value === ";" && !depth) endDeclaration(end);
     }
-    return kept.join("");
+    endDeclaration(style.length);
+    return kept;
 }
 
 /**
