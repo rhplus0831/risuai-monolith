@@ -90,6 +90,8 @@ edits.
 - `trimMarkdownSharingStyles` and the `src/ts/parser/chatStyles.ts` header define placeholders, order and retained
   sheets. See [Bilingual rendering](../translation.md#bilingual-rendering) for pruning order.
 - Equal CSS after CBS shares a [scoping cache](#caches). Sharing the sheet also requires equal sanitized attributes.
+- `scopeCss` keeps every rule below `.chattext`. `checkCssScope` reads the finished text as a browser does and drops the
+  whole style if css-tools cut it elsewhere and left a rule without the scope.
 - `scopeCss` removes denied and unapproved `@import` nodes, including inside grouping rules. Built-in font hosts and
   selected Korean font paths on jsDelivr remain allowed. Other HTTPS hosts require approval through the chat banner or
   Display → Theme → Custom CSS. `ui.allowedCssImportHosts` stores exact host grants; Ignore only hides the prompt for

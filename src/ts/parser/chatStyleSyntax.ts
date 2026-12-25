@@ -235,6 +235,54 @@ export function withoutBackgroundUrls(style: string): string {
     return kept;
 }
 
+/** Whether each selector starts with the scope and goes on below it, not beside it. */
+function isScoped(selectors: CssToken[]): boolean {
+    for (let from = 0; ;) {
+        const [dot, name, next] = selectors.slice(from, from + 3);
+        if (dot?.value !== "." || name?.value !== "chattext" || !next || next.start === name.end) return false;
+        if (next.value === "~" || next.value === "+") return false;
+        const comma = selectors.findIndex(({ type, value }, i) => i >= from && type === "other" && value === ",");
+        if (comma < 0) return true;
+        from = comma + 1;
+    }
+}
+
+/**
+ * Throws unless every rule a browser finds in scoped CSS stays inside the messages. css-tools ends names and blocks
+ * elsewhere in `@page a;button{...}` or `.a{body:has(&) button{...}}`, and those selectors never got the scope.
+ */
+export function checkCssScope(text: string): void {
+    /** `rule`: a scoped rule. Whatever nests in it is relative to it, unless it names its parent with `&`. */
+    const blocks: ("group" | "rule" | "keyframes")[] = [];
+    const brackets: string[] = [];
+    /** Since the last semicolon or brace, without what brackets hold. */
+    let statement: CssToken[] = [];
+    let parent = false;
+    for (const token of cssTokens(text)) {
+        const mark = token.type === "other" ? token.value! : token.type === "function" ? "(" : "";
+        const inside = brackets.length > 0;
+        parent ||= mark === "&";
+        if (inside && mark === brackets.at(-1)) brackets.pop();
+        else if (mark === "(" || mark === "[") brackets.push(mark === "(" ? ")" : "]");
+        if (inside) continue;
+        const block = blocks.at(-1) ?? "group";
+        const at = statement[0]?.type === "at" ? statement[0].value! : undefined;
+        if (mark === "{") {
+            if (block === "rule" ? parent : block === "group" && at === undefined && !isScoped(statement))
+                throw new Error("CSS rule outside the message");
+            blocks.push(
+                at?.endsWith("keyframes") ? "keyframes" : at !== undefined || block !== "group" ? block : "rule",
+            );
+        } else if (mark === "}" && blocks.length > 0) blocks.pop();
+        else if (mark !== ";" || (blocks.length === 0 && at === undefined)) {
+            statement.push(token);
+            continue;
+        }
+        statement = [];
+        parent = false;
+    }
+}
+
 /**
  * css-tools tries alternative token boundaries when an @import, @charset or @namespace
  * string is unfinished. Verify its first reading reaches a semicolon or EOF before parsing.

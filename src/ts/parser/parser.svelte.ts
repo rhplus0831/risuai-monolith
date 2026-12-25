@@ -81,6 +81,7 @@ import { assetExtension, assetMimeType } from "../../../shared/assetMime.ts";
 import cssSelectorParser from "postcss-selector-parser";
 import {
     checkCssStatementStrings,
+    checkCssScope,
     hasCssImageUrlValue,
     replaceStyleBlocks,
     withoutBackgroundUrls,
@@ -1966,6 +1967,7 @@ function scopeCss(text: string): string {
         indent: "",
         compress: true,
     });
+    checkCssScope(scoped);
     const blockedHosts = [...blocked.values()];
     for (const { host, url } of blockedHosts) recordBlockedCssImport(host, url);
     const size =

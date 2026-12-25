@@ -365,6 +365,35 @@ describe("trimMarkdown style handling", () => {
         ).toEqual([".chattext .x-risu-notice", ".chattext body"]);
     });
 
+    // css-tools and browsers end some names and blocks in different places.
+    it.each([
+        "@page a;button{position:fixed}",
+        ".a{color:red;body:has(&) [role=region] button{position:fixed}",
+        "\\{x:hover,button{position:fixed}",
+        "@media all,x{b:c}button{position:fixed}}",
+        "@layer x}{}@page x;button{position:fixed}",
+        "~ * button{position:fixed}",
+        "@page a;.chattext:not(x)~*{position:fixed}",
+    ])("drops a style in which a browser finds a rule outside the message: %s", (css) => {
+        expect(trimMarkdown(`<style>.b{color:red}${css}</style>`)).not.toContain("position:fixed");
+    });
+
+    it.each([
+        [".a{color:red;b:hover{color:blue}", ".chattext .x-risu-a{color:red;b:hover{color:blue;}"],
+        [
+            '.a > b,.a ~ .b:is(:hover){content:"}{;&"}',
+            '.chattext .x-risu-a > b,.chattext .x-risu-a ~ .x-risu-b:is(:hover){content:"}{;&";}',
+        ],
+        [
+            "@media (width>1px){@supports (a:b){.a{b:c}}}",
+            "@media (width>1px){@supports (a:b){.chattext .x-risu-a{b:c;}}}",
+        ],
+        ["@keyframes k{from{b:c}50%{b:d}}", "@keyframes k{from{b:c;}50%{b:d;}}"],
+        ["@page{margin:1px}", "@page {margin:1px;}"],
+    ])("keeps a style that stays inside the message: %s", (css, expected) => {
+        expect(parse(trimMarkdown(`<style>${css}</style>`)).textContent).toBe(expected);
+    });
+
     it("keeps risu-form and its inputs while stripping submit handlers and javascript actions", () => {
         const body = parse(
             trimMarkdown(`<form risu-form="survey" onsubmit="alert(1)" action="javascript:alert(2)">
