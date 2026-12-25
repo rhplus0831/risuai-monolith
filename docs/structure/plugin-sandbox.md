@@ -234,6 +234,9 @@ replacers, script modes, body interceptors, `chatOutput`, providers and plugin M
   migration and conflict reads are separate.
 - `setChatPanel` asks for `globalStyle` only for sanitized HTML containing HTML or SVG `style` elements. Denial strips
   them before `DefaultChatScreen.svelte` mounts the panel. `chatPanelCalls` guards shared ids across consent or removal.
+- `closeFiles` closes files of other servers in panels and menu icons with `closeRemoteMedia`
+  (`src/ts/parser/remoteMedia.ts`), because an address can carry text. It asks beside (`askForFileServer`) and shows the
+  panel or icon again after a Yes, without a restart.
 
 ### Job owner presence
 

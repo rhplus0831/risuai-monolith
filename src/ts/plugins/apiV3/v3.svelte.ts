@@ -241,7 +241,9 @@ import {
     StalePermissionListError,
 } from "./permissionStore";
 import { isRestrictedNetworkUrl } from "../../../../shared/localNetwork.ts";
+import { classifyCssImport } from "../../../../shared/cssImportPolicy.ts";
 import { hasher, risuChatParser, risuChatParserScoped, type CbsConditions } from "src/ts/parser/parser.svelte";
+import { closeRemoteMedia } from "src/ts/parser/remoteMedia";
 import { canNameFileServer, MAX_FILE_SERVERS } from "./pluginFramePolicy";
 import { guardedChanges, type GuardedChange } from "./pluginGuardedWrites";
 import { customV3ProviderMetaStore } from "./providerMeta";
@@ -943,12 +945,6 @@ const hasStyleElement = (html: string): boolean => {
     const template = document.createElement("template");
     template.innerHTML = html;
     return template.content.querySelector("style") !== null;
-};
-
-/** Sanitizes `content` without its style elements and their text; empty if one still survives. */
-const withoutStyleElements = (content: string): string => {
-    const html = DOMPurify.sanitize(content, { FORBID_TAGS: ["style"] });
-    return hasStyleElement(html) ? "" : html;
 };
 
 /**
@@ -1789,21 +1785,27 @@ function refusedFileServer(origin: unknown): string | null {
     }
 }
 
-/** At most this many questions about refused files, per plugin and page load. */
+/** At most this many servers are asked about for refused files, per plugin and page load. */
 const MAX_FILE_QUESTIONS = 5;
-const fileQuestions = new Map<string, number>();
+const fileQuestions = new Map<string, Set<string>>();
 
-/** Asks for the server of a file the plugin's frame refused, and holds nothing. After a Yes the file needs a new frame. */
-async function askForFileServer(plugin: PluginIdentity, host: string, frame: HTMLIFrameElement) {
+/** Whether the plugin may load a refused file from its server after all. Asks if need be, and holds nothing. */
+async function askForFileServer(plugin: PluginIdentity, host: string): Promise<boolean> {
     const grantKey = `${await plugin.permissionHash()}_fetch_${host}`;
     if (!hasPermissionGrant(grantKey)) {
-        if (declinedQuestions.has(permissionAnswerKey(plugin.name, grantKey)) || hasPermissionRefusal(grantKey)) return;
-        const asked = fileQuestions.get(plugin.name) ?? 0;
-        if (asked >= MAX_FILE_QUESTIONS) return;
-        fileQuestions.set(plugin.name, asked + 1);
+        if (declinedQuestions.has(permissionAnswerKey(plugin.name, grantKey)) || hasPermissionRefusal(grantKey)) {
+            return false;
+        }
+        const asked = fileQuestions.get(plugin.name) ?? new Set();
+        if (asked.size >= MAX_FILE_QUESTIONS && !asked.has(host)) return false;
+        fileQuestions.set(plugin.name, asked.add(host));
     }
-    if (!(await getPluginFetchPermission(plugin, host, "start"))) return;
-    if (!(await allowedFileServers(plugin)).includes(host)) return;
+    return getPluginFetchPermission(plugin, host, "start");
+}
+
+/** For a file that the plugin's frame refused. After a Yes it needs a new frame. */
+async function askForFrameServer(plugin: PluginIdentity, host: string, frame: HTMLIFrameElement) {
+    if (!(await askForFileServer(plugin, host)) || !(await allowedFileServers(plugin)).includes(host)) return;
     if (windowOpen({ iframe: frame })) pluginAlerts.alertToast?.(language.pluginFilesLater.replace("{host}", host));
     newFramesNeeded = true;
     makeNewFrames();
@@ -3956,6 +3958,47 @@ export const makeRisuaiAPIV3 = (
         callSignal?.throwIfAborted();
         if (unloading) throw new DOMException("The plugin is unloading", "AbortError");
     };
+    /** The servers whose files load in what this instance shows in the app's own page. */
+    const openServers = new Set<string>();
+    /** For each server asked about: what to show again after a Yes, by panel id or menu entry. */
+    const closedPlaces = new Map<string, Map<unknown, () => void>>();
+    /** Closes the files of other servers in `root`: an address can carry what the plugin has read. Asks beside. */
+    const closeFiles = (root: ParentNode, place: unknown, showAgain: () => void) =>
+        closeRemoteMedia(root, ({ server, href }) => {
+            // The font servers are open in messages, too.
+            if (classifyCssImport(`"${href}"`, []).outcome === "allow") return true;
+            const host = pluginFetchHost(new URL(`http://${server}`));
+            if (!canAllowFileServer(host)) return false;
+            if (openServers.has(host)) return true;
+            // One wait for each server, however often the plugin shows something while the question is open.
+            const waiting = closedPlaces.get(host);
+            const places = waiting ?? new Map<unknown, () => void>();
+            places.set(place, showAgain);
+            if (waiting) return false;
+            closedPlaces.set(host, places);
+            void askForFileServer(identity, host)
+                .catch(console.error)
+                .then((allowed) => {
+                    closedPlaces.delete(host);
+                    if (!allowed || unloading) return;
+                    openServers.add(host);
+                    for (const show of places.values()) show();
+                });
+            return false;
+        });
+    /** Gives a menu entry its icon, which waits while a file in it is closed. */
+    const showIcon = (entry: MenuDef, icon: string, iconType: MenuDef["iconType"]) => {
+        const root = DOMPurify.sanitize(iconType === "html" ? icon : "", {
+            RETURN_DOM: true,
+            // `PluginDefinedIcon.svelte` leaves these out.
+            FORBID_TAGS: ["style"],
+            FORBID_ATTR: ["style"],
+        }) as HTMLElement;
+        if (iconType === "img") root.appendChild(root.ownerDocument.createElement("img")).setAttribute("src", icon);
+        const before = root.innerHTML;
+        closeFiles(root, entry, () => showIcon(entry, icon, iconType));
+        Object.assign(entry, { icon, iconType: root.innerHTML === before ? iconType : "none" });
+    };
     const cleanupRegistrations = new Map<string, Map<unknown, { forget: () => void; dispose: () => unknown }>>();
     const forgetCleanup = (kind: string, key: unknown) => {
         const group = cleanupRegistrations.get(kind);
@@ -5089,13 +5132,8 @@ export const makeRisuaiAPIV3 = (
             }
             const menuId = id || v4();
             if (chat) return { id: menuId };
-            const menuDef: MenuDef = {
-                id: menuId,
-                name,
-                icon,
-                iconType,
-                callback,
-            };
+            const menuDef: MenuDef = $state({ id: menuId, name, icon, iconType: "none", callback });
+            showIcon(menuDef, icon, iconType);
             const existingIndex = additionalSettingsMenu.findIndex((item) => item.id === menuId);
             if (existingIndex !== -1) {
                 additionalSettingsMenu[existingIndex] = menuDef;
@@ -5161,13 +5199,8 @@ export const makeRisuaiAPIV3 = (
             }
             const id = providedId || v4();
             if (chat) return { id };
-            const menuDef: MenuDef = {
-                name,
-                icon,
-                iconType,
-                callback,
-                id,
-            };
+            const menuDef: MenuDef = $state({ name, icon, iconType: "none", callback, id });
+            showIcon(menuDef, icon, iconType);
 
             const buttonStores = [additionalFloatingActionButtons, additionalHamburgerMenu, additionalChatMenu];
             for (const store of buttonStores) {
@@ -5230,7 +5263,16 @@ export const makeRisuaiAPIV3 = (
                 typeof options.className === "string"
                     ? DOMPurify.sanitize(options.className, { ALLOWED_TAGS: [], ALLOWED_ATTR: [] })
                     : undefined;
-            const show = (html: string) => {
+            const show = (styles = true) => {
+                const root = DOMPurify.sanitize(content, {
+                    RETURN_DOM: true,
+                    FORBID_TAGS: styles ? [] : ["style"],
+                }) as HTMLElement;
+                closeFiles(root, id, () => {
+                    if (chatPanelCalls.get(id) === call) show(styles);
+                });
+                // Nothing if a style element survives that must not.
+                const html = !styles && hasStyleElement(root.innerHTML) ? "" : root.innerHTML;
                 const panel = { id, pluginName: plugin.name, html, className };
                 const existingIndex = chatPanelStore.findIndex((item) => item.id === id);
                 if (existingIndex !== -1) {
@@ -5246,13 +5288,12 @@ export const makeRisuaiAPIV3 = (
                 return { id };
             };
 
-            const html = DOMPurify.sanitize(content);
-            if (!hasStyleElement(html)) return show(html);
+            if (!hasStyleElement(DOMPurify.sanitize(content))) return show();
             // The panel is inserted into the main document, where a style element's rules reach the whole app.
             return permission("globalStyle").then((allowed) => {
                 if (refuseRegistration("setChatPanel")) return;
                 if (chatPanelCalls.get(id) !== call) return { id };
-                return show(allowed ? html : withoutStyleElements(content));
+                return show(allowed);
             });
         },
         registerMCP: (...[arg, getToolList, callTool]: Parameters<typeof registerMCPModule>) => {
@@ -6324,7 +6365,7 @@ export async function executePluginV3(
         const server = refusedFileServer(origin);
         if (server === null || knownServers.has(server)) return;
         knownServers.add(server);
-        askForFileServer(identity, server, iframe).catch(console.error);
+        askForFrameServer(identity, server, iframe).catch(console.error);
     });
     try {
         // Developer diagnostics are selected at load time; changing the setting applies on the next load.

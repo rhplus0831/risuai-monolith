@@ -53,6 +53,7 @@ globalThis.__sandboxProbe = {
     },
     hideContainer() { return risuai.hideContainer(); },
     setPanel(html, id, className) { this.panelRequest = risuai.setChatPanel(html, { id, className }); },
+    setButton(icon) { return risuai.registerButton({ name: 'Picture', icon, iconType: 'img' }, () => {}); },
 };
 `;
 
@@ -284,26 +285,34 @@ test("the plugin iframe installs a CSP that blocks dynamic JavaScript", async ({
     });
 });
 
+/** Runs `use` with the address of a server that notes what it is asked for. */
+async function withServer(use: (url: string, asked: (string | undefined)[]) => Promise<void>) {
+    const asked: (string | undefined)[] = [];
+    const server = createServer((request, response) => {
+        asked.push(request.url);
+        const picture = request.url!.startsWith("/picture");
+        response.writeHead(200, {
+            "content-type": picture ? "image/svg+xml" : "text/javascript",
+            "access-control-allow-origin": "*",
+        });
+        response.end(picture ? '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>' : "");
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+        await use(`http://127.0.0.1:${(server.address() as AddressInfo).port}`, asked);
+    } finally {
+        server.close();
+    }
+}
+
 for (const allowed of [false, true]) {
     test.describe(`a picture and code from a server ${allowed ? "allowed" : "nobody allowed"}`, () => {
         test.use({ allowLocalServer: allowed });
 
         test(
             allowed ? "load in the plugin's window" : "stay blocked, and their addresses never leave",
-            async ({ sandbox: { frame } }) => {
-                const asked: (string | undefined)[] = [];
-                const server = createServer((request, response) => {
-                    asked.push(request.url);
-                    const picture = request.url!.startsWith("/picture");
-                    response.writeHead(200, {
-                        "content-type": picture ? "image/svg+xml" : "text/javascript",
-                        "access-control-allow-origin": "*",
-                    });
-                    response.end(picture ? '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>' : "");
-                });
-                await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-                try {
-                    const { port } = server.address() as AddressInfo;
+            async ({ sandbox: { frame } }) =>
+                withServer(async (url, asked) => {
                     const loaded = await frame.evaluate(
                         (src) =>
                             new Promise<boolean>((resolve) => {
@@ -312,20 +321,36 @@ for (const allowed of [false, true]) {
                                 image.onerror = () => resolve(false);
                                 image.src = src;
                             }),
-                        `http://127.0.0.1:${port}/picture.svg?text=chat`,
+                        `${url}/picture.svg?text=chat`,
                     );
                     const code = await frame.evaluate(
                         (url) => (globalThis as any).__sandboxProbe.loadCode(url),
-                        `http://127.0.0.1:${port}/code.js?text=chat`,
+                        `${url}/code.js?text=chat`,
                     );
                     expect(asked).toEqual(
                         allowed ? ["/picture.svg?text=chat", "/code.js?text=chat", "/code.js?text=chat&element"] : [],
                     );
                     expect({ loaded, ...code }).toEqual({ loaded: allowed, imported: allowed, ran: allowed });
-                } finally {
-                    server.close();
-                }
-            },
+                }),
+        );
+
+        test(
+            allowed ? "load in the app's own page" : "are not requested by the app's own page",
+            async ({ page, sandbox: { frame, chaId } }) =>
+                withServer(async (url, asked) => {
+                    await openCharacterChat(page, chaId);
+                    await frame.evaluate((url) => {
+                        const probe = (globalThis as any).__sandboxProbe;
+                        probe.setPanel(`<img src="${url}/picture.svg?panel=chat">`, "pictures");
+                        return probe.setButton(`${url}/picture.svg?button=chat`);
+                    }, url);
+                    await expect(page.locator('[data-plugin-chat-panel="pictures"] img')).toBeVisible();
+                    const pictures = allowed ? ["/picture.svg?button=chat", "/picture.svg?panel=chat"] : [];
+                    const requested = () => [...new Set(asked)].sort();
+                    await expect.poll(requested).toEqual(pictures);
+                    await settle(page);
+                    expect(requested()).toEqual(pictures);
+                }),
         );
     });
 }

@@ -10,6 +10,9 @@ type CapturedApi = {
     nativeFetch: (url: string, options?: RequestInit) => Promise<Response>;
     showContainer: () => void;
     hideContainer: () => void;
+    setChatPanel: (content: string | null, options?: { id?: string }) => unknown;
+    registerSetting: (name: string, callback: () => void, icon: string, iconType: MenuDef["iconType"]) => unknown;
+    registerButton: (button: Pick<MenuDef, "name" | "icon" | "iconType">, callback: () => void) => unknown;
 };
 
 /** A frame as the host makes it: the servers its files may come from, and the report of a refused file. */
@@ -91,6 +94,12 @@ vi.mock("src/ts/process/modules", () => ({
 import { alertToast } from "src/ts/alert";
 import { fetchNative, globalFetch } from "src/ts/globalApi.svelte";
 import { hasher } from "src/ts/parser/parser.svelte";
+import {
+    additionalFloatingActionButtons,
+    additionalSettingsMenu,
+    chatPanelStore,
+    type MenuDef,
+} from "src/ts/stores.svelte";
 import { pluginHooks } from "../pluginHooks";
 import { loadPluginPermissions, setAllowPluginPrivateNetwork } from "./permissionStore";
 import {
@@ -309,17 +318,134 @@ describe.each(["risuFetch", "nativeFetch"] as const)("plugin %s destination & pe
     });
 });
 
-describe("files in a plugin's window", () => {
-    /** Saves grants as an earlier page or version of the app left them, and reads them. */
-    async function allowed(...keys: string[]) {
-        fake.set("pluginPermissions", "main", {
-            grants: Object.fromEntries(keys.map((key) => [key, true])),
-            lastGrantTime: {},
-        });
-        await loadPluginPermissions();
-    }
-    const asked = () => confirm.mock.calls.map(([question]) => question);
+/** Saves grants as an earlier page or version of the app left them, and reads them. */
+async function allowed(...keys: string[]) {
+    fake.set("pluginPermissions", "main", {
+        grants: Object.fromEntries(keys.map((key) => [key, true])),
+        lastGrantTime: {},
+    });
+    await loadPluginPermissions();
+}
+const asked = () => confirm.mock.calls.map(([question]) => question);
 
+describe("files in what a plugin shows in the app", () => {
+    const host = "pictures.example.com";
+    // The page would request it as soon as it is there.
+    const address = `https://${host}/a.png?text=secret`;
+    const picture = `<img src="${address}">`;
+    const panels = () => chatPanelStore.map(({ html }) => html);
+    let answer: (allowed: boolean) => void;
+
+    /** The question about the server stays open until `answer`. The one about a panel's styles gets a Yes. */
+    function askAboutServer() {
+        confirm.mockImplementation(async (question) =>
+            question.includes(host) ? new Promise<boolean>((resolve) => (answer = resolve)) : true,
+        );
+    }
+
+    it.each([
+        ["picture", picture],
+        ["picture in two sizes", `<img srcset="${address} 2x">`],
+        ["poster", `<video poster="${address}"></video>`],
+        ["SVG picture", `<svg><image href="${address}"></image></svg>`],
+        ["style attribute", `<p style="background: url(${address})">panel</p>`],
+        ["style element", `<style>p { background: url(${address}) }</style><p>panel</p>`],
+    ])("stay closed in a panel until a Yes, and the panel shows at once (%s)", async (what, content) => {
+        askAboutServer();
+        const { api, plugin } = await startPlugin(`script-panel ${what}`);
+        await api.setChatPanel(content);
+        expect(panels()).toEqual([expect.not.stringContaining("secret")]);
+        await vi.waitFor(() => expect(asked()).toContain(language.pluginFetchConsent(plugin.name, host)));
+
+        answer(true);
+        await vi.waitFor(() => expect(panels()).toEqual([expect.stringContaining(address)]));
+        // Open from now on, and in every later start of the script.
+        await api.setChatPanel(content + "again");
+        expect(panels()).toEqual([expect.stringContaining(address)]);
+        expect(asked().filter((question) => question.includes(host))).toHaveLength(1);
+        expect(restart).not.toHaveBeenCalled();
+    });
+
+    it("open in the latest panel alone, however often it changed while the question was open", async () => {
+        askAboutServer();
+        const { api } = await startPlugin("script-panel-changes");
+        for (let i = 0; i < 9; i++) api.setChatPanel(`${picture}<p>${i}</p>`);
+        api.setChatPanel(picture, { id: "removed" });
+        api.setChatPanel(null, { id: "removed" });
+        await vi.waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+        answer(true);
+        await vi.waitFor(() => expect(panels()).toEqual([`${picture}<p>8</p>`]));
+        await vi.dynamicImportSettled();
+        expect(panels()).toEqual([`${picture}<p>8</p>`]);
+    });
+
+    it("stay closed after a No, which is not asked again", async () => {
+        confirm.mockResolvedValue(false);
+        const { api } = await startPlugin("script-panel-refused");
+        api.setChatPanel(picture);
+        await vi.waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+        await vi.dynamicImportSettled();
+        api.setChatPanel(`${picture}again`);
+        api.registerButton({ name: "Button", icon: address, iconType: "img" }, () => {});
+        await vi.dynamicImportSettled();
+        expect(panels()).toEqual([expect.not.stringContaining("secret")]);
+        expect(additionalFloatingActionButtons).toMatchObject([{ iconType: "none" }]);
+        expect(confirm).toHaveBeenCalledTimes(1);
+    });
+
+    it("come up as an icon after a Yes, and their button is there at once", async () => {
+        askAboutServer();
+        const { api } = await startPlugin("script-icons");
+        const icons = [
+            { name: "Picture", icon: address, iconType: "img" as const },
+            { name: "Markup", icon: `<img src="${address}" width="20">`, iconType: "html" as const },
+        ];
+        for (const { name, icon, iconType } of icons) {
+            api.registerSetting(name, () => {}, icon, iconType);
+            api.registerButton({ name, icon, iconType }, () => {});
+        }
+        const menus = [additionalSettingsMenu, additionalFloatingActionButtons];
+        for (const menu of menus) {
+            expect(menu).toMatchObject(icons.map(({ name }) => ({ name, iconType: "none" })));
+        }
+        await vi.waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+        answer(true);
+        await vi.waitFor(() => {
+            for (const menu of menus) expect(menu).toMatchObject(icons);
+        });
+    });
+
+    it("load without a question from an allowed server, the font servers and the app itself", async () => {
+        await allowed(`h(script-panel-allowed)_fetch_${host}`);
+        const { api } = await startPlugin("script-panel-allowed");
+        const own = `<img src="/api/asset/a.png"><img src="data:image/png;base64,AAAA"><p style="src: url(https://fonts.gstatic.com/a.woff2)">x</p>`;
+        api.setChatPanel(own);
+        expect(panels()).toEqual([own]);
+        const icons = [
+            ["Text", "x", "html"],
+            ["Own", "blob:https://app.example.test/1", "img"],
+            ["Allowed", address, "img"],
+        ] as const;
+        for (const [name, icon, iconType] of icons) api.registerSetting(name, () => {}, icon, iconType);
+        api.setChatPanel(picture);
+        await vi.waitFor(() => expect(panels()).toEqual([picture]));
+        expect(additionalSettingsMenu).toMatchObject(icons.map(([name, icon, iconType]) => ({ name, icon, iconType })));
+        expect(confirm).not.toHaveBeenCalled();
+    });
+
+    it("stay closed without a question when no answer could allow their server", async () => {
+        const { api } = await startPlugin("script-panel-blocked");
+        const addresses = ["https://risuai.net/a.png?text=secret", "http://192.168.0.9/a.png?text=secret"];
+        api.setChatPanel(addresses.map((src) => `<img src="${src}">`).join(""));
+        for (const icon of addresses) api.registerSetting("Setting", () => {}, icon, "img");
+        await vi.dynamicImportSettled();
+        expect(panels()).toEqual([expect.not.stringContaining("secret")]);
+        expect(additionalSettingsMenu).toMatchObject([{ iconType: "none" }, { iconType: "none" }]);
+        expect(confirm).not.toHaveBeenCalled();
+    });
+});
+
+describe("files in a plugin's window", () => {
     it("may come from the servers allowed for its script, but not from private, blocked or unnameable ones", async () => {
         const script = "h(script-files)";
         const servers = ["cdn.example.com", "192.168.0.9", "2001:db8::1", "sionyw.com", "a.sionyw.com", "a b"];

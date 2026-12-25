@@ -5693,7 +5693,7 @@ export const languageEnglish = {
     inlayPermissionConsent: "Plugin {} wants to read or modify inlay media files.\n\nAllow this?",
     sendChatConsent: "Plugin {} wants to send chat messages on your behalf, triggering AI replies.\n\nAllow this?",
     globalStyleConsent:
-        "Plugin {} wants to apply its styles to the whole app, which can alter the UI or load external resources.\n\nIf declined, the panel opens without those styles. Allow this?",
+        "Plugin {} wants to apply its styles to the whole app, which can change how everything looks.\n\nIf you answer No, the panel opens without them. Allow this?",
     createFolderOnBranch: "Create Folder on Branch",
     hamburgerButtonBottom: "Move Menu Button to Bottom of Sidebar",
     partialBackupImagesMissing: "Partial backup saved. These images were missing and could not be included.",

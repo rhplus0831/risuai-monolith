@@ -1903,7 +1903,8 @@ interface RisuaiPluginAPI {
      * `style` element asks for the `globalStyle` permission first, since its rules reach the whole app:
      * when it is declined the panel is shown without its `style` elements. Of calls for one panel id
      * (a removal, or another plugin's call for that id, included), the latest wins, also over one
-     * still waiting for that answer.
+     * still waiting for that answer. Files from another server stay closed until the user allows the
+     * server. The panel is drawn again then.
      */
     setChatPanel(content: string | null, options?: { id?: string; className?: string }): Promise<UIPartResponse>;
 

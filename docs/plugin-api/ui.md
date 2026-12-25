@@ -95,6 +95,9 @@ await Risuai.registerButton(
 - `img` accepts absolute HTTP, HTTPS, data, and blob URLs.
 - `none` hides the icon.
 
+A picture from another server needs the user's permission for that server. The button or menu item shows at once,
+without its icon until the user says Yes. A `data:` address needs no permission.
+
 ## Unregistering UI Elements
 
 `registerSetting`, `registerButton`, and `setChatPanel` return a `UIPartResponse` with an `id`. Use
@@ -131,6 +134,10 @@ await Risuai.setChatPanel(null, { id: "my-plugin:status" });
 The panel is part of the main document, so the rules of a `<style>` element in it (an SVG one too) apply to the whole
 app. HTML that carries one asks the user for the `'globalStyle'` permission first. If the user declines, the panel is
 still shown, without its `<style>` elements. A panel styled with inline `style` attributes needs no permission.
+
+Pictures and other files from another server, those in its styles included, need the user's permission for that server.
+The panel shows at once, with a box that names the server in place of the picture. After a Yes the host draws the panel
+again, so elements that the plugin found in it before are gone. A few font servers need no permission.
 
 A panel is confined to its own box: `className` is applied to a wrapper inside the panel, and positioned content
 (`position: fixed` or `absolute`, a high `z-index`) stays inside the panel and is clipped at its edge. Content that
