@@ -2662,7 +2662,7 @@ export const languageKorean = {
     },
     chatChangesRefused: {
         notice: (chat: string, changes: string) =>
-            `다른 탭이나 기기에서 “${chat}” 채팅을 먼저 변경하여 다음 변경 사항을 저장하지 못했습니다.\n${changes}\n\n최신 버전을 불러왔습니다.`,
+            `다른 탭이나 기기 또는 스크립트에서 “${chat}” 채팅을 먼저 변경하여 다음 변경 사항을 저장하지 못했습니다.\n${changes}\n\n최신 버전을 불러왔습니다.`,
         recovered: "저장하지 못한 내용을 되살리려면 '복구된 변경 사항'을 열어 주세요.",
         notKept: (text: string) =>
             `작성한 내용은 이제 이 알림에만 남아 있습니다. 알림을 닫기 전에 복사해 주세요.\n\n${text}`,
