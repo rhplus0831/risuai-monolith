@@ -37,7 +37,8 @@ import { recordDisplayKey, type DisplayReadTracker } from "./transformCache.ts";
  *
  * Recorded differences: the character is always a deep copy (display and request runs no longer
  * edit the live lore in place); every effect checks the job's abort and counts against the job's
- * 100,000-effect limit; a question that is not answered stops the run with an error; a nested
+ * 100,000-effect limit; the closing row of a deleted loop does not jump (the client started over at
+ * the first effect); a question that is not answered stops the run with an error; a nested
  * `v2RunTrigger` keeps the display mode, display data, and temporary variables; `v2Command` always
  * targets the job's chat; Lua character setters reach the native getters of the running triggers;
  * `v2CheckSimilarity` searches with the server's embeddings (a failure of the search is the run's
@@ -76,6 +77,9 @@ export type TriggerResult = {
     tempVars: Record<string, string> | undefined;
 };
 
+/** A trigger of one of the job's modules, with its module's `lowLevelAccess` and name (`moduleTriggers` in `runSetup.ts`). */
+export type ModuleTrigger = triggerscript & { moduleName?: string };
+
 /** The job a trigger runs in. */
 export type TriggerHost = {
     tracker?: DisplayReadTracker;
@@ -96,8 +100,7 @@ export type TriggerHost = {
     ): Promise<{
         stopSending: boolean;
     }>;
-    /** The job's module triggers, each with its module's `lowLevelAccess` (`moduleTriggers` in `runSetup.ts`). */
-    moduleTriggers(): triggerscript[];
+    moduleTriggers(): ModuleTrigger[];
     templateDefaultVariables: string | undefined;
     /** `v2GetPersonaDesc` when no persona is stored for the job: the prompt it was loaded with. */
     selectedPersonaPrompt: string;
@@ -122,7 +125,7 @@ export const MAX_TRIGGER_DEPTH = 10;
 
 /** The job's native effect limit was reached: never a script's own failure (`requestChatData`'s request-trigger fallback does not take it). */
 export class TriggerEffectLimitError extends Error {
-    constructor(message = `more than ${MAX_TRIGGER_EFFECTS} trigger effects in one job`) {
+    constructor(message: string) {
         super(message);
         this.name = "TriggerEffectLimitError";
     }
@@ -310,6 +313,27 @@ function effectRunsIn(mode: TriggerMode, type: string): boolean {
         return requestAllowList.includes(type);
     }
     return true;
+}
+
+/**
+ * Whether the closing row at `index` still ends a loop. The V2 editor once left the row behind when it deleted the
+ * loop. A loop above that has a closing row of its own does not count.
+ */
+function closesLoop(effects: triggerEffect[], index: number): boolean {
+    const { indent } = effects[index] as triggerEffectV2;
+    let closed = 0;
+    for (let i = index - 1; i >= 0; i--) {
+        const row = effects[i] as triggerEffectV2;
+        if (row.type === "v2EndIndent" && row.endOfLoop && row.indent === indent) {
+            closed++;
+        } else if ((row.type === "v2Loop" || row.type === "v2LoopNTimes") && row.indent === indent - 1) {
+            if (closed === 0) {
+                return true;
+            }
+            closed--;
+        }
+    }
+    return false;
 }
 
 /**
@@ -559,7 +583,7 @@ export function createTriggerRuntime(host: TriggerHost, limits = DEFAULT_TRIGGER
         char: character,
         mode: TriggerMode,
         arg: TriggerArg,
-        modules: triggerscript[],
+        modules: ModuleTrigger[],
     ): Promise<TriggerResult | null | undefined> {
         const triggerDepth = arg.recursiveCount ?? 0;
         let varChanged = false;
@@ -625,7 +649,7 @@ export function createTriggerRuntime(host: TriggerHost, limits = DEFAULT_TRIGGER
             promptend: !additonalSysPrompt.promptend,
         };
         promptAccess.set(additonalSysPrompt, additionalPromptAccess);
-        const triggers: triggerscript[] = (char.triggerscript ?? [])
+        const triggers: ModuleTrigger[] = (char.triggerscript ?? [])
             .map((v) => {
                 v.lowLevelAccess = CharacterlowLevelAccess;
                 return v;
@@ -814,7 +838,12 @@ export function createTriggerRuntime(host: TriggerHost, limits = DEFAULT_TRIGGER
                 services.fence(ctx);
                 host.effects.count++;
                 if (host.effects.count > MAX_TRIGGER_EFFECTS) {
-                    throw new TriggerEffectLimitError();
+                    const owner =
+                        trigger.moduleName === undefined
+                            ? `character "${char.name}"`
+                            : `module "${trigger.moduleName}"`;
+                    const limit = `more than ${MAX_TRIGGER_EFFECTS} trigger effects in one job`;
+                    throw new TriggerEffectLimitError(`${limit} (trigger "${trigger.comment}" of ${owner})`);
                 }
 
                 if (effect && "indent" in effect && typeof effect.indent === "number" && effect.indent >= 0) {
@@ -1017,7 +1046,7 @@ export function createTriggerRuntime(host: TriggerHost, limits = DEFAULT_TRIGGER
                         break;
                     }
                     case "v2EndIndent": {
-                        if (effect.endOfLoop) {
+                        if (effect.endOfLoop && closesLoop(trigger.effect, index)) {
                             const indent = effect.indent - 1;
                             const originalIndex = index;
                             for (; index >= 0; index--) {

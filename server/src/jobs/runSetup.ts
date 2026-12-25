@@ -3,7 +3,6 @@ import type { GenerationErrorStage, MemoryGapChoice, MemoryTaskService, SkippedH
 import type { character, Chat } from "../../../shared/database.ts";
 import type { OpenAIChat } from "../../../shared/openai.ts";
 import { createScriptCache } from "../../../shared/scripts/regex.ts";
-import type { triggerscript } from "../../../shared/triggers.ts";
 import type { ResourceKindRegistry } from "../data/kinds.ts";
 import type { ResourceStore } from "../data/resourceStore.ts";
 import type { LlmRequests } from "../llm/requests.ts";
@@ -24,6 +23,7 @@ import {
     createTriggerRuntime,
     hasRequestTriggers,
     MAX_TRIGGER_DEPTH,
+    type ModuleTrigger,
     type TriggerArg,
     triggerChatCopy,
     TriggerEffectLimitError,
@@ -286,10 +286,14 @@ export type RunSetup = {
     check(): void;
 };
 
-/** The job's modules' triggers, each with its module's `lowLevelAccess`; callers add the character's own. */
-export function moduleTriggers(scope: JobScope): triggerscript[] {
+/** The job's modules' triggers; callers add the character's own. */
+export function moduleTriggers(scope: JobScope): ModuleTrigger[] {
     return jobModules(scope).flatMap((module) =>
-        (module?.trigger ?? []).map((trigger) => ({ ...trigger, lowLevelAccess: module.lowLevelAccess })),
+        (module?.trigger ?? []).map((trigger) => ({
+            ...trigger,
+            lowLevelAccess: module.lowLevelAccess,
+            moduleName: module.name ?? "",
+        })),
     );
 }
 

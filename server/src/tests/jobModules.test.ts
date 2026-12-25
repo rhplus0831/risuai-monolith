@@ -113,7 +113,9 @@ describe("jobModules with persona module links", () => {
         expect(ids(scope)).toEqual(["global", "plain", "nsmod", "shared-ns"]);
         expect(jobModules(scope).map((module) => module.name)).toEqual(["Global", "Plain", "Namespaced", "Embedded"]);
         expect(jobModuleLorebooks(scope)).toEqual(embedded.lorebook);
-        expect(moduleTriggers(scope)).toEqual([{ ...embedded.trigger![0], lowLevelAccess: true }]);
+        expect(moduleTriggers(scope)).toEqual([
+            { ...embedded.trigger![0], lowLevelAccess: true, moduleName: "Embedded" },
+        ]);
         expect(embedded.trigger![0].lowLevelAccess).toBe(false);
         scope.db.modules = [...modules, { id: "shared-ns", name: "Stored wins", description: "" }];
         expect(jobModules(scope).map((module) => module.name)).toEqual([

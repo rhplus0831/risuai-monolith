@@ -10,7 +10,13 @@ import {
     LuaJobFatalError,
     type LuaWorkingCopy,
 } from "../lua/bindings.ts";
-import { createTriggerRuntime, type TriggerArg, type TriggerHost, type TriggerMode } from "../prompt/triggers.ts";
+import {
+    createTriggerRuntime,
+    type ModuleTrigger,
+    type TriggerArg,
+    type TriggerHost,
+    type TriggerMode,
+} from "../prompt/triggers.ts";
 import { runRegexOp } from "../scripts/worker.ts";
 import type { HostContext } from "../scripts/workerPool.ts";
 
@@ -40,7 +46,7 @@ export function harness(options: {
     limits?: Parameters<typeof createTriggerRuntime>[1];
     chat?: Partial<Chat>;
     char?: Partial<character>;
-    moduleTriggers?: triggerscript[];
+    moduleTriggers?: ModuleTrigger[];
     templateDefaultVariables?: string;
     selectedPersonaPrompt?: string;
     effectivePersonaId?: string | null;

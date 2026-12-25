@@ -237,8 +237,8 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
   nested runs.
 - `v2RunTrigger` and `/trigger` share `MAX_TRIGGER_DEPTH` of ten nested calls after the initial run, including with
   low-level access. Skip deeper calls and continue siblings and later commands. `MAX_TRIGGER_EFFECTS` allows 100,000
-  effects per job. The `createTriggerRuntime` loop checks cancellation and yields after 50 ms for aborts and pending
-  I/O.
+  effects per job. Its error names the running trigger and that trigger's character or module. The
+  `createTriggerRuntime` loop checks cancellation and yields after 50 ms for aborts and pending I/O.
 
 ### Editor identity and block structure
 
@@ -263,7 +263,8 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
   (`isStructural`), `v2Else` and `v2Header` included. Deleting an If deletes a `v2Else` only when it is paired with it.
   With no effects left, `selectedEffectIndex` resets to `-1`.
 - A stored trigger can hold a closing row whose block is gone. `TriggerV2List.svelte` allows deleting it
-  (`isLeftoverClose`), which outdents the rows it closed.
+  (`isLeftoverClose`), which outdents the rows it closed. At run time a loop's leftover row does not jump back
+  (`closesLoop`).
 - The editor renders `formatEffectDisplay` with `{@html}`. Preserve escaping of stored values and fallback type names
   and numeric indent coercion. Language description templates supply the trusted markup.
 

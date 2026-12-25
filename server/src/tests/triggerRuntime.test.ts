@@ -380,6 +380,43 @@ describe("control flow", () => {
         expect(result?.chat.scriptstate).toEqual({ $outer: "1" });
         expect(texts(result?.chat).slice(2)).toEqual(["char:after outer 1"]);
     });
+
+    const loopEnd = (indent: number) => ef("v2EndIndent", { endOfLoop: true }, indent);
+    // The editor once deleted only the loop's own row: its body kept the indent, and its closing row stayed.
+    const deletedLoop = (indent: number) => [setVar("body", "+=", "1", indent), loopEnd(indent)];
+
+    it.each<[string, triggerEffect[], Record<string, string>]>([
+        ["in a trigger without another loop", deletedLoop(1), { $body: "1" }],
+        [
+            "after a loop that has its own closing row",
+            [
+                ef("v2Loop"),
+                setVar("loop", "+=", "1", 1),
+                ef("v2If", { condition: "=", source: "loop", target: "2", targetType: "value" }, 1),
+                ef("v2BreakLoop", {}, 2),
+                ef("v2EndIndent", {}, 2),
+                loopEnd(1),
+                ...deletedLoop(1),
+            ],
+            { $loop: "2", $body: "1" },
+        ],
+        [
+            "inside a loop",
+            [ef("v2LoopNTimes", v("3")), ...deletedLoop(2), setVar("loop", "+=", "1", 1), loopEnd(1)],
+            { $body: "3", $loop: "3" },
+        ],
+        [
+            "around a loop",
+            [ef("v2LoopNTimes", v("3"), 1), setVar("loop", "+=", "1", 2), loopEnd(2), ...deletedLoop(1)],
+            { $loop: "3", $body: "1" },
+        ],
+    ])("goes on past the closing row of a deleted loop %s", async (_where, effects, counts) => {
+        const h = harness({
+            triggers: [trig([setVar("before", "+=", "1"), ...effects, setVar("after", "+=", "1")])],
+        });
+        const result = await h.run();
+        expect(result?.chat.scriptstate).toEqual({ $before: "1", ...counts, $after: "1" });
+    });
 });
 
 describe("which triggers run", () => {
@@ -655,6 +692,19 @@ describe("recursion and the effect limit", () => {
             triggers: [trig([ef("v2Loop"), setVar("n", "+=", "1", 1), ef("v2EndIndent", { endOfLoop: true }, 1)])],
         });
         await expect(h.run()).rejects.toThrow(/more than/);
+    });
+
+    it.each([
+        ["character", 'trigger "child" of character "C"'],
+        ["module", 'trigger "child" of module "Rules"'],
+    ])("names the trigger and the %s it belongs to at the limit", async (source, named) => {
+        const child = trig([setVar("n", "+=", "1"), setVar("n", "+=", "1")], { comment: "child" });
+        const h = harness({
+            triggers: [trig([ef("v2RunTrigger", { target: "child" })]), ...(source === "character" ? [child] : [])],
+            moduleTriggers: source === "module" ? [{ ...child, moduleName: "Rules" }] : [],
+        });
+        h.effects.count = MAX_TRIGGER_EFFECTS - 2;
+        await expect(h.run()).rejects.toThrow(`more than ${MAX_TRIGGER_EFFECTS} trigger effects in one job (${named})`);
     });
 });
 
