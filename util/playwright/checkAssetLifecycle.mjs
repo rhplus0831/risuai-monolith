@@ -1,8 +1,10 @@
 // Walk asset ownership, orphan inlays, deletion, immutable browser caching, and snapshot restore
 // on one isolated dev stack. Keep the default seven-day grace; advance only the development
 // lifecycle clock, restarting to drop in-memory leases. Youth is a root: day 8 starts the asset
-// ledger, and day 16 permits deletion. Removing the orphan record at day 8 lets both files go
-// in the same day-16 sweep. Days 24 and 32 drop any leases from snapshot/restore UI rendering.
+// ledger, and day 16 permits deletion. The chat history's backup of a deleted chat holds its images
+// until Storage deletes the backup, on day 0 here, so the orphan's grace is over on day 8. Removing the
+// orphan record then lets both files go in the same day-16 sweep. Days 24 and 32 drop any leases from
+// snapshot/restore UI rendering.
 // No Playwright routes: routing disables the HTTP cache this check needs to observe.
 //
 // Usage: node util/playwright/checkAssetLifecycle.mjs [--server-port 6267] [--vite-port 5367]
@@ -15,6 +17,7 @@ import { parseArgs } from "node:util";
 import { chromium } from "playwright-core";
 import sharp from "sharp";
 import { ASSET_GRACE_DEFAULT_DAYS, ASSET_LEASE_MS } from "../../shared/assetLifecycle.ts";
+import { languageEnglish } from "../../src/lang/en.ts";
 import { chatBindingFixture } from "./modelProfiles.mjs";
 import { chromePath, clearSafeBootAttempts, openApp, openCharacterChat, startStack } from "./stack.mjs";
 
@@ -24,6 +27,7 @@ const { values } = parseArgs({
         "vite-port": { type: "string", default: "5367" },
     },
 });
+const { storage: text, storagePage: pageText } = languageEnglish;
 const DAY = 24 * 60 * 60 * 1000;
 const GRACE = ASSET_GRACE_DEFAULT_DAYS * DAY;
 const results = [];
@@ -97,7 +101,7 @@ const button = (name) => panel.getByRole("button", { name, exact: true });
 const snapshotRow = (label) => panel.locator("li").filter({ has: page.getByText(label, { exact: true }) });
 
 async function panelReady() {
-    await until(() => button("Scan").isEnabled(), "Storage panel ready");
+    await until(() => button(text.scan).isEnabled(), "Storage panel ready");
     assert.equal(await panel.getByRole("alert").count(), 0, await panel.innerText());
 }
 
@@ -123,7 +127,8 @@ async function panelRequest(control, method, route, confirmation) {
     void responsePromise.catch(() => {});
     await control.click();
     if (confirmation) {
-        await page.getByText(confirmation, { exact: typeof confirmation === "string" }).waitFor();
+        // Its first line. A caller gives a line break for a date, which the browser formats.
+        await page.getByText(confirmation.split("\n")[0]).waitFor();
         await page.getByRole("button", { name: "YES", exact: true }).click();
     }
     const response = await responsePromise;
@@ -143,7 +148,7 @@ async function panelRequest(control, method, route, confirmation) {
 async function scan() {
     await panelReady();
     const before = await api("/api/assets/report");
-    await panelRequest(button("Scan"), "POST", "/api/assets/scan");
+    await panelRequest(button(text.scan), "POST", "/api/assets/scan");
     const report = await until(async () => {
         const value = await api("/api/assets/report");
         return !value.running && value.generatedAt !== before.generatedAt && value;
@@ -153,14 +158,18 @@ async function scan() {
     return report;
 }
 
-async function advance(days) {
-    const next = days * DAY;
-    assert(next - offset > GRACE + ASSET_LEASE_MS, "each clock step exceeds grace plus lease");
+async function restart(next = offset) {
     await settle();
     await stack.restartServer({ serverEnv: { RISU_AGENT_DEV_ASSET_CLOCK_OFFSET_MS: String(next) } });
     offset = next;
+    console.log(`CLOCK day ${offset / DAY}: ${offset} ms; restart dropped in-memory leases and inlay claims`);
+}
+
+async function advance(days) {
+    const next = days * DAY;
+    assert(next - offset > GRACE + ASSET_LEASE_MS, "each clock step exceeds grace plus lease");
+    await restart(next);
     assert(serverLogs.join("").includes(`Development asset clock offset: ${offset} ms`), "server accepted offset");
-    console.log(`CLOCK day ${days}: ${offset} ms; restart dropped in-memory leases`);
 }
 
 async function removeCharacter(id) {
@@ -202,6 +211,17 @@ async function removeUnpinnedSnapshots() {
     }
     assert((await api("/api/backups")).items.every((snapshot) => snapshot.pinned));
     console.log(`SNAPSHOTS removed unpinned: ${JSON.stringify(removed)}`);
+}
+
+/**
+ * Deletes the chat history's backups of deleted chats through Storage and answers how many there were. A
+ * character's delete backs up each of its chats, and a backup keeps the character's images and the inlays the
+ * chat names.
+ */
+async function deleteBackups() {
+    const { deleteNotConnected, deleteNotConnectedConfirm } = pageText.chatHistory.panel;
+    const route = "/api/chat-history/delete";
+    return (await panelRequest(button(deleteNotConnected), "POST", route, deleteNotConnectedConfirm)).captures;
 }
 
 async function loadImage(id) {
@@ -458,17 +478,22 @@ try {
         return { owner, referenced: report.referenced.count };
     });
 
-    await runCase("d: youth, orphan grace, and orphan removal through Storage", async () => {
+    await runCase("d: a backup's hold, youth, orphan grace, and orphan removal through Storage", async () => {
         await removeCharacter(fixture.a);
         await removeUnpinnedSnapshots();
+        // Whoever read or wrote the inlay within the hour (this check, A's open chat) still claims it.
+        await restart();
         let report = await scan();
         assert.equal(report.unreferenced.count, 0, "young A image is referenced, not unreferenced");
         assert.equal(report.unreferenced.pastGrace.count, 0);
+        assert.equal(report.orphanInlays.count, 0, "the backup of A's chat holds the inlay");
+        assert.equal(await deleteBackups(), 1, "A's chat was backed up");
+        report = await scan();
         assert.equal(report.orphanInlays.count, 1);
         const orphanSince = report.orphanInlays.records[0].since;
         assert.equal(report.orphanInlays.records[0].id, fixture.inlay);
         assert(orphanSince + GRACE > report.generatedAt, "orphan is not yet deletable");
-        assert(await button("Delete selected assets").isDisabled());
+        assert(await button(text.deleteAssets).isDisabled());
         assert(await exists(assetFile(fixture.profile.key)));
         console.log("OBSERVE day 0: A image young/referenced; orphan inlay listed but within grace");
         await advance(8);
@@ -481,10 +506,10 @@ try {
         assert(orphanSince + GRACE <= report.generatedAt, "orphan past grace");
         await panel.locator(`input[value="${fixture.inlay}"]`).check();
         const removed = await panelRequest(
-            button("Delete selected inlay records"),
+            button(text.deleteInlays),
             "POST",
             "/api/assets/sweep",
-            "Delete 1 selected orphan inlay records?",
+            text.deleteInlaysConfirm(1),
         );
         assert.deepEqual(removed.removedInlays, [fixture.inlay]);
         assert.deepEqual(removed.deleted, []);
@@ -535,14 +560,14 @@ try {
         }
         await panel
             .locator('[data-storage-cleanup-list="assets"]')
-            .getByRole("button", { name: "Select all", exact: true })
+            .getByRole("button", { name: pageText.cleanup.selectAll, exact: true })
             .click();
         const expectedBytes = fixture.profile.bytes.length + fixture.media.bytes.length;
         const removed = await panelRequest(
-            button("Delete selected assets"),
+            button(text.deleteAssets),
             "POST",
             "/api/assets/sweep",
-            `Delete 2 selected asset files (${expectedBytes} B)?`,
+            text.deleteConfirm(2, `${expectedBytes} B`),
         );
         assert.deepEqual(removed.deleted.sort(), [fixture.profile.key, fixture.media.key].sort());
         assert.equal(removed.freedBytes, expectedBytes);
@@ -579,22 +604,22 @@ try {
     await runCase("f: pinned snapshot holds C, restores its bytes, and releases the last root", async () => {
         await panelReady();
         let label = "Lifecycle pinned C";
-        await panel.getByRole("textbox", { name: "Optional snapshot label", exact: true }).fill(label);
-        const taken = await panelRequest(button("Take snapshot"), "POST", "/api/backups/snapshot");
+        await panel.getByRole("textbox", { name: text.optionalLabel, exact: true }).fill(label);
+        const taken = await panelRequest(button(text.takeSnapshot), "POST", "/api/backups/snapshot");
         const id = taken.snapshot.id;
         await panelReady();
         await panelRequest(
-            snapshotRow(label).getByRole("button", { name: "Pin", exact: true }),
+            snapshotRow(label).getByRole("button", { name: text.pin, exact: true }),
             "PATCH",
             `/api/backups/${id}`,
         );
         await panelReady();
-        await snapshotRow(label).getByRole("button", { name: "Snapshot actions", exact: true }).click();
-        await snapshotRow(label).getByRole("button", { name: "Edit label", exact: true }).click();
+        await snapshotRow(label).getByRole("button", { name: pageText.snapshots.actions, exact: true }).click();
+        await snapshotRow(label).getByRole("button", { name: pageText.snapshots.editLabel, exact: true }).click();
         const newLabel = "Lifecycle retained C";
-        await snapshotRow(label).getByRole("textbox", { name: "Label", exact: true }).fill(newLabel);
+        await snapshotRow(label).getByRole("textbox", { name: text.snapshotLabel, exact: true }).fill(newLabel);
         await panelRequest(
-            snapshotRow(label).getByRole("button", { name: "Save", exact: true }),
+            snapshotRow(label).getByRole("button", { name: text.save, exact: true }),
             "PATCH",
             `/api/backups/${id}`,
         );
@@ -602,8 +627,9 @@ try {
         assert.equal((await api("/api/backups")).items.find((item) => item.id === id).pinned, true);
         await removeCharacter(fixture.c);
         await removeUnpinnedSnapshots();
-        // Old browser renders can lease C even after deletion. A restart removes those leases so
-        // the snapshot's exclusive heldBytes, not recent use, proves what is keeping the file alive.
+        // Old browser renders can lease C even after deletion. Without its chat's backup and, after a
+        // restart, those leases, the snapshot's exclusive heldBytes proves what is keeping the file alive.
+        assert.equal(await deleteBackups(), 1, "C's chat was backed up");
         await advance(24);
         let report = await scan();
         assert.equal(report.unreferenced.count, 0);
@@ -613,21 +639,21 @@ try {
         assert.equal(held.heldBytes, fixture.third.bytes.length);
         assert.equal(await snapshotRow(label).getByText(`${held.heldBytes} B`, { exact: true }).count(), 1);
         assert.deepEqual(await readFile(assetFile(fixture.third.key)), fixture.third.bytes);
-        await snapshotRow(label).getByRole("button", { name: "Snapshot actions", exact: true }).click();
+        await snapshotRow(label).getByRole("button", { name: pageText.snapshots.actions, exact: true }).click();
         await panelRequest(
-            snapshotRow(label).getByRole("button", { name: "Restore", exact: true }),
+            snapshotRow(label).getByRole("button", { name: text.restore, exact: true }),
             "POST",
             `/api/backups/${id}/restore`,
-            /Restore the resource snapshot from/,
+            text.restoreConfirm("\n"),
         );
-        await page.getByText("Resource snapshot restored. The app will reload.", { exact: true }).waitFor();
+        await page.getByText(text.restored, { exact: true }).waitFor();
         // The epoch change opens the app's terminal restore notice above the panel's success alert.
         // Only that notice's OK acknowledges the restore and lets the normal reload proceed.
         await Promise.all([
             page.waitForEvent("domcontentloaded"),
             page
                 .getByRole("dialog", {
-                    name: "The server data was restored from a backup. The app will reload.",
+                    name: languageEnglish.resourceRestored,
                     exact: true,
                 })
                 .getByRole("button", { name: "OK", exact: true })
@@ -640,18 +666,19 @@ try {
         assert.deepEqual(await readFile(assetFile(fixture.third.key)), fixture.third.bytes);
         await openStorage();
         await removeCharacter(fixture.c);
+        assert.equal(await deleteBackups(), 1, "the restored C's chat was backed up");
         await panelRequest(
-            snapshotRow(label).getByRole("button", { name: "Unpin", exact: true }),
+            snapshotRow(label).getByRole("button", { name: text.unpin, exact: true }),
             "PATCH",
             `/api/backups/${id}`,
         );
         await panelReady();
-        await snapshotRow(label).getByRole("button", { name: "Snapshot actions", exact: true }).click();
+        await snapshotRow(label).getByRole("button", { name: pageText.snapshots.actions, exact: true }).click();
         await panelRequest(
-            snapshotRow(label).getByRole("button", { name: "Delete", exact: true }),
+            snapshotRow(label).getByRole("button", { name: text.deleteSnapshot, exact: true }),
             "DELETE",
             `/api/backups/${id}`,
-            /Delete the resource snapshot from/,
+            text.deleteSnapshotConfirm("\n"),
         );
         await panelReady();
         await removeUnpinnedSnapshots();

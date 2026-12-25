@@ -63,11 +63,14 @@ Run these `util/playwright/` scripts separately from the gate. Use disposable da
 
 - Against the dev stack: `checkLiveUpdates.mjs`, `checkCredentialTraffic.mjs`, `checkLlmTransport.mjs`,
   `checkStreamingModes.mjs`, `checkServerTransform.mjs`, `checkMcpFixes.mjs`, `checkDurableDrafts.mjs`,
-  `checkAssetLifecycle.mjs` (asset sweep via the dev clock offset), `checkBootCache.mjs`, `checkServerRestartRaces.mjs`,
-  and, with real v3 plugins under `offline.sh`, `checkJobProtocol.mjs`, `checkJobHandoff.mjs` (two tabs hand a job off)
-  and `checkChatInstances.mjs` ([chat instances](../reports/measurements/client/chat-instances-2026-11-25.md)).
+  `checkAssetLifecycle.mjs` (asset sweep and a deleted chat's backup, via the dev clock offset), `checkBootCache.mjs`,
+  `checkServerRestartRaces.mjs`, and, with real v3 plugins under `offline.sh`, `checkJobProtocol.mjs`,
+  `checkJobHandoff.mjs` (two tabs hand a job off) and `checkChatInstances.mjs`
+  ([chat instances](../reports/measurements/client/chat-instances-2026-11-25.md)).
 - `util/playwright/checkHeadlessHost.mjs` drives the [persistent host](build-test-platforms.md#headless-host) under
   `offline.sh`. The sender uses `?safe=plugins` so only the host runs the plugin.
+- Take the texts a check looks for from the app, as `checkAssetLifecycle.mjs` (`src/lang/en.ts`) and
+  `checkJobHandoff.mjs` (the page's `language`) do. A copied text goes stale with the next rewording.
 - `checkJobProtocol.mjs` reports unexpected main-frame document replacements (`HARNESS`). It retries once (`RERUN`) only
   for a destroyed execution context or detached frame when Vite logged a dependency reload between a participating
   client's last completed open and that client's unexpected navigation. Assertions and page errors remain fatal.
