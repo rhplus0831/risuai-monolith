@@ -1827,6 +1827,44 @@ describe("the request observer", () => {
     });
 });
 
+it.each([{ streaming: false }, { streaming: true }])(
+    "prices what a Claude request wrote to the one-hour cache as such a write (streaming=$streaming)",
+    async ({ streaming }) => {
+        const records = makeRecords({ preset: { aiModel: "claude-sonnet-4-5-20250929" } });
+        records.providers = normalizeProviders({ useStreaming: streaming, claude1HourCaching: true });
+        const usage = {
+            input_tokens: 1_000,
+            cache_read_input_tokens: 0,
+            cache_creation_input_tokens: 20_000,
+            cache_creation: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 20_000 },
+        };
+        const { registry } = harness(records, () =>
+            streaming
+                ? sse(
+                      [
+                          { type: "message_start", message: { usage: { ...usage, output_tokens: 1 } } },
+                          { type: "content_block_delta", delta: { type: "text_delta", text: "ok" } },
+                          { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 100 } },
+                          { type: "message_stop" },
+                      ].map((event) => JSON.stringify(event)),
+                  )
+                : json({ content: [{ type: "text", text: "ok" }], usage: { ...usage, output_tokens: 100 } }),
+        );
+        const answer = await registry.runInJob(jobSpec(records, { streaming }).spec);
+        expect(answer.type === "streaming" ? await collectStreamingText(answer.result) : answer.result).toBe("ok");
+        // Per million tokens: 3 dollars for input, 6 for the write, 15 for output.
+        expect(answer.request?.cost?.()).toEqual({
+            totalUsd: 0.1245,
+            inputUsd: 0.003,
+            cacheReadUsd: 0,
+            cacheWriteUsd: 0.12,
+            outputUsd: 0.0015,
+            pricingSource: "catalog",
+        });
+        await registry.dispose();
+    },
+);
+
 describe("Custom API connection prices", () => {
     // A request prices its usage with the Custom API (`reverse_proxy`) connection prices of the
     // settings it runs on (`reverseProxyProfilePrices`), keyed by `profileId`: the job's reply reads

@@ -14,6 +14,8 @@ export interface MessageTokenUsage {
     uncachedInputTokens: number;
     cacheReadTokens: number;
     cacheWriteTokens?: number;
+    /** The part of `cacheWriteTokens` that went to Claude's one-hour cache, which costs more than the five-minute one. */
+    cacheWrite1hTokens?: number;
     outputTokens: number;
     reasoningTokens?: number;
     totalTokens: number;
@@ -114,6 +116,8 @@ export function parseAnthropicUsage(raw: unknown): MessageTokenUsage | null {
     const cacheReadCount = nonNegativeInt(raw.cache_read_input_tokens);
     const cacheRead = cacheReadCount ?? 0;
     const cacheWrite = nonNegativeInt(raw.cache_creation_input_tokens) ?? 0;
+    const byLifetime = isPlainObject(raw.cache_creation) ? raw.cache_creation : {};
+    const cacheWrite1h = Math.min(cacheWrite, nonNegativeInt(byLifetime.ephemeral_1h_input_tokens) ?? 0);
     const outputTokens = nonNegativeInt(raw.output_tokens) ?? 0;
 
     if (baseInput === undefined && cacheRead === 0 && cacheWrite === 0 && outputTokens === 0) {
@@ -127,6 +131,7 @@ export function parseAnthropicUsage(raw: unknown): MessageTokenUsage | null {
         uncachedInputTokens,
         cacheReadTokens: cacheRead,
         ...(cacheWrite > 0 ? { cacheWriteTokens: cacheWrite } : {}),
+        ...(cacheWrite1h > 0 ? { cacheWrite1hTokens: cacheWrite1h } : {}),
         outputTokens,
         totalTokens: inputTokens + outputTokens,
         calls: 1,
@@ -197,6 +202,7 @@ export function mergeTokenUsages(usages: readonly MessageTokenUsage[]): MessageT
     let uncachedInputTokens = 0;
     let cacheReadTokens = 0;
     let cacheWriteTokens = 0;
+    let cacheWrite1hTokens = 0;
     let outputTokens = 0;
     let reasoningTokens = 0;
     let totalTokens = 0;
@@ -211,6 +217,7 @@ export function mergeTokenUsages(usages: readonly MessageTokenUsage[]): MessageT
         uncachedInputTokens += u.uncachedInputTokens;
         cacheReadTokens += u.cacheReadTokens;
         cacheWriteTokens += u.cacheWriteTokens ?? 0;
+        cacheWrite1hTokens += u.cacheWrite1hTokens ?? 0;
         outputTokens += u.outputTokens;
         reasoningTokens += u.reasoningTokens ?? 0;
         totalTokens += u.totalTokens;
@@ -229,6 +236,7 @@ export function mergeTokenUsages(usages: readonly MessageTokenUsage[]): MessageT
         uncachedInputTokens,
         cacheReadTokens,
         ...(cacheWriteTokens > 0 ? { cacheWriteTokens } : {}),
+        ...(cacheWrite1hTokens > 0 ? { cacheWrite1hTokens } : {}),
         outputTokens,
         ...(reasoningTokens > 0 ? { reasoningTokens } : {}),
         totalTokens,
@@ -298,6 +306,7 @@ export function isMessageTokenUsage(value: unknown): value is MessageTokenUsage 
         fin("uncachedInputTokens") &&
         fin("cacheReadTokens") &&
         optFin("cacheWriteTokens") &&
+        optFin("cacheWrite1hTokens") &&
         fin("outputTokens") &&
         optFin("reasoningTokens") &&
         fin("totalTokens") &&

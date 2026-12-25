@@ -275,6 +275,44 @@ describe("shared/llm/pricing", () => {
         }
     });
 
+    it("charges twice the input price for a write to Claude's one-hour cache, in one request and over tool rounds", () => {
+        /** An answer that wrote this many million tokens to the two caches. */
+        const wrote = (fiveMinutes: number, oneHour: number) =>
+            parseAnthropicUsage({
+                input_tokens: 0,
+                output_tokens: 0,
+                cache_creation_input_tokens: (fiveMinutes + oneHour) * 1_000_000,
+                cache_creation: {
+                    ephemeral_5m_input_tokens: fiveMinutes * 1_000_000,
+                    ephemeral_1h_input_tokens: oneHour * 1_000_000,
+                },
+            })!;
+        // The page above: 5-minute cache write, 1-hour cache write.
+        for (const [model, short, long] of [
+            ["claude-opus-5", 6.25, 10],
+            ["anthropic.claude-opus-4-6-v1", 6.25, 10],
+            ["claude-opus-4-1-20250805", 18.75, 30],
+            ["claude-sonnet-4-6", 3.75, 6],
+            ["claude-haiku-4-5-20251001", 1.25, 2],
+        ] as const) {
+            const cost = (usage: MessageTokenUsage) => calculateGenerationCost(model, usage)?.totalUsd;
+            expect(cost(wrote(1, 0)), model).toBe(short);
+            expect(cost(wrote(0, 1)), model).toBe(long);
+            expect(cost(wrote(1, 1)), model).toBe(short + long);
+            expect(cost(mergeTokenUsages([wrote(1, 0), wrote(0, 1), wrote(0, 1)])!), model).toBe(short + 2 * long);
+            // A server that does not name the lifetime, and usage stored before it was kept.
+            const unnamed = parseAnthropicUsage({ input_tokens: 0, cache_creation_input_tokens: 1_000_000 })!;
+            expect(cost(unnamed), model).toBe(short);
+        }
+
+        // The price that a person typed for cache writes holds for all of them.
+        const rates = { inputPerMillion: 3, cacheReadPerMillion: 0.3, outputPerMillion: 15 };
+        const typed = { customOverrides: { reverse_proxy: { ...rates, cacheWritePerMillion: 4 } } };
+        expect(calculateGenerationCost("reverse_proxy", wrote(1, 1), typed)?.totalUsd).toBe(8);
+        const untyped = { customOverrides: { reverse_proxy: rates } };
+        expect(calculateGenerationCost("reverse_proxy", wrote(1, 1), untyped)?.totalUsd).toBe(6);
+    });
+
     it("prefers provider-reported cost for catalog/unpriced models while custom overrides take precedence over providerCostUsd", () => {
         const usage = parseOpenAIUsage({
             prompt_tokens: 1_000,

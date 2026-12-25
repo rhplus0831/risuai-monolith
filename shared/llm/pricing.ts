@@ -517,7 +517,11 @@ export function calculateGenerationCost(
     const inputUsd = (usage.uncachedInputTokens / 1_000_000) * inputRate;
     const cacheReadUsd = (usage.cacheReadTokens / 1_000_000) * cacheReadRate;
     const cacheWriteTokens = usage.cacheWriteTokens ?? 0;
-    const cacheWriteUsd = cacheWriteTokens > 0 ? (cacheWriteTokens / 1_000_000) * cacheWriteRate : 0;
+    // The catalogue holds Claude's five-minute rate. A write for one hour costs twice the input price on every model.
+    const hourTokens = Math.min(cacheWriteTokens, usage.cacheWrite1hTokens ?? 0);
+    const hourRate = source === "catalog" && rates.cacheWritePerMillion !== undefined ? 2 * inputRate : cacheWriteRate;
+    const cacheWriteUsd =
+        ((cacheWriteTokens - hourTokens) / 1_000_000) * cacheWriteRate + (hourTokens / 1_000_000) * hourRate;
     const billedOutputTokens = usage.outputTokens + (usage.reasoningTokens ?? 0);
     const outputUsd = (billedOutputTokens / 1_000_000) * outputRate;
     const computedTotal = inputUsd + cacheReadUsd + cacheWriteUsd + outputUsd;
