@@ -65,8 +65,9 @@
   `unseen`), and the notice offers it. The app's own writes (a failed send put back, a closed screen's text, the rest of
   a landed send) do the same to another tab's newer draft. Otherwise the later write of two open tabs wins.
 - Back from Settings, the box takes what another window wrote over its stored text, or empties if that window sent or
-  cleared it. Text typed here becomes a recovery draft first (`fileTyped`), unless that window went on with it, the list
-  has it already, or a user message added since the screen closed is this text or begins with it (`isSentText`).
+  cleared it. Text typed or put back here becomes a recovery draft first (`fileTyped`), unless it was that window's own
+  (`theirs`), that window went on with it, the list has it already, or a user message added since the screen closed is
+  this text or begins with it (`isSentText`).
 - When `restore` finds a failed send landed, only what it sent goes (`besideSent`). `state` on an editable row marks a
   send put back whole and unchanged since, so an unchanged original does not come back.
 - `putComposer` with `takeOver` clears the page's own copies of that hand-off (`handoffs`, a displaced one in

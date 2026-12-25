@@ -1,8 +1,9 @@
 import { IDBDatabase } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ComposerRecovery, ComposerValue } from "../storage/draftJournal";
 import { installFlatDatabaseWithChats } from "../storage/tests/installFlatDatabase";
 import { acceptRemoteChat, forgetCharacter, seedChats } from "../storage/chatStore.svelte";
-import { createComposer } from "./composerDrafts.svelte";
+import { createComposer, restoreComposerDraft } from "./composerDrafts.svelte";
 import * as chatStore from "../storage/chatStore.svelte";
 import * as draftJournals from "../storage/draftJournal";
 import * as resourceSync from "../storage/resourceSync.svelte";
@@ -130,6 +131,22 @@ describe("durable composers", () => {
         describe("beside another window", () => {
             const first = "First sentence.";
             const more = "First sentence. And a second one.";
+            const notes = "{{file::notes.txt::Buy milk}}";
+            /** An original in the translation box, with a text file behind its translation. */
+            const withFile = {
+                input: `Its translation${notes}`,
+                translate: first,
+                pair: { fileTagsLength: notes.length, language: "ko" },
+            };
+            /** Fills the boxes, and links them as their translation did. */
+            function fill(value: ReturnType<typeof createComposer>, { pair, ...text }: Partial<ComposerValue>) {
+                Object.assign(value, text);
+                value.reverseDrafts.clear();
+                if (!pair) return;
+                const { input: destination, translate: source } = value;
+                const fileTags = destination.slice(destination.length - pair.fileTagsLength);
+                value.reverseDrafts.set(a, { source, destination, fileTags, language: pair.language });
+            }
             /**
              * A closed screen whose text is stored, and another window that shows the same text. That one opens
              * before the screen closes: in this test both share the page's memory.
@@ -201,7 +218,7 @@ describe("durable composers", () => {
             }
 
             const picture = "{{inlayed::picture}}";
-            it.each<[string, object, Parameters<ReturnType<typeof holdChat>>[0] | null, boolean]>([
+            it.each<[string, Partial<ComposerValue>, Parameters<ReturnType<typeof holdChat>>[0] | null, boolean]>([
                 [
                     "sent its own text over it",
                     { input: first },
@@ -221,13 +238,37 @@ describe("durable composers", () => {
                     { data: "Another translation", translation: { text: more } },
                     false,
                 ],
+                [
+                    "sent it with its text file in another translation",
+                    withFile,
+                    { data: `Another translation${notes}`, translation: { text: first + notes } },
+                    false,
+                ],
+                [
+                    "sent it without its text file",
+                    withFile,
+                    { data: "Another translation", translation: { text: first } },
+                    true,
+                ],
+                [
+                    "sent only what the translation here shows of it",
+                    { input: "Its translation", translate: more, pair: { fileTagsLength: 0 } },
+                    { data: "Its translation", translation: { text: first } },
+                    true,
+                ],
                 ["sent its own while it had no translation", { translate: first }, { data: "Written there" }, true],
                 ["sent it from the Draft box", { input: "Original", draft: first }, { data: first }, false],
                 ["sent only what was beside the Draft box", { input: first, draft: "Draft" }, { data: first }, true],
+                [
+                    "sent another Draft of the same original",
+                    { input: "Original", draft: first },
+                    { data: "Another Draft", translation: { text: "Original" } },
+                    true,
+                ],
             ])("tells what became of text typed here when the other window %s", async (_, text, sent, filed) => {
                 const arrive = holdChat("Sent long ago", first, "Hello");
                 const closed = screen();
-                const other = await closeBesideAnother(closed, () => void Object.assign(closed.value, text));
+                const other = await closeBesideAnother(closed, () => fill(closed.value, text));
                 if (sent) arrive(sent);
                 const entry = { createdAt: T0, value: { input: "", translate: "", files: [], ...text } };
                 expect(await comeBack(other)).toMatchObject(filed ? [entry] : []);
@@ -266,14 +307,14 @@ describe("durable composers", () => {
                 expect(await drive(journal.listDrafts())).toEqual([]);
             });
 
-            it("files nothing that was only shown here when the other window sent its own text", async () => {
+            it("files text that was put back here when the other window sent its own", async () => {
                 const arrive = holdChat();
                 await drive(journal.putComposer(a, { input: first, translate: "", files: [] }));
                 const closed = screen();
                 await open(closed.value, a);
                 const other = await closeBesideAnother(closed, () => {});
                 arrive({ data: "Written there" });
-                expect(await comeBack(other)).toEqual([]);
+                expect(await comeBack(other)).toMatchObject([{ createdAt: T0, value: { input: first } }]);
             });
 
             it("files nothing that the other window sent before it wrote its next text", async () => {
@@ -388,26 +429,59 @@ describe("durable composers", () => {
                 },
             );
 
+            /** The other window leaves `text`. The person comes back here, does `act` with the box and leaves again. */
+            async function visit(
+                other: ReturnType<typeof createComposer>,
+                text: string,
+                act = async (_: typeof other) => {},
+            ) {
+                now += HOUR;
+                other.input = text;
+                await drive(other.flush());
+                const { value: next } = screen();
+                await open(next, a);
+                expect(next.input).toBe(text);
+                await act(next);
+                next.destroy();
+                await settle();
+            }
+
             it("files the text typed here before the box takes one of the other window's own", async () => {
                 const refreshed = vi.spyOn(recoveryDrafts, "refresh").mockResolvedValue();
                 const { value: other } = await closeBesideAnother();
-                const visit = async (text: string) => {
-                    now += HOUR;
-                    other.input = text;
-                    await drive(other.flush());
-                    const { value: next } = screen();
-                    await open(next, a);
-                    expect(next.input).toBe(text);
-                    next.destroy();
-                    await settle();
-                };
-                await visit("Written there");
+                await visit(other, "Written there");
                 expect(refreshed).toHaveBeenCalled();
                 const filed = [{ createdAt: T0, value: { input: first } }];
                 expect(await drive(journal.listDrafts())).toMatchObject(filed);
-                // The box now holds text that was not typed here.
-                await visit("Rewritten there");
+                // The box now holds text that was not typed here, also after a visit that changed nothing.
+                await visit(other, "Written there");
+                await visit(other, "Rewritten there");
                 expect(await drive(journal.listDrafts())).toMatchObject(filed);
+                await visit(other, "Rewritten there", async (box) => void (box.input += " And here."));
+                await visit(other, "Written once more there");
+                expect(await drive(journal.listDrafts())).toMatchObject([
+                    ...filed,
+                    { value: { input: "Rewritten there And here." } },
+                ]);
+            });
+
+            it("files text that Apply brought back once the other window had cleared its own", async () => {
+                vi.spyOn(recoveryDrafts, "refresh").mockResolvedValue();
+                vi.spyOn(draftJournals, "pageDraftJournal").mockReturnValue(journal);
+                holdChat();
+                const { value: other } = await closeBesideAnother();
+                await visit(other, "Written there");
+                await visit(other, "", async (box) => {
+                    const [entry] = await drive(journal.listDrafts());
+                    // Apply takes a box of its own page.
+                    other.switchTo(b);
+                    expect(await drive(restoreComposerDraft(entry as ComposerRecovery))).toBe(true);
+                    other.switchTo(a);
+                    expect(box.input).toBe(first);
+                    expect(await drive(journal.listDrafts())).toEqual([]);
+                });
+                await visit(other, "Rewritten there");
+                expect(await drive(journal.listDrafts())).toMatchObject([{ value: { input: first } }]);
             });
 
             it("files the text typed here also when it was typed over two days ago", async () => {
@@ -420,22 +494,80 @@ describe("durable composers", () => {
                 expect(await drive(journal.listDrafts())).toMatchObject([{ createdAt: now, value: { input: first } }]);
             });
 
-            it.each(["was only shown here", "is the same there"])("files nothing when the text %s", async (reason) => {
-                const closed = screen();
-                if (reason === "was only shown here") {
-                    await drive(journal.putComposer(a, { input: first, translate: "", files: [] }));
+            it.each(["after a reload", "after its send failed on a visit to Settings"])(
+                "files text that was put back here %s before the box takes the other window's own",
+                async (cause) => {
+                    vi.spyOn(recoveryDrafts, "refresh").mockResolvedValue();
+                    if (cause === "after a reload")
+                        await drive(journal.putComposer(a, { input: first, translate: "", files: [] }));
+                    else {
+                        const sent = screen();
+                        const { userMessageId } = send(sent, first);
+                        sent.value.destroy();
+                        await settle();
+                        sent.value.settleSend(a, userMessageId, false);
+                    }
+                    const closed = screen();
                     await open(closed.value, a);
+                    expect(closed.value.input).toBe(first);
+                    const { value: other } = await closeBesideAnother(closed, () => {});
+                    other.input = "Written there";
+                    await drive(other.flush());
+                    const { value: next } = screen();
+                    await open(next, a);
+                    expect(next.input).toBe("Written there");
+                    expect(await drive(journal.listDrafts())).toMatchObject([{ value: { input: first } }]);
+                },
+            );
+
+            it("files nothing when the text is the same there", async () => {
+                const { value: other } = await closeBesideAnother();
+                for (const text of ["Written there", first]) {
+                    other.input = text;
+                    await drive(other.flush());
                 }
-                const type = () => void (reason === "is the same there" && (closed.value.input = first));
-                const { value: other } = await closeBesideAnother(closed, type);
-                other.input = "Written there";
-                await drive(other.flush());
-                if (reason === "is the same there") other.input = first;
+                const { value: next } = screen();
+                await open(next, a);
+                expect(next.input).toBe(first);
+                expect(await drive(journal.listDrafts())).toEqual([]);
+            });
+
+            const original = { input: "Its translation", translate: first };
+            const typed = { input: first, translate: "Its translation" };
+            const longer = { input: "Another translation", translate: more };
+            it.each<[string, string, Partial<ComposerValue>, object]>([
+                ["nothing", "the original", { ...original, pair: { fileTagsLength: 0, language: "ko" } }, longer],
+                [
+                    "nothing",
+                    "the original that has no translation yet",
+                    { ...original, pair: { fileTagsLength: 0 } },
+                    longer,
+                ],
+                ["nothing", "the original and its text file", withFile, { ...longer, input: longer.input + notes }],
+                ["nothing", "the main box", typed, { input: more, translate: "Another translation" }],
+                ["the text", "the original without its text file", withFile, longer],
+                [
+                    "the text",
+                    "the translation of the original",
+                    { ...original, pair: { fileTagsLength: 0, language: "ko" } },
+                    { input: "Its translation, longer" },
+                ],
+                [
+                    "the text",
+                    "the translation of the main box",
+                    { ...typed, pair: { fileTagsLength: 0, language: "" } },
+                    { input: "Another text", translate: "Its translation, longer" },
+                ],
+            ])("files %s when the other window went on with %s", async (files, _, here, there) => {
+                vi.spyOn(recoveryDrafts, "refresh").mockResolvedValue();
+                const closed = screen();
+                const { value: other } = await closeBesideAnother(closed, () => fill(closed.value, here));
+                Object.assign(other, { translate: "" }, there);
                 await drive(other.flush());
                 const { value: next } = screen();
                 await open(next, a);
-                expect(next.input).toBe(other.input);
-                expect(await drive(journal.listDrafts())).toEqual([]);
+                expect(boxes(next)).toEqual(boxes(other));
+                expect(await drive(journal.listDrafts())).toMatchObject(files === "nothing" ? [] : [{ value: here }]);
             });
 
             it.each([

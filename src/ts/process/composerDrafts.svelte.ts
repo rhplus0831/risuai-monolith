@@ -141,20 +141,33 @@ function leftBySend(value: ComposerValue): ComposerValue {
     // The main box went with its send, and so did its original. One typed since has no translation yet.
     return pair.language === undefined ? { ...rest, pair: { fileTagsLength: 0 } } : { ...rest, translate: "" };
 }
+/** The boxes that hold the text itself. The other one holds its translation, which more text changes from the start. */
+function typedBoxes({ input, pair }: ComposerValue): readonly ("input" | "translate")[] {
+    if (!pair) return input ? ["input"] : ["translate"];
+    // Without a language the pair may only hold a text file of the main box.
+    return pair.language === "" ? ["input", "translate"] : ["translate"];
+}
 /** Whether another window went on with this text, so that taking its version loses nothing. */
 const goesOnWith = (later: ComposerValue, text: ComposerValue) =>
-    later.input.startsWith(text.input) &&
+    typedBoxes(text).every((box) => later[box].startsWith(text[box])) &&
+    later.input.includes(fileTagsOf(text)) &&
     (later.draft ?? "").startsWith(text.draft ?? "") &&
-    later.translate.startsWith(text.translate) &&
     text.files.every((id) => later.files.includes(id));
 /** Whether a user message is this text as a window sent it, or goes on with it. A translated one names its original. */
 function isSentText({ role, data, translation }: DeepReadonly<Message>, text: ComposerValue): boolean {
-    const [sent, original] = text.draft ? [text.draft, text.input] : [text.input || text.translate, text.translate];
-    const files = inlayClaimIds({ input: data });
+    const { input, draft, translate, files, pair } = text;
+    // Without a language the main box still shows the translation of an earlier text.
+    const main = pair && pair.language === undefined ? "" : input;
+    // A Draft may have been edited, so it does not count as sent with what it was made from.
+    const [sent, original] = draft ? [draft, ""] : [main || translate, translate];
+    const sentFiles = inlayClaimIds({ input: data });
     return (
         role === "user" &&
-        text.files.every((id) => files.has(id)) &&
-        (data.startsWith(sent) || (original !== "" && !!translation?.text.startsWith(original)))
+        files.every((id) => sentFiles.has(id)) &&
+        (data.startsWith(sent) ||
+            (original !== "" &&
+                !!translation?.text.startsWith(original) &&
+                translation.text.includes(fileTagsOf(text))))
     );
 }
 const composers = new Set<{
@@ -172,6 +185,8 @@ type KeptDraft = {
     value: ComposerValue;
     match?: ComposerMatch;
     untouched: boolean;
+    /** Another window wrote this text while the page was open: it is that window's to keep. */
+    theirs: boolean;
     /** Whether the journal holds this text too; otherwise it is lost with the page. */
     saved: boolean;
     /** The row that held it when the screen closed. If there was one, the journal decides on return. */
@@ -308,6 +323,8 @@ export function createComposer({
     const writerVersions = new Map<string, number>();
     // Chats whose restored text the user has not edited: rewriting its row must not count as an edit.
     const untouched = new Set<string>();
+    // Chats whose text came from another window's row while this page was open (`replaceTaken`), unedited here.
+    const theirs = new Set<string>();
     // Chats whose row may hold a draft not shown here: one `restore` still checks, or another tab's written
     // since the text that the app itself writes now. The next write must not replace it.
     const unshown = new Set<string>();
@@ -434,6 +451,7 @@ export function createComposer({
         if (key === null) return;
         edits.set(key, version(key) + 1);
         untouched.delete(key);
+        theirs.delete(key);
         ownDraft(key);
         schedule(key);
     }
@@ -503,6 +521,7 @@ export function createComposer({
     function reclaim(key: string, left: KeptDraft) {
         if (left.match) observed.set(key, left.match);
         if (left.untouched) untouched.add(key);
+        if (left.theirs) theirs.add(key);
         if (left.value.state) rememberPutBack(key, left.value);
         adoptSend(key, left.value);
         reclaimed.set(key, left);
@@ -860,7 +879,7 @@ export function createComposer({
         checks: RestoreChecks,
         current: () => boolean,
     ): Promise<boolean> {
-        if (left.untouched || (row !== "gone" && goesOnWith(row, left.value))) return true;
+        if (left.theirs || (row !== "gone" && goesOnWith(row, left.value))) return true;
         const text = await unsentText(key, left, checks);
         if (!text) return true;
         // The other window's own write may have moved it there already.
@@ -898,7 +917,8 @@ export function createComposer({
         ownDraft(key);
         untouched.add(key);
         textChanged(key);
-        if (!value) return;
+        if (!value) return void theirs.delete(key);
+        theirs.add(key);
         linkBoxes(key, value);
         remember(key, value);
         unshown.delete(key);
@@ -950,6 +970,7 @@ export function createComposer({
             lastWritten.delete(candidate);
             observed.delete(candidate);
             untouched.delete(candidate);
+            theirs.delete(candidate);
             unshown.delete(candidate);
             putBack.delete(candidate);
             reclaimed.delete(candidate);
@@ -1027,6 +1048,7 @@ export function createComposer({
                 value: sending.get(key)?.has(value.userMessageId!) ? draft : value,
                 match: observed.get(key),
                 untouched: untouched.has(key),
+                theirs: theirs.has(key),
                 saved: !dirty.has(key),
                 seen: chat && new Set(chat.message.map((message) => message.chatId)),
                 release: () => releaseDraft(key),
