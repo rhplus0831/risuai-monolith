@@ -805,6 +805,18 @@ describe("chat text of a tab that is behind another device", () => {
             }),
     );
 
+    it("saves a change both devices made, and the message sent beside it, without a word", () =>
+        withRecoveredChanges(async ({ fake, sync, chat, drafts }) => {
+            saveElsewhere(fake, { note: "Ours" });
+            chat.setChatMeta(refK, { note: "Ours" });
+            chat.appendMessage(refK, m("n", "Sent along"));
+            expect(await sync.flushResources()).toEqual({ discarded: [], refused: [] });
+            expect(stored(fake).note).toBe("Ours");
+            expect(fake.texts("c", "k")).toEqual(["A", "B", "C", "Sent along"]);
+            expect(alerts.normal).not.toHaveBeenCalled();
+            expect(await drafts()).toEqual([]);
+        }));
+
     it("keeps a memo the other device rewrote, and Apply then changes that memo alone", () => {
         const memo = (text: string) => ({ text, createdAt: 1, updatedAt: 1 });
         return withRecoveredChanges(
@@ -1137,6 +1149,24 @@ describe("HypaV3 memory of a tab that is behind another device", () => {
             });
             expect(stored(fake).hypaV3Data).toEqual(corrected);
             expect(await drafts()).toEqual([memoryDraft]);
+        }, open));
+
+    it("finishes with a refused list once the chat holds it, as after the same edit made again by hand", () =>
+        withRecoveredChanges(async ({ fake, sync, chat, drafts }) => {
+            saveElsewhere(fake, { hypaV3Data: memory(summary("One, corrected there"), second) });
+            const mine = memory(summary("One, corrected here"), second);
+            chat.setChatMeta(refK, { hypaV3Data: mine });
+            expect((await sync.flushResources()).discarded).toEqual(["chats/c/k"]);
+            chat.setChatMeta(refK, { hypaV3Data: mine });
+            expect(await sync.flushResources()).toEqual({ discarded: [], refused: [] });
+            expect(stored(fake).hypaV3Data).toEqual(mine);
+
+            const [draft, ...more] = await drafts();
+            expect(more).toEqual([]);
+            const { applyRecoveryDraft } = await import("../journalRecovery");
+            expect(await applyRecoveryDraft(draft)).toEqual({ skipped: [] });
+            expect(stored(fake).hypaV3Data).toEqual(mine);
+            expect(await drafts()).toEqual([]);
         }, open));
 
     it.each(["is held", "is lost", "never arrives"])(

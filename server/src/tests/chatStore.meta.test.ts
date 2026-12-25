@@ -1085,6 +1085,71 @@ describe("changes that name the value they replace", () => {
         expect(chat(store, "k")!.data.name).toBe("Renamed");
     });
 
+    it.each([
+        "note",
+        "name",
+        "summary list",
+        "memo",
+        "lore entry",
+        "lore entry without an id",
+        "removed note",
+    ] as const)("takes the same change of a %s from a second writer that has not seen the first", (kind) => {
+        const memo = (text: string) => ({ text, createdAt: 1, updatedAt: 1 });
+        const list = (text: string) => ({ summaries: [{ text, chatMemos: ["a"], isImportant: false }] });
+        const lore = (content: string, id?: string) => ({
+            ...(id ? { id } : {}),
+            key: "",
+            secondkey: "",
+            insertorder: 100,
+            comment: "L",
+            content,
+            mode: "normal",
+            alwaysActive: true,
+            selective: false,
+        });
+        const named = (content: string) => loreEntryNames("localLore", [lore(content)])[0];
+        const edits: Record<typeof kind, ChatOp> = {
+            note: change("note", "Old", "New"),
+            name: change("name", "Old", "New"),
+            "summary list": change("hypaV3Data", list("Old"), list("New")),
+            memo: {
+                op: "meta",
+                merge: { memos: { plot: memo("New") } },
+                expectMemos: { plot: heldHash(memo("Old")) },
+            },
+            "lore entry": {
+                op: "patchLore",
+                field: "localLore",
+                order: ["l"],
+                set: { l: lore("New", "l") as never },
+                expect: { l: heldHash(lore("Old", "l")) },
+            },
+            // As a plugin rewrites one: the editor would give it an id of its own on each device.
+            "lore entry without an id": {
+                op: "patchLore",
+                field: "localLore",
+                order: [named("New")],
+                set: { [named("New")]: lore("New") as never },
+                remove: [named("Old")],
+                expect: { [named("New")]: heldHash(undefined), [named("Old")]: heldHash(lore("Old")) },
+            },
+            "removed note": { op: "meta", unset: ["note"], expect: { note: heldHash("Old") } },
+        };
+        const store = memoryStore();
+        const base = seed(store).chat;
+        const apply = (...ops: ChatOp[]) => store.applyChanges({ chats: [group("k", base, ops)] });
+        const set = { note: "Old", name: "Old", memoryMode: "hypaV3", hypaV3Data: list("Old") };
+        const localLore = [lore("Old", kind === "lore entry" ? "l" : undefined)];
+        apply({ op: "meta", set: { ...set, memos: { plot: memo("Old") }, localLore } } as ChatOp);
+        apply(edits[kind]);
+        const { message, ...changed } = chat(store, "k")!.data;
+
+        apply({ op: "setText", id: "a", text: "Sent along" }, edits[kind]);
+        const after = chat(store, "k")!.data;
+        expect(after).toEqual({ ...changed, message: after.message });
+        expect(after.message.map(({ data }) => data)).toEqual(["Sent along", ...message.slice(1).map((m) => m.data)]);
+    });
+
     it("refuses a memo another writer changed or removed first, and takes changes of other memos", () => {
         const memo = (text: string) => ({ text, createdAt: 1, updatedAt: 1 });
         const save = (id: string, from: unknown, text: string): ChatOp => ({

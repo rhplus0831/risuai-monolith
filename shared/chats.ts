@@ -100,7 +100,10 @@ export type MessageAnchor = { start: true } | { end: true } | { after: string };
  */
 export type MessageGeneration = { id: string; seq: number; final?: boolean };
 
-/** The message that a text edit, a plugin or a delete saw, down to its reroll. Without it a write is unconditional. */
+/**
+ * The message that a text edit, a plugin or a delete saw, down to its reroll. Without it a write is unconditional,
+ * and a whole text that is already stored needs none.
+ */
 export type TextEditExpectation = {
     expectBaseLength?: number;
     expectBaseHash?: string;
@@ -111,8 +114,8 @@ export type TextEditExpectation = {
 
 /**
  * What a chat change replaces: by name, the hash (`heldHash`) of the value its writer saw. The group conflicts
- * while the server stores another one, so a device that is behind cannot undo a change it has not seen. A
- * change without a hash is unconditional.
+ * while the server stores another one, so a device that is behind cannot undo a change it has not seen. A change
+ * that sets what is stored passes: another device made it too. One without a hash is unconditional.
  */
 export type HeldExpectation = Record<string, string>;
 
@@ -222,7 +225,8 @@ export type ChatOp =
           remove?: string[];
           /**
            * What `set` and `remove` replace, by name. An entry that is gone conflicts with an edit, not with a
-           * removal. A content name removed beside a `set` is an edit: the first one gives the entry its id.
+           * removal. A content name removed beside a `set` of an entry the list lacks is an edit: the first one gives
+           * the entry its id.
            */
           expect?: HeldExpectation;
       }

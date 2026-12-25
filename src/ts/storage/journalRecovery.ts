@@ -1455,8 +1455,10 @@ function namesHypaV3Data(op: Extract<ChatOp, { op: "meta" }>): boolean {
 function staleHypaV3Data(op: Extract<ChatOp, { op: "meta" }>, held: unknown): Extract<ChatOp, { op: "meta" }> | null {
     const replaced = (op.expect ?? expectationOf(op, draftBefores.get(op)).expect)?.hypaV3Data;
     if (!namesHypaV3Data(op) || replaced === undefined || isSealedHypaV3Data(held)) return null;
-    if (replaced === heldHash(heldField("hypaV3Data", held))) return null;
     const { hypaV3Data } = op.set ?? {};
+    // The chat can hold the draft's own list by now: another device or this person made the edit again.
+    const now = heldHash(heldField("hypaV3Data", held));
+    if (replaced === now || heldHash(heldField("hypaV3Data", hypaV3Data)) === now) return null;
     return {
         op: "meta",
         ...(hypaV3Data === undefined ? { unset: ["hypaV3Data"] } : { set: { hypaV3Data } }),

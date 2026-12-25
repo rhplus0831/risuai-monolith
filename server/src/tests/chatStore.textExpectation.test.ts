@@ -151,6 +151,44 @@ describe("manual text expectations", () => {
         },
     );
 
+    it.each(["setText", "patchMessage"] as const)(
+        "takes a %s that asks for the text another writer already stored, with the rest of its group",
+        (op) => {
+            const store = memoryStore();
+            const base = seed(store).chat;
+            const seen = { expectBaseLength: 1, expectBaseHash: textHash("C") };
+            const edit: ChatOp =
+                op === "setText"
+                    ? { op, id: "c", text: "Rewritten", expectCandidateId: null, ...seen }
+                    : { op, id: "c", set: { data: "Rewritten" }, ...seen };
+            store.applyChanges({ chats: [group("k", base, [edit])] });
+            store.applyChanges({ chats: [group("k", base, [{ op: "meta", set: { note: "Sent along" } }, edit])] });
+            expect(chat(store, "k")!.data.message[2].data).toBe("Rewritten");
+            expect(chat(store, "k")!.data.note).toBe("Sent along");
+        },
+    );
+
+    it("refuses a field patch of the stored text whose rerolls would drop one added since", () => {
+        const store = memoryStore();
+        const base = seed(store).chat;
+        const rerolls = (...texts: string[]) => texts.map((data) => ({ id: data, data }));
+        const patch: ChatOp = {
+            op: "patchMessage",
+            id: "c",
+            set: { data: "Rewritten", candidates: rerolls("Rewritten", "Second"), selected: 0 },
+            expectBaseLength: 1,
+            expectBaseHash: textHash("C"),
+        };
+        const apply = (...ops: ChatOp[]) => store.applyChanges({ chats: [group("k", base, ops)] });
+        apply(patch);
+        // The same patch from another device changes nothing until a reroll joins the list.
+        apply(patch);
+        const candidates = rerolls("Rewritten", "Second", "Third");
+        apply({ op: "patchMessage", id: "c", set: { candidates } });
+        expect(() => apply(patch)).toThrow(ResourceBatchConflictError);
+        expect(chat(store, "k")!.data.message[2]).toMatchObject({ data: "Rewritten", candidates, selected: 0 });
+    });
+
     it("refuses a field patch whose text replaces another one than its writer saw, and takes one of other fields", () => {
         const store = memoryStore();
         const base = seed(store).chat;

@@ -46,8 +46,8 @@
   `baseHash`.
 - `setChatMeta` sends `localLore` and `loreOverrides` as `patchLore`: the changed entries and the order, by `id` (an
   override's `entry.id`) or by content hash without one (`loreEntryNames`). A stored entry the op leaves out conflicts,
-  and so does a changed one that is stored with another value or is gone. The refused change becomes a recovery draft,
-  and the reload notice names it (`takeRefusedChanges`). Consecutive edits to the same entries can fold if order and
+  and so does a changed one that is gone or stored with a third value. The refused change becomes a recovery draft, and
+  the reload notice names it (`takeRefusedChanges`). Consecutive edits to the same entries can fold if order and
   required stored ids agree.
 - The journal keeps whole values (`journalForm`). It records an unanswered `patchText` resend as refused work for
   explicit recovery, since unconditional replay could overwrite text. A `patchLore` resend stays exact.
@@ -84,8 +84,8 @@
 - A change of a chat's `name`, `note` or `hypaV3Data`, of a memo or of a lore entry carries the `heldHash` of the value
   it replaced (`expect`, `expectMemos`). A `patchMessage` of the text (a plugin's write) and a `remove` of one message
   carry the `TextEditExpectation` of the row they replaced. `expectationOf` takes them from the
-  [journal before value](draft-recovery.md#chat-journal) when the op leaves the queue. Another stored value conflicts
-  the group in the same way.
+  [journal before value](draft-recovery.md#chat-journal) when the op leaves the queue. Another stored value than this
+  one or the op's own conflicts the group in the same way.
 - `expectationOf` names nothing that the server changes on its own: not `candidatesRevision`, not the text of a finished
   reply that still shows its stream (`unstoredReplies`), and not the HypaV3 `metrics` (`heldField`). A tab that holds no
   summary list names none, so its first list is saved without the check.

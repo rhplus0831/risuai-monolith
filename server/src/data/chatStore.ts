@@ -743,9 +743,19 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
     return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** Whether a change would replace a stored value its writer has not seen (`HeldExpectation`). */
-function isUnseen(expected: HeldExpectation | undefined, name: string, stored: unknown): boolean {
-    return expected !== undefined && Object.hasOwn(expected, name) && expected[name] !== heldHash(stored);
+/**
+ * Whether a change would replace a stored value its writer has not seen (`HeldExpectation`). One that already is
+ * what the change sets (`change.next`) is no loss: another device made the same change first.
+ */
+function isUnseen(
+    expected: HeldExpectation | undefined,
+    name: string,
+    stored: unknown,
+    change?: { next: unknown },
+): boolean {
+    if (expected === undefined || !Object.hasOwn(expected, name)) return false;
+    const hash = heldHash(stored);
+    return expected[name] !== hash && !(change && heldHash(change.next) === hash);
 }
 
 /** Whether two stored JSON values are equal as JSON values, whatever their key order. */
@@ -3528,13 +3538,16 @@ export function createChatTables(
                     const set = op.set ?? {};
                     const order = new Set(op.order);
                     const remove = new Set(op.remove ?? []);
-                    const unseen = (name: string) => isUnseen(op.expect, name, stored.get(name));
-                    // The first edit of an entry named by its content removes that name and sets another one.
-                    const edited = (name: string) => name.startsWith("#") && Object.keys(set).length > 0;
+                    const unseen = (name: string, change?: { next: unknown }) =>
+                        isUnseen(op.expect, name, stored.get(name), change);
+                    // The first edit of an entry named by its content removes that name and sets another one. Once another
+                    // device changed or removed the entry, that would bring it back, unless it made the same edit.
+                    const edited = (name: string) =>
+                        name.startsWith("#") && Object.keys(set).some((entry) => !stored.has(entry));
                     if (
                         op.order.some((id) => !Object.hasOwn(set, id) && !stored.has(id)) ||
                         [...stored.keys()].some((id) => !order.has(id) && !remove.has(id)) ||
-                        Object.keys(set).some(unseen) ||
+                        Object.keys(set).some((name) => unseen(name, { next: set[name] })) ||
                         [...remove].some((name) => (stored.has(name) || edited(name)) && unseen(name))
                     )
                         conflictHere(row);
@@ -3562,13 +3575,15 @@ export function createChatTables(
                     const memos = mapOf(current.memos);
                     if (
                         [...Object.keys(op.set), ...op.unset].some((key) =>
-                            isUnseen(op.expect, key, heldField(key, current[key])),
+                            isUnseen(op.expect, key, heldField(key, current[key]), {
+                                next: heldField(key, op.set[key]),
+                            }),
                         ) ||
                         Object.keys(op.merge).some((key) =>
                             isUnseen(op.expect, key, isPlainObject(current[key]) ? {} : undefined),
                         ) ||
                         Object.keys(op.merge.memos ?? {}).some((id) =>
-                            isUnseen(op.expectMemos, id, entryOf(memos, id)),
+                            isUnseen(op.expectMemos, id, entryOf(memos, id), { next: op.merge.memos[id] }),
                         ) ||
                         op.mergeUnset.memos?.some(
                             (id) => Object.hasOwn(memos, id) && isUnseen(op.expectMemos, id, memos[id]),
@@ -3864,7 +3879,13 @@ export function createChatTables(
                         // Onto the row as stored: the fields it does not name (`data` another tab
                         // wrote, the stored translation) stay. Checked again as a whole message.
                         const message = JSON.parse(existing!.data) as Record<string, unknown>;
-                        if (!meetsTextExpectation(message as unknown as Message, op)) conflictHere(row);
+                        if (
+                            !meetsTextExpectation(message as unknown as Message, op) &&
+                            // As in `isUnseen`, for the whole patch: the text also guards the rerolls it can carry along.
+                            (op.unset.some((key) => Object.hasOwn(message, key)) ||
+                                Object.keys(op.set).some((key) => !sameJson(message[key], op.set[key])))
+                        )
+                            conflictHere(row);
                         receiptOnly = isReceiptOnlyPatch(message, op);
                         const { role, data } = message;
                         const speaker = memorySourceSpeaker(message);
@@ -3879,7 +3900,9 @@ export function createChatTables(
                         text = serialize(normalizeMessage(message, true)).text;
                     } else {
                         const message = JSON.parse(existing!.data) as Record<string, unknown>;
-                        if (!meetsTextExpectation(message as unknown as Message, op)) conflictHere(row);
+                        // As in `isUnseen`. A `patchText` does not hold the whole text it asks for.
+                        const same = op.op === "setText" && op.text === message.data;
+                        if (!same && !meetsTextExpectation(message as unknown as Message, op)) conflictHere(row);
                         let value: string;
                         if (op.op === "patchText") {
                             const stored = message.data;
