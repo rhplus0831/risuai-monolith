@@ -1236,7 +1236,8 @@ async function runSpeaker(arg: {
             message.saying = currentChar.chaId;
         }
         if (generationInfo) {
-            message.generationInfo = { ...generationInfo, ...figures() };
+            // A typed message that is being continued is still open: its final write takes the figures.
+            message.generationInfo = { ...generationInfo, ...(generation ? {} : figures()) };
         }
         writeOwn([{ op: "append", messages: [message], anchor: { end: true } }]);
         return { type: "stop" };

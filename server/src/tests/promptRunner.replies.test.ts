@@ -885,6 +885,17 @@ describe("usage and cost of a reply made by several requests", () => {
         },
     );
 
+    it("counts a failed request of a typed Continue once when its error is saved as a message", async () => {
+        await patchProviders({ useStreaming: false, inlayErrorResponse: true });
+        const chaId = await seed();
+        answers = [{ text: "Привет.", tokens: 400, usd: 0.04 }];
+        await job("continue", chaId, { input: "I say", userMessageId: "typed" });
+        const [, , typed, error] = (await readChat(chaId)).data.message;
+        expect(typed).toMatchObject({ chatId: "typed", data: "I say", generationInfo: figures(400, 0.04) });
+        expect(error.data).toContain("risuerror");
+        expect(await paid(chaId)).toEqual(figures(500, 0.05, 2));
+    });
+
     it("gives a reroll that ends before its request none of the previous version's figures", async () => {
         const profile = (await single("modelProfiles")).data.find((entry: any) => entry.id === profileId);
         onTestFinished(() => patchPreset("modelProfiles", profileId, { maxContext: profile.maxContext }));
