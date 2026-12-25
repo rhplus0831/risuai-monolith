@@ -42,7 +42,11 @@ vi.mock("src/ts/process/modules", async () => (await import("src/ts/tests/module
 vi.mock("src/ts/parser/parser.svelte", async () => (await import("src/ts/tests/moduleParserMocks")).createParserMock());
 vi.mock("src/ts/parser/transformClient", () => ({ captureTransform: vi.fn(), serverProcessScript: vi.fn() }));
 vi.mock("src/ts/globalApi.svelte", async () => (await import("src/ts/tests/globalApiMock")).createGlobalApiMock());
-vi.mock("src/ts/translator/translator", () => ({ translateHTML: vi.fn(async (text: string) => text) }));
+vi.mock("src/ts/translator/translator", () => ({
+    translateHTML: vi.fn(async (text: string) => text),
+    llmTranslationCacheKey: (text: string) => `key:${text}`,
+    readLLMCacheEntry: vi.fn(async () => null),
+}));
 vi.mock("src/ts/plugins/apiV3/pluginContext", () => ({ capturePluginContext: vi.fn(() => null) }));
 vi.mock("src/ts/process/memory/hypav3", () => ({
     summarize: vi.fn(),
@@ -81,7 +85,7 @@ import {
 } from "src/ts/storage/chatStore.svelte";
 import { selectCharacter } from "src/ts/storage/selection.svelte";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
-import { translateHTML } from "src/ts/translator/translator";
+import { readLLMCacheEntry, translateHTML } from "src/ts/translator/translator";
 import { discardEditorDraft, editorDrafts } from "src/ts/gui/editorDrafts.svelte";
 import HypaV3Modal from "./HypaV3Modal.svelte";
 import SummaryItem from "./HypaV3Modal/modal-summary-item.svelte";
@@ -413,15 +417,62 @@ it("keeps a previous chat's failed transcript load out of the newly selected cha
     ).toBe(true);
 });
 
+/** A summary of the messages "m0" and "m1", which can be opened, and its button that translates the opened one. */
+function mountSummaryOfTwo() {
+    selectCharacter(withData.chaId);
+    selectChat(withData.chaId, withData.chatId);
+    const target = document.createElement("div");
+    document.body.append(target);
+    const actions = vi.spyOn(summaryActions, "handleDualAction");
+    const expanded = fromStore(writable<ExpandedMessageState | null>(null));
+    mounted.push(
+        mount(SummaryItem, {
+            target,
+            props: {
+                readOnly: false,
+                transcriptComplete: true,
+                summaryIndex: 0,
+                hypaV3Data: { summaries: [{ ...summaries()[0], chatMemos: ["m0", "m1"] }], categories: [] },
+                summaryItemStateMap: new WeakMap(),
+                rerolls: new Map(),
+                get expandedMessageState() {
+                    return expanded.current;
+                },
+                set expandedMessageState(value) {
+                    expanded.current = value;
+                },
+                searchState: null,
+                filterSelected: false,
+                categories: [],
+                onDeleteSummaries: () => {},
+                textFlushes: new Set<() => void>(),
+                onBeginTextEdit: () => null,
+                onCommitText: () => {},
+            },
+        }),
+    );
+    flushSync();
+    const connected = [...target.querySelectorAll("button")].find(
+        (button) => button.textContent?.trim() === language.hypaV3Modal.connectedMessageCountLabel.replace("{0}", "2"),
+    )!;
+    const translateButton = buttonWithIcon(connected.parentElement!, "languages");
+    const [, press] = actions.mock.calls.find(([element]) => element === translateButton)!;
+    actions.mockRestore();
+    return {
+        expanded,
+        expand(id: string) {
+            [...target.querySelectorAll("button")].find((button) => button.textContent?.trim() === id)!.click();
+            flushSync();
+        },
+        translate: async () => press!.onMainAction!(),
+        /** A Shift-click or a double tap. */
+        translateAgain: async () => press!.onAlternativeAction!(),
+    };
+}
+
 it.each(["switching", "collapsing"] as const)(
     "settles an expanded message translation safely after %s the message",
     async (action) => {
-        selectCharacter(withData.chaId);
-        selectChat(withData.chaId, withData.chatId);
-        const target = document.createElement("div");
-        document.body.append(target);
-        const actions = vi.spyOn(summaryActions, "handleDualAction");
-        const expanded = fromStore(writable<ExpandedMessageState | null>(null));
         let finishTranslation!: (text: string) => void;
         let startTranslation!: () => void;
         const started = new Promise<void>((resolve) => (startTranslation = resolve));
@@ -432,46 +483,10 @@ it.each(["switching", "collapsing"] as const)(
                     startTranslation();
                 }),
         );
-        mounted.push(
-            mount(SummaryItem, {
-                target,
-                props: {
-                    readOnly: false,
-                    transcriptComplete: true,
-                    summaryIndex: 0,
-                    hypaV3Data: { summaries: [{ ...summaries()[0], chatMemos: ["m0", "m1"] }], categories: [] },
-                    summaryItemStateMap: new WeakMap(),
-                    rerolls: new Map(),
-                    get expandedMessageState() {
-                        return expanded.current;
-                    },
-                    set expandedMessageState(value) {
-                        expanded.current = value;
-                    },
-                    searchState: null,
-                    filterSelected: false,
-                    categories: [],
-                    onDeleteSummaries: () => {},
-                    textFlushes: new Set<() => void>(),
-                    onBeginTextEdit: () => null,
-                    onCommitText: () => {},
-                },
-            }),
-        );
-        flushSync();
-        const expand = (id: string) => {
-            [...target.querySelectorAll("button")].find((button) => button.textContent?.trim() === id)!.click();
-            flushSync();
-        };
+        const { expanded, expand, translate } = mountSummaryOfTwo();
         expand("m0");
         const reading = expanded.current!;
-        const connected = [...target.querySelectorAll("button")].find(
-            (button) =>
-                button.textContent?.trim() === language.hypaV3Modal.connectedMessageCountLabel.replace("{0}", "2"),
-        )!;
-        const translateButton = buttonWithIcon(connected.parentElement!, "languages");
-        const [, callbacks] = actions.mock.calls.find(([element]) => element === translateButton)!;
-        const finished = callbacks!.onMainAction!();
+        const finished = translate();
         await started;
         expect(translateHTML).toHaveBeenLastCalledWith("first", false, "", -1, false);
         expect(reading.isTranslating).toBe(true);
@@ -483,9 +498,65 @@ it.each(["switching", "collapsing"] as const)(
             expect.soft(expanded.current).toMatchObject({ selectedChatMemo: "m1", translation: null });
         else expect(expanded.current).toBeNull();
         expect(reading.isTranslating).toBe(false);
-        actions.mockRestore();
     },
 );
+
+describe("translating an opened message again", () => {
+    beforeEach(() => {
+        settings.memoryTranslateMedia.translatorType = "llm";
+        vi.mocked(translateHTML).mockClear();
+        vi.mocked(readLLMCacheEntry).mockReset().mockResolvedValue("Corrected");
+    });
+
+    it("asks first when a translation is stored, and replaces only that one", async () => {
+        const { expanded, expand, translateAgain } = mountSummaryOfTwo();
+        expand("m0");
+        mocks.alertConfirm.mockResolvedValueOnce(false);
+        await translateAgain();
+        expect(mocks.alertConfirm).toHaveBeenCalledExactlyOnceWith(language.retranslateConfirm);
+        expect(translateHTML).not.toHaveBeenCalled();
+        expect(expanded.current).toMatchObject({ isTranslating: false, translation: null });
+
+        vi.mocked(translateHTML).mockResolvedValueOnce("New");
+        await translateAgain();
+        const replaces = { key: "key:first", value: "Corrected" };
+        expect(translateHTML).toHaveBeenCalledExactlyOnceWith("first", false, "", -1, replaces);
+        expect(expanded.current).toMatchObject({ isTranslating: false, translation: "New" });
+    });
+
+    it("requests nothing when another message is opened while the question is open", async () => {
+        const { expanded, expand, translateAgain } = mountSummaryOfTwo();
+        expand("m0");
+        mocks.alertConfirm.mockImplementationOnce(async () => {
+            expand("m1");
+            return true;
+        });
+        await translateAgain();
+        expect(translateHTML).not.toHaveBeenCalled();
+        expect(expanded.current).toMatchObject({ selectedChatMemo: "m1", isTranslating: false, translation: null });
+    });
+
+    it.each([
+        ["nothing is stored", () => vi.mocked(readLLMCacheEntry).mockResolvedValue(null)],
+        ["the store cannot be read", () => vi.mocked(readLLMCacheEntry).mockRejectedValue(new Error("Blocked"))],
+        ["another translator is used", () => (settings.memoryTranslateMedia.translatorType = "google")],
+    ])("does not ask when %s", async (_, prepare) => {
+        prepare();
+        const { expand, translateAgain } = mountSummaryOfTwo();
+        expand("m0");
+        await translateAgain();
+        expect(mocks.alertConfirm).not.toHaveBeenCalled();
+        expect(translateHTML).toHaveBeenCalledExactlyOnceWith("first", false, "", -1, true);
+    });
+
+    it("does not ask for a plain press, which shows the stored translation", async () => {
+        const { expand, translate } = mountSummaryOfTwo();
+        expand("m0");
+        await translate();
+        expect(mocks.alertConfirm).not.toHaveBeenCalled();
+        expect(translateHTML).toHaveBeenCalledExactlyOnceWith("first", false, "", -1, false);
+    });
+});
 
 it.each([{}, { summaries: null }, { summaries: "missing" }])(
     "keeps Reset reachable without saving a missing or malformed list on open (%j)",

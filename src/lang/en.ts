@@ -3140,8 +3140,8 @@ export const languageEnglish = {
         "This translation was edited by hand and the original message has changed. Replace your edited translation?",
     translationReplaceEditedElsewhere:
         "This translation was edited by hand in another tab or on another device. Replace your edited translation?",
-    translationEditPreserved: "The translation changed while you waited. Review it before translating again.",
-    translationEditStale: "The message changed since the translation editor opened. The translation was not saved.",
+    translationEditPreserved: "The translation was changed in the meantime. Review it before translating again.",
+    translationEditStale: "The message or its translation changed in the meantime. The translation was not saved.",
     messageEditorChangedElsewhere: "This message changed elsewhere. Saving will overwrite that change.",
     translationEditorChangedElsewhere: "This translation changed elsewhere. Saving will overwrite that change.",
     translationNoContext: "This chat has no preset, model preset, or persona to translate with.",

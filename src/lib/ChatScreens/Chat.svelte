@@ -195,7 +195,12 @@
     import PopupButton from "../UI/PopupButton.svelte";
     import PartialEditController from "./PartialEditController.svelte";
     import { chatFolderOf } from "../SideBars/chatFolders";
-    import { llmTranslationCacheKey, readLLMCacheEntry, writeLLMCacheEntry } from "../../ts/translator/translator";
+    import {
+        type LLMCacheEntry,
+        llmTranslationCacheKey,
+        readLLMCacheEntry,
+        writeLLMCacheEntry,
+    } from "../../ts/translator/translator";
     import { translationTextHash } from "../../../shared/translation/messageTranslation.ts";
     import {
         beginStoredTranslationEdit,
@@ -473,6 +478,8 @@
     let retranslateKey = $state<string | null>(null);
     /** The same key with the row's own text, before CBS. */
     let retranslateSource = "";
+    /** The cached translation the body shows (`ChatBody`): what a retranslation is about. */
+    const shownTranslation: { entry?: LLMCacheEntry } = {};
     const retranslate = $derived(retranslateKey !== null && retranslateKey === llmTranslationCacheKey(msgDisplay));
     // Left for another text, preset or language, it is over: the way back must not send and pay for it again. A
     // variable or the loaded part of the chat can change what the same text shows, and change it back.
@@ -1273,9 +1280,12 @@
             if (retranslate) return;
             const key = llmTranslationCacheKey(msgDisplay);
             const source = llmTranslationCacheKey(message);
+            const { entry } = shownTranslation;
             if (!(await alertConfirm(language.retranslateConfirm))) return;
             // The row can show another text by now, whose translation the question was not about.
             if (popupEditorsDestroyed || storedPath || key !== llmTranslationCacheKey(msgDisplay)) return;
+            // Nor was it about a correction from another tab that the row has rendered meanwhile.
+            shownTranslation.entry = entry;
             explicitTranslation = true;
             retranslateKey = key;
             retranslateSource = source;
@@ -1317,6 +1327,8 @@
     /** The partial editor's open stored-translation edits, by the key its context handed out. */
     const storedPartialEdits = new Map<string, StoredTranslationEdit>();
     let storedPartialEditSeq = 0;
+    /** The cached translation that the partial editor has open. */
+    let cachedPartialEdit: LLMCacheEntry | null = null;
 
     /**
      * Writes the partial editor's translation edit: a stored edit through its captured session, a
@@ -1337,6 +1349,13 @@
         }
         const target = messageTarget(editorMessageId);
         if (target && refuseLocked(target.ref, [target.id])) return false;
+        const stored = await readLLMCacheEntry(key);
+        if (cachedPartialEdit?.key === key && stored !== null && stored !== cachedPartialEdit.value) {
+            // Another tab has corrected it: the save would put the old text back around the edit.
+            alertError(language.translationEditStale);
+            chatBodyRevision += 1;
+            return false;
+        }
         await updateTranslationCache(key, newData);
         return true;
     }
@@ -1409,6 +1428,7 @@
             return null;
         }
 
+        cachedPartialEdit = { key, value: data };
         return { key, data };
     }
 
@@ -2428,6 +2448,7 @@
                             if (!running) retranslateKey = null;
                         }
                     }
+                    {shownTranslation}
                     {streaming}
                     {held}
                     {renderRawStreaming}

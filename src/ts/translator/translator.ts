@@ -796,6 +796,9 @@ export function isExpTranslator() {
  * neither joins nor can be joined. Producers claim a per-key generation at regeneration or an ordinary
  * cache miss; a newer producer fences older writes even if it fails. Cache hits claim none, and generation state
  * is released when the key has no outstanding producers. Other LLM callers and editor writes are unchanged.
+ * Another tab's writes claim none here, so a producer looks at the stored text before it writes: one that came
+ * since, which a person can have corrected, stays and is the result, and a regeneration says so. `regenerate` as an
+ * entry names the text that the person agreed to replace; while another one is stored, nothing is requested.
  * `automatic`: nobody pressed for this render's translation, so a text that was cut off keeps its source
  * (`cutOffTranslations`).
  */
@@ -805,7 +808,7 @@ export async function translateHTML(
     charArg: simpleCharacterArgument | string = "",
     /** A mounted row can move in the held array while translation is in flight. */
     index: number | (() => number),
-    regenerate = false,
+    regenerate: boolean | LLMCacheEntry = false,
     /**
      * A render's captured transform, or the exported chat and its optional transform.
      * An export keeps its target for local request callbacks even before its first save.
@@ -813,8 +816,10 @@ export async function translateHTML(
     capturedTransform?: CapturedTransform | (FixedPluginTarget & { transform: CapturedTransform | null }) | null,
     signal?: AbortSignal,
     cacheOnly?: boolean,
-    prefetchedCache?: { key: string; value: string },
+    prefetchedCache?: LLMCacheEntry,
     automatic?: boolean,
+    /** Learns the cached translation that the result shows. */
+    onCacheEntry?: (entry: LLMCacheEntry) => void,
 ): Promise<string> {
     signal?.throwIfAborted();
     if (!html) {
@@ -862,6 +867,8 @@ export async function translateHTML(
                 ? cached
                 : await translateRenderedLLM(html, llmContext, regenerate, signal);
         signal?.throwIfAborted();
+        // A regeneration that failed gives the source back and leaves the entry as it was.
+        if (!regenerate || r !== html) onCacheEntry?.({ key: cacheKey, value: r });
         return applyEdittransRegex(r, charArg, scriptCharacter, getChatID(), transform);
     }
     const dom = new DOMParser().parseFromString(html, "text/html");
@@ -1220,6 +1227,9 @@ function retainRenderedAnswer(key: string, value: string) {
     renderedFallback.set(key, value);
 }
 
+/** A translation in the browser cache by its full key (`llmTranslationCacheKey`). */
+export type LLMCacheEntry = { key: string; value: string };
+
 /**
  * Reads a full captured cache key, treating blank values as misses. A formatted message used to reach the
  * translator with its styles restored: an entry from then, a corrected one included, is still under that text.
@@ -1309,7 +1319,7 @@ let nextLLMGeneration = 0;
 function translateRenderedLLM(
     text: string,
     context: LLMTranslationContext,
-    regenerate: boolean,
+    regenerate: boolean | LLMCacheEntry,
     signal?: AbortSignal,
 ): Promise<string> {
     signal?.throwIfAborted();
@@ -1390,13 +1400,14 @@ function translateRenderedLLM(
  * marks `failure` and returns the caller's original text. An observed abort rejects without that
  * alert; the final cache write has no subsequent signal check, so an abort during it can still resolve.
  * Rendered producers optionally claim publication after a cache miss (regeneration immediately),
- * then check that generation synchronously before either cache write. A framed batch leaves caching
- * to its caller and propagates blank output so the line pipeline can fall back to individual chunks.
+ * then check the stored text (`changedElsewhere`) and, synchronously before either cache write, that
+ * generation. A framed batch leaves caching to its caller and propagates blank output so the line
+ * pipeline can fall back to individual chunks.
  */
 async function translateLLM(
     text: string,
     context: LLMTranslationContext,
-    regenerate = false,
+    regenerate: boolean | LLMCacheEntry = false,
     /** Set to failed when a step fails (the alert is shown and the text returned). */
     failure?: LLMTranslationFailure,
     signal?: AbortSignal,
@@ -1422,24 +1433,44 @@ async function translateLLM(
         return text;
     }
     const isNewest = claim?.();
-    async function publish(value: string) {
+    // A failed read must not cost the paid answer.
+    const stored = () => readLLMCacheEntry(cacheKey).catch(() => null);
+    const agreed = typeof regenerate === "object" && regenerate.key === cacheKey ? regenerate : null;
+    /** The one stored text this run may write over: none after a cache miss. */
+    const replaces = agreed ? agreed.value : regenerate && isNewest ? await stored() : null;
+    /** The stored text if it is another one, which another tab has put there. */
+    async function changedElsewhere(): Promise<string | null> {
+        const value = await stored();
+        if (value === null || value === replaces) return null;
+        if (regenerate && !signal?.aborted) alertError(language.translationEditPreserved);
+        return value;
+    }
+    async function publish(value: string): Promise<string> {
         // Editing and non-rendered callers still require durable storage.
-        if (!isNewest) return writeLLMCacheEntry(cacheKey, value);
-        if (!isNewest()) return;
+        if (!isNewest) {
+            await writeLLMCacheEntry(cacheKey, value);
+            return value;
+        }
+        const kept = isNewest() ? await changedElsewhere() : null;
+        if (kept !== null) return kept;
+        if (!isNewest()) return value;
         try {
             await LLMCacheStorage.setItem(cacheKey, value);
             if (isNewest()) renderedFallback.delete(cacheKey);
         } catch {
             if (isNewest() && !signal?.aborted) retainRenderedAnswer(cacheKey, value);
         }
+        return value;
     }
+    const kept = agreed && (await changedElsewhere());
+    signal?.throwIfAborted();
+    if (kept !== null) return kept;
     // Exclude Chain-of-Thought: the reasoning blocks leave the text before anything else;
     // a text left blank is an empty translation, cached without a request. A failure below still
     // returns the text as it was given.
     const requestText = context.stripInput ? stripTranslatorReasoning(text) : text;
     if (context.stripInput && requestText.trim() === "") {
-        await publish("");
-        return "";
+        return publish("");
     }
     // Protect the whole block so neither encoded CSS nor its attributes reach the model.
     const styleDecodes: string[] = [];
@@ -1526,7 +1557,7 @@ async function translateLLM(
         return text;
     }
     if (!groupTag) {
-        await publish(result);
+        result = await publish(result);
         // Only rendered producers claim a generation. Notify once, even with multiple waiting rows.
         if (isNewest?.() && !signal?.aborted && settings.memoryTranslateMedia.playMessageOnTranslateEnd) {
             new Audio(sendSound).play().catch(() => {});

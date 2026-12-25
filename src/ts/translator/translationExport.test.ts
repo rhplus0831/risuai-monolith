@@ -262,7 +262,9 @@ it.each([
         if (bound) {
             selectChat("owner", "export");
             const keys = ["Reply", "Greeting"].map((text) => llmTranslationCacheKey(parseMarkdownSafe(text)));
-            expect([read.mock.calls.map(([k]) => k), write.mock.calls.map(([k]) => k)]).toEqual([keys, keys]);
+            // Each entry is read again before its write.
+            expect([...new Set(read.mock.calls.map(([k]) => k))]).toEqual(keys);
+            expect(write.mock.calls.map(([k]) => k)).toEqual(keys);
         }
     },
 );

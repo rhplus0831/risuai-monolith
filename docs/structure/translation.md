@@ -165,17 +165,19 @@ language see [settings-i18n](settings-i18n.md).
 - See `translateHTML` for how combined paragraphs re-enter `serverProcessScript` as `editdisplay` with target
   `translation`, then go through Markdown before `edittrans`. Mounted rows pass an index getter so `edittrans` CBS uses
   the current held offset after paging during translation.
-- The full and partial editors in `Chat.svelte` keep the key returned by `getTranslationCacheKey` for their write. See
-  [message editor drafts](chat-transcript.md#message-editors) for reply identity, retention and the full editor's
-  serialized save and overwrite notice.
+- The full and partial editors in `Chat.svelte` keep the key returned by `getTranslationCacheKey` for their write. The
+  partial one keeps another tab's text. See [message editor drafts](chat-transcript.md#message-editors) for reply
+  identity, retention and the full editor's overwrite notice.
 - After style placeholder restoration, `translateLLM` treats a blank result for nonblank pipeline input as an
   `EmptyTranslationError`. It alerts, returns the original input and skips cache publication.
 - Nothing is cached for a text that a token limit cut off. `translator.ts` remembers it in the page
   (`cutOffTranslations`) with the settings that decide its request, so a redrawn row or a remounted suggestion strip
   keeps the source without a request or a message. The Translate button, Retranslate and a changed setting request it
   again.
-- With `playMessageOnTranslateEnd`, a successful rendered LLM request plays audio once when it publishes the result,
-  even when several rows share the request. Cache hits and failures stay silent.
+- Retranslate replaces only the text its question was about (`shownTranslation`). `translateLLM` compares the stored one
+  before the request and any write, and keeps another tab's. The memory window asks too if one is stored.
+- `playMessageOnTranslateEnd` plays audio once per rendered LLM result, also when rows share it. Cache hits and failures
+  stay silent.
 - The toggle spinner and a running status line appear once `ChatBody`'s `translating` has lasted 300 ms
   (`delayedBusySince`), since cached results and cache-only probes flip it briefly. The time counts from the flip.
 
@@ -352,8 +354,8 @@ on experimental fallback. Forward requests to that endpoint use `translatorInput
 - If storage refuses a rendered result, the tab keeps up to 128 answers and four million UTF-16 units including keys.
   Reads, search and export see these answers until eviction, a successful write to the same key, cache clearing or tab
   reload. Explicit edits and imports still report storage failures.
-- Translation Settings offers cache controls for both LLM targets. They operate only on the browser LLM cache. JSON
-  export includes full keys across contexts. Import merges entries and reports partial failures.
+- Translation Settings offers controls of the browser LLM cache for both LLM targets. JSON export includes full keys
+  across contexts. Import merges entries and reports partial failures.
 - Composer, suggestion and rendered translations share the in-memory non-LLM pair cache, producers and ten slots
   (`translateWithSlot`). Direct TTS and playground `runTranslator` calls bypass them.
 - Chat metadata owns the fields in `CHAT_TRANSLATION_FIELD_TYPES`. Both runtimes project them with

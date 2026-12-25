@@ -106,6 +106,7 @@
     import {
         applyEdittransToStoredTranslation,
         getLLMCache,
+        type LLMCacheEntry,
         llmTranslationCacheKey,
         translateHTML,
     } from "../../ts/translator/translator";
@@ -169,6 +170,8 @@
         translationPressed?: boolean;
         translating: boolean;
         retranslate: boolean;
+        /** The row's record of the cached translation shown here. A retranslation replaces no other text. */
+        shownTranslation?: { entry?: LLMCacheEntry };
         renderRevision?: number;
         /** Both displayed CBS sources are proven or evaluated against complete history. */
         displayCbsReady?: boolean;
@@ -223,6 +226,7 @@
         translationPressed = $bindable(false),
         translating = $bindable(false),
         retranslate = $bindable(false),
+        shownTranslation = {},
         renderRevision = 0,
         displayCbsReady = false,
         onMixedRender,
@@ -662,12 +666,13 @@
                     false,
                     charArg,
                     localIndex,
-                    retranslate,
+                    retranslate && (shownTranslation.entry ?? true),
                     transform,
                     signal,
                     cacheOnly,
                     prefetched,
                     !translationPressed,
+                    (entry) => (shownTranslation.entry = entry),
                 );
                 signal?.throwIfAborted();
                 translationPressed = false;

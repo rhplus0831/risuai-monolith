@@ -101,6 +101,7 @@ import {
     exportLLMCacheAsJSON,
     getCurrentTranslatorPreset,
     getLLMCache,
+    type LLMCacheEntry,
     llmTranslationCacheKey,
     LLMCacheStorage,
     runTranslator,
@@ -265,7 +266,7 @@ describe("rendered LLM request sharing", () => {
     const pending: { signal: AbortSignal | undefined; resolve: (answer: Answer) => void }[] = [];
     const observed: Promise<unknown>[] = [];
 
-    function render(source: string, regenerate = false, signal?: AbortSignal) {
+    function render(source: string, regenerate: boolean | LLMCacheEntry = false, signal?: AbortSignal) {
         const view: { value?: string; error?: unknown } = {};
         observed.push(
             translateHTML(source, false, "", -1, regenerate, null, signal).then(
@@ -492,6 +493,73 @@ describe("rendered LLM request sharing", () => {
         pending[1].resolve({ type: "success", result: "Ordinary answer" });
         await vi.advanceTimersByTimeAsync(0);
         expect(ordinary).toEqual({ value: "Ordinary answer" });
+    });
+
+    describe("a text that another tab stored", () => {
+        const source = "Shown in two tabs";
+        let key: string;
+        beforeEach(() => {
+            key = llmTranslationCacheKey(source);
+            store.set(key, "Shown");
+        });
+        /** Another tab writes to the same storage, and this one is not told. */
+        const correct = () => store.set(key, "Corrected");
+        const answer = async () => {
+            pending.at(-1)!.resolve({ type: "success", result: "New" });
+            await vi.advanceTimersByTimeAsync(0);
+        };
+
+        it("is requested over only when the retranslation was about it", async () => {
+            const asked = render(source, { key, value: "Shown" });
+            await vi.advanceTimersByTimeAsync(0);
+            await answer();
+            expect(asked).toEqual({ value: "New" });
+            expect(store.get(key)).toBe("New");
+            expect(alerts.alertError).not.toHaveBeenCalled();
+
+            correct();
+            const unaware = render(source, { key, value: "New" });
+            await vi.advanceTimersByTimeAsync(0);
+            expect(unaware).toEqual({ value: "Corrected" });
+            expect(pending).toHaveLength(1);
+            expect(store.get(key)).toBe("Corrected");
+            expect(alerts.alertError).toHaveBeenCalledExactlyOnceWith(language.translationEditPreserved);
+        });
+
+        it.each<[string, () => boolean | LLMCacheEntry]>([
+            ["the text it was about", () => ({ key, value: "Shown" })],
+            ["a text of other settings", () => ({ key: "other", value: "Other" })],
+            ["no text", () => true],
+        ])("is kept when it comes during a retranslation that names %s", async (_, regenerate) => {
+            const row = render(source, regenerate());
+            await vi.advanceTimersByTimeAsync(0);
+            expect(pending).toHaveLength(1);
+            correct();
+            await answer();
+            expect(row).toEqual({ value: "Corrected" });
+            expect(store.get(key)).toBe("Corrected");
+            expect(alerts.alertError).toHaveBeenCalledExactlyOnceWith(language.translationEditPreserved);
+        });
+
+        it("is shown in place of a first translation that ends later", async () => {
+            store.clear();
+            const row = render(source);
+            await vi.advanceTimersByTimeAsync(0);
+            correct();
+            await answer();
+            expect(row).toEqual({ value: "Corrected" });
+            expect(store.get(key)).toBe("Corrected");
+            expect(alerts.alertError).not.toHaveBeenCalled();
+        });
+
+        it("does not keep a paid answer from being stored when it cannot be read", async () => {
+            const row = render(source, { key, value: "Shown" });
+            await vi.advanceTimersByTimeAsync(0);
+            vi.spyOn(LLMCacheStorage, "getItem").mockRejectedValueOnce(new Error("Blocked"));
+            await answer();
+            expect(row).toEqual({ value: "New" });
+            expect(store.get(key)).toBe("New");
+        });
     });
 });
 

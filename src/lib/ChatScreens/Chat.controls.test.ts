@@ -4,6 +4,7 @@ import * as serverAuth from "src/ts/storage/serverAuth";
 import { StoreBackedServer } from "src/ts/storage/tests/storeBackedServer";
 import { chatWindowFixture } from "src/ts/storage/tests/chatWindowFixture";
 import { flushSync, mount, unmount, type Component, type ComponentProps } from "svelte";
+import { get } from "svelte/store";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { ArrowLeft, ArrowRight, Copy, Eye, GitBranch, Languages, Pencil, TrashIcon } from "@lucide/svelte";
 import type { Chat as ChatRecord, StreamingDisplayOptimizationMode } from "../../../shared/database.ts";
@@ -1263,6 +1264,7 @@ async function translatedGreeting(
     cached: Record<string, string>,
     greeting = Object.keys(cached)[0],
     autoTranslate = false,
+    props: Partial<ComponentProps<typeof Chat>> = { messageId: undefined, idx: -1, firstMessage: true },
 ) {
     const entries = new Map<string, unknown>(
         Object.entries(cached).map(([text, translation]) => [llmTranslationCacheKey(text), translation]),
@@ -1286,7 +1288,7 @@ async function translatedGreeting(
     vi.mocked(alertConfirm).mockResolvedValue(true);
     onTestFinished(() => void vi.mocked(alertConfirm).mockReset().mockResolvedValue(false));
     setChatMeta(ref, { autoTranslate });
-    const drawn = render("off", { messageId: undefined, idx: -1, firstMessage: true, message: greeting });
+    const drawn = render("off", { message: greeting, ...props });
     // An automatic translation holds the first render until the test answers it.
     if (!autoTranslate) await drawn;
 
@@ -1325,6 +1327,100 @@ it("asks before it retranslates a greeting and keeps the translation on a no", a
     expect(alertConfirm).toHaveBeenCalledExactlyOnceWith(language.retranslateConfirm);
     expect(await row.cached("First greeting")).toBe("고친 번역");
     expect(row.text()).toBe("고친 번역");
+});
+
+it.each([
+    { when: "before the press", requests: 0 },
+    { when: "while the question is open", requests: 0 },
+    { when: "while the new one is requested", requests: 1 },
+])("keeps a correction of a greeting's translation that another tab stores $when", async ({ when, requests }) => {
+    const row = await translatedGreeting({ "First greeting": "첫 번역" });
+    // This tab is not told of a write by another one.
+    const correct = () => LLMCacheStorage.setItem(llmTranslationCacheKey("First greeting"), "고친 번역");
+    const question = deferred<boolean>();
+    vi.mocked(alertConfirm).mockReturnValueOnce(question.promise);
+    if (when === "before the press") await correct();
+    await row.press(language.retranslate);
+    if (when === "while the question is open") {
+        await correct();
+        // Rendered again behind the question, the row shows a text that the question was not about.
+        ReloadGUIPointer.update((value) => value + 1);
+        await row.settle();
+    }
+    question.resolve(true);
+    await row.settle();
+    expect(row.sent).toHaveLength(requests);
+    if (when === "while the new one is requested") {
+        await correct();
+        row.sent[0].answer("새 번역");
+        await row.settle();
+    }
+    expect(await row.cached("First greeting")).toBe("고친 번역");
+    expect(row.text()).toBe("고친 번역");
+    // The translator is loaded with the real alerts. The next one can come only some time after this one closes.
+    expect(get(alertStore)).toMatchObject({ type: "error", msg: language.translationEditPreserved });
+    alertStore.set({ type: "none", msg: "" });
+    await vi.advanceTimersByTimeAsync(1000);
+
+    // The next question is about the correction, which the row shows now.
+    await row.press(language.retranslate);
+    row.sent.at(-1)!.answer("새 번역");
+    await row.settle();
+    expect(row.sent).toHaveLength(requests + 1);
+    expect(row.text()).toBe("새 번역");
+    expect(get(alertStore).type).toBe("none");
+});
+
+it("keeps a correction that another tab stores while a paragraph of the old translation is edited", async () => {
+    vi.stubGlobal(
+        "IntersectionObserver",
+        class {
+            constructor(private readonly callback: (entries: { isIntersecting: boolean }[]) => void) {}
+            observe() {
+                this.callback([{ isIntersecting: true }]);
+            }
+            disconnect() {}
+        },
+    );
+    settings.ui.enableBlockPartialEdit = true;
+    settings.memoryTranslateMedia.llmTranslationTarget = "rendered";
+    const row = await translatedGreeting({ [message]: "첫 번역" }, message, false, {});
+    expect(row.text()).toBe("첫 번역");
+    vi.spyOn(document, "elementFromPoint").mockImplementation(() => target.querySelector(".chattext p"));
+    const field = () => document.querySelector<HTMLTextAreaElement>(".partial-edit-textarea");
+    const edit = async (text: string) => {
+        document.dispatchEvent(new MouseEvent("mousemove", { clientX: 5, clientY: 5 }));
+        await row.settle();
+        document.querySelector<HTMLButtonElement>(".partial-edit-btn-edit")!.click();
+        await row.settle();
+        const opened = field()!.value;
+        field()!.value = text;
+        field()!.dispatchEvent(new Event("input", { bubbles: true }));
+        return opened;
+    };
+    const press = async (button: "save" | "cancel") => {
+        document.querySelector<HTMLButtonElement>(`.partial-edit-modal .partial-edit-${button}-btn`)!.click();
+        await row.settle();
+    };
+    vi.mocked(alertError).mockClear();
+
+    expect(await edit("내 번역")).toBe("첫 번역");
+    // This tab is not told of a write by another one.
+    await LLMCacheStorage.setItem(llmTranslationCacheKey(message), "고친 번역");
+    await press("save");
+    expect(await row.cached(message)).toBe("고친 번역");
+    expect(alertError).toHaveBeenCalledExactlyOnceWith(language.translationEditStale);
+    expect(field()?.value).toBe("내 번역");
+    expect(row.text()).toBe("고친 번역");
+
+    // Opened again, the editor has the correction, and its save counts.
+    await press("cancel");
+    expect(await edit("내 번역")).toBe("고친 번역");
+    await press("save");
+    expect(field()).toBeNull();
+    expect(await row.cached(message)).toBe("내 번역");
+    expect(row.text()).toBe("내 번역");
+    expect(alertError).toHaveBeenCalledOnce();
 });
 
 it("retranslates nothing when another greeting is shown while the question is open", async () => {

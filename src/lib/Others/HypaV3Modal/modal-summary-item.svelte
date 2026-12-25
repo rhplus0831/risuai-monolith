@@ -21,7 +21,13 @@
     } from "src/ts/process/memory/hypav3";
     import { type OpenAIChat } from "src/ts/process/index.svelte";
     import { type DeepReadonly, type Message } from "src/ts/storage/database.svelte";
-    import { translateHTML } from "src/ts/translator/translator";
+    import { settings } from "src/ts/storage/settingsViews.svelte";
+    import {
+        type LLMCacheEntry,
+        llmTranslationCacheKey,
+        readLLMCacheEntry,
+        translateHTML,
+    } from "src/ts/translator/translator";
     import { alertConfirm } from "src/ts/alert";
     import { type ChatRef, currentChatRef, findChat, messagePositionOf } from "src/ts/storage/chatStore.svelte";
     import { capturePluginContext } from "src/ts/plugins/apiV3/pluginContext";
@@ -218,7 +224,15 @@
         isTranslating = false;
     }
 
-    async function translate(text: string, regenerate: boolean): Promise<string> {
+    /** The stored translation that a new one of `text` would replace. Only the LLM translator keeps one to correct. */
+    async function replacedTranslation(text: string): Promise<LLMCacheEntry | null> {
+        if (settings.memoryTranslateMedia.translatorType !== "llm") return null;
+        const key = llmTranslationCacheKey(text);
+        const value = await readLLMCacheEntry(key).catch(() => null);
+        return value === null ? null : { key, value };
+    }
+
+    async function translate(text: string, regenerate: boolean | LLMCacheEntry): Promise<string> {
         try {
             return await translateHTML(text, false, "", -1, regenerate);
         } catch (error) {
@@ -384,6 +398,7 @@
 
     async function toggleTranslateExpandedMessage(regenerate: boolean): Promise<void> {
         const expanded = expandedMessageState;
+        const current = () => transcriptComplete && expandedMessageState === expanded;
         if (!transcriptComplete || !expanded || expanded.isTranslating) return;
 
         if (expanded.translation) {
@@ -394,12 +409,16 @@
         expanded.isTranslating = true;
         try {
             const message = await getMessageFromChatMemo(expanded.selectedChatMemo);
-            if (!transcriptComplete || expandedMessageState !== expanded || !message) return;
+            if (!current() || !message) return;
+            // The chat row's translation of the same text, which can be corrected by hand there: ask as it does.
+            const replaces = regenerate ? await replacedTranslation(message.data) : null;
+            if (replaces && !(await alertConfirm(language.retranslateConfirm))) return;
+            if (!current()) return;
 
             expanded.translation = "Loading...";
             // Focus the translation once it has rendered.
             await tick();
-            if (!transcriptComplete || expandedMessageState !== expanded) return;
+            if (!current()) return;
 
             if (expanded.translationRef) {
                 expanded.translationRef.focus();
@@ -409,8 +428,8 @@
                 });
             }
 
-            const result = await translate(message.data, regenerate);
-            if (transcriptComplete && expandedMessageState === expanded) expanded.translation = result;
+            const result = await translate(message.data, replaces ?? regenerate);
+            if (current()) expanded.translation = result;
         } finally {
             expanded.isTranslating = false;
         }
