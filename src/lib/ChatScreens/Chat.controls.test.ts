@@ -423,6 +423,11 @@ it.each([
         "<style>{{#when 0}}\n.b{}\n{{:else}}\n  .c{color:red}\n{{/when}}</style>",
         ".c{color:red}",
     ],
+    [
+        "a choice between values that no macro can give, as the help says",
+        `<p style="width:{{#when {{equal::{{getvar::hp}}::40}}}}calc(100% - 4px){{:else}}var(--w){{/when}};aspect-ratio:{{#when 0}}1/1{{:else}}16/9{{/when}}">x</p>`,
+        "width: calc(100% - 4px); aspect-ratio: 16 / 9;",
+    ],
     ["a condition in a selector", "<style>.a{{#if 1}} .b {{/if}}{color:red}</style>", ".a.b{color:red}"],
     [
         "a picture that a condition chooses",

@@ -446,7 +446,7 @@ export const languageKorean = {
         showMemoryLimit:
             "마지막 요청에서 모델에게 실제로 전달된 가장 오래된 메시지 위치를 선으로 표시합니다. 이 선보다 위에 있는 대화는 컨텍스트에서 제외되었습니다. 선의 위치가 계산된 뒤 최종 토큰 한도 검사에서 메시지 몇 개가 추가로 제외될 수 있으므로 대략적인 경계선으로 참고해 주세요.",
         chatHTML:
-            "각 채팅 메시지 영역을 렌더링할 HTML 템플릿입니다.\n\nCBS 구문과 다음 전용 태그를 사용할 수 있습니다:\n- `<risutextbox>`: 메시지 본문이 렌더링되는 영역\n- `<risuicon>`: 사용자 또는 캐릭터 프로필 아이콘\n- `<risubuttons>`: 메시지 수정, 번역 등의 동작 버튼 모음\n- `<risugeninfo>`: 생성 정보 확인 버튼",
+            "각 채팅 메시지 영역을 렌더링할 HTML 템플릿입니다.\n\nCBS 구문과 다음 전용 태그를 사용할 수 있습니다:\n- `<risutextbox>`: 메시지 본문이 렌더링되는 영역\n- `<risuicon>`: 사용자 또는 캐릭터 프로필 아이콘\n- `<risubuttons>`: 메시지 수정, 번역 등의 동작 버튼 모음\n- `<risugeninfo>`: 생성 정보 확인 버튼\n\n`<style>`과 `style=` 안에서 CBS로 넣을 수 있는 값은 숫자, 이름, 색상, 따옴표 안의 텍스트입니다. `url()`, `var()`, `calc()`나 `16/9` 같은 값은 직접 적어 주세요. 둘 중 하나를 고를 때는 `{{#when}}`을 사용할 수 있습니다.",
         systemContentReplacement: "시스템 프롬프트를 지원하지 않는 모델에서 시스템 프롬프트를 대체할 포맷입니다.",
         systemRoleReplacement: "시스템(system) 역할을 지원하지 않는 모델에서 대신 사용할 메시지 역할입니다.",
         summarizationPrompt:
