@@ -632,9 +632,10 @@ export function createComposer({
     }
 
     /**
-     * Restores a failed draft send's whole composer, or an ordinary send's text into the main box, and
-     * writes at once, replacing the hand-off. The caller gates a draft send on all four parts being empty;
-     * an ordinary send leaves queued files alone, making a new input without the send's ids.
+     * Restores a failed draft send's whole composer, or an ordinary send's text into the main and translation
+     * boxes, and writes at once, replacing the hand-off. The caller gates a draft send on all four parts being
+     * empty and an ordinary send on both boxes; that one leaves queued files alone, making a new input without
+     * the send's ids.
      */
     function placeSend(key: string, send: SendDraft): boolean {
         if (destroyed || removed(key)) return false;
@@ -642,6 +643,12 @@ export function createComposer({
             Object.assign(at(key), snapshot(send.composer));
             rememberPutBack(key, { ...send.composer, userMessageId: send.userMessageId, sent: "draft" });
         } else at(key).input = send.input;
+        if (send.translation) {
+            const { input, translation, userMessageId } = send;
+            at(key).translate = translation.source;
+            reverseDrafts.set(key, { ...translation });
+            rememberPutBack(key, { input, translate: translation.source, files: [], userMessageId });
+        }
         dirty.add(key);
         // What another window has typed in this chat since must not give way to the returning text.
         unshown.add(key);

@@ -253,6 +253,19 @@ export function createInputTranslation(deps: InputTranslationDependencies) {
         awaited?.flush?.();
     }
 
+    /** The pair a failed send puts back: `input` is the text of the main box with its attachments behind it. */
+    function sentPair(key: string, boxes: InputFields, input: string): ReverseDraft | undefined {
+        if (boxes.translate === "") return;
+        const pair = reverseDrafts.get(key);
+        const matches = pair?.source === boxes.translate && pair.destination === boxes.input;
+        return {
+            source: boxes.translate,
+            destination: input,
+            fileTags: (matches ? pair.fileTags : "") + input.slice(boxes.input.length),
+            language: (matches && pair.language) || "",
+        };
+    }
+
     function matchingOriginal(key: string, input: string, original: string): string | undefined {
         const pair = reverseDrafts.get(key);
         if (
@@ -376,6 +389,7 @@ export function createInputTranslation(deps: InputTranslationDependencies) {
         consume,
         appendFile,
         sendTranslated,
+        sentPair,
         matchingOriginal,
         compositionStart,
         compositionEnd,

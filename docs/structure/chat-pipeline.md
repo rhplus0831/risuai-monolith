@@ -459,8 +459,8 @@ lore.
 - Composer edits can be lost if the page unloads before their journal commit. The composer schedules writes after 500 ms
   of quiet, and Chrome aborts writes begun in `pagehide` during unload. See
   [journal limitations](draft-recovery.md#limitations). Decision: owner, 2026-11-10 (known-issues review).
-- In-page recovery restores serialized text for an ordinary send, or the whole composer for a Send Draft. Journal
-  recovery restores the pre-consumption composer. A successful job that removed its own user message restores nothing.
+- In-page recovery restores an ordinary send's serialized text and translation box or a Send Draft's whole composer;
+  journal recovery, the pre-consumption composer. A successful job that removed its own user message restores nothing.
   Decision: owner, 2026-11-10 (known-issues review).
 - Lore keys keep the inherited grammar: every key is split on commas before the `/pattern/flags` parse, so `/a{1,2}/`
   becomes two malformed keys; the last slash closes a pattern, and a bare or unclosed slash, an invalid flag, or a

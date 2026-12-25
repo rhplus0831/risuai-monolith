@@ -6,6 +6,7 @@ import { language } from "src/lang";
 import type { DraftJournal } from "src/ts/storage/draftJournal";
 import {
     a,
+    attachHookAudio,
     drive,
     flushSync,
     loreJobs,
@@ -173,4 +174,117 @@ it("keeps a new original through a Settings visit when the failed draft send had
     const stored = await drive(ui.journal.readComposer(a));
     expect(stored).toMatchObject({ input: next });
     expect(stored).not.toHaveProperty("userMessageId");
+});
+
+/** A send from the translation box: the main box holds the translation of what was typed below it. */
+async function sendTranslation() {
+    const ui = await mountHookComposer({ configureChat: () => {} });
+    ui.settings.memoryTranslateMedia.useAutoTranslateInput = true;
+    flushSync();
+    ui.enter(ui.translation()!, "직접 쓴 글");
+    ui.enter(ui.input(), "Its translation");
+    let refuse!: (error: Error) => void;
+    io.createJob.mockImplementationOnce(() => new Promise((_, reject) => (refuse = reject)));
+    ui.click(ui.target.querySelector(".button-icon-send"));
+    await until(() => io.createJob.mock.calls.length === 1);
+    expect(ui.boxes()).toEqual(["", "", ""]);
+    const { isChatBusy } = await import("src/ts/process/chatStatus.svelte");
+    const fail = async () => {
+        refuse(new Error("server not reached"));
+        await until(() => !isChatBusy({ chaId: "c", chatId: "a" }));
+    };
+    const { userMessageId } = io.createJob.mock.calls[0][0].context;
+    return { ui, fail, sent: { input: "Its translation", translate: "직접 쓴 글", userMessageId } };
+}
+
+it.each(["the chat stays open", "another chat is shown", "Settings was opened", "the page was reloaded"])(
+    "gives back the typed text with its translation after a failed send when %s",
+    async (meanwhile) => {
+        const { ui, fail, sent } = await sendTranslation();
+        let shown = ui;
+        if (meanwhile === "another chat is shown") {
+            selectChat("c", "b");
+            flushSync();
+            await fail();
+            selectChat("c", "a");
+            flushSync();
+        } else if (meanwhile === "Settings was opened") {
+            await ui.remount();
+            await fail();
+            // The screen that sees the send fail is the closed one: the text shows at the next visit.
+            await ui.remount();
+        } else if (meanwhile === "the page was reloaded") {
+            shown = await mountHookComposer({ reload: true, configureChat: () => {} });
+            shown.settings.memoryTranslateMedia.useAutoTranslateInput = true;
+            flushSync();
+        } else await fail();
+        await until(() => shown.input().value === sent.input);
+        expect(shown.boxes()).toEqual([sent.input, "", sent.translate]);
+        shown.hide();
+        expect(await drive(shown.journal.readComposer(a))).toMatchObject(sent);
+        expect(await drive(shown.journal.readComposerSend(a))).toBeNull();
+    },
+);
+
+it.each(["main", "translation"])(
+    "leaves what was typed into the %s box during a send alone when that fails, and gives the send back later",
+    async (typedInto) => {
+        const { ui, fail, sent } = await sendTranslation();
+        const box = () => (typedInto === "main" ? ui.input() : ui.translation()!);
+        ui.enter(box(), "The next message");
+        const next = ui.boxes();
+        await fail();
+        expect(ui.boxes()).toEqual(next);
+        ui.hide();
+        expect(await drive(ui.journal.readComposer(a))).toMatchObject({ input: next[0], translate: next[2] });
+        expect(await drive(ui.journal.readComposerSend(a))).toMatchObject(sent);
+        ui.enter(box(), "");
+        ui.hide();
+        expect(await drive(ui.journal.readComposer(a))).toBeNull();
+        selectChat("c", "b");
+        flushSync();
+        selectChat("c", "a");
+        flushSync();
+        await until(() => ui.input().value === sent.input);
+        expect(ui.boxes()).toEqual([sent.input, "", sent.translate]);
+    },
+);
+
+it("repeats a failed send with its typed text, and keeps its attachment when that text is corrected", async () => {
+    const ui = await mountComposer({
+        configureChat: (chat) => {
+            chat.autoTranslate = true;
+        },
+    });
+    const { settings } = await import("src/ts/storage/settingsViews.svelte");
+    vi.spyOn(await import("src/ts/process/request/request"), "requestChatData")
+        .mockResolvedValueOnce({ type: "success", result: "hi you" })
+        .mockResolvedValueOnce({ type: "success", result: "good evening" });
+    Object.assign(settings.memoryTranslateMedia, {
+        useAutoTranslateInput: true,
+        translatorType: "llm",
+        translator: "ko",
+        llmTranslationTarget: "message",
+    });
+    flushSync();
+    const box = () => ui.target.querySelector<HTMLTextAreaElement>("#messageInputTranslate")!;
+    const translated = async (typed: string, result: string) => {
+        box().value = typed;
+        box().dispatchEvent(new Event("input", { bubbles: true }));
+        await vi.advanceTimersByTimeAsync(1500);
+        await until(() => ui.input().value === result);
+    };
+    await translated("안녕", "hi you");
+    const tag = `{{inlayed::${(await attachHookAudio(ui))[0]}}}`;
+    io.createJob.mockRejectedValue(new Error("server not reached"));
+    for (const attempt of [1, 2]) {
+        ui.click(ui.target.querySelector(".button-icon-send"));
+        await until(() => io.createJob.mock.calls.length === attempt && ui.input().value !== "");
+        expect([ui.input().value, box().value]).toEqual(["hi you" + tag, "안녕"]);
+    }
+    const [first, second] = io.createJob.mock.calls.map(([job]) => job.context);
+    const { input, inputOriginal, userMessageId } = first;
+    expect(inputOriginal).toBe("안녕" + tag);
+    expect(second).toMatchObject({ input, inputOriginal, userMessageId });
+    await translated("좋은 저녁", "good evening" + tag);
 });

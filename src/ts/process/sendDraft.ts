@@ -1,12 +1,14 @@
 import { v4 } from "uuid";
 import { heldMessageById, chatReadRevision, onChatRemoved, type ChatRef } from "../storage/chatStore.svelte";
 import type { ComposerDraft } from "./composerDrafts.svelte";
+import type { ReverseDraft } from "./inputTranslation.svelte";
 import { getResourceEpoch, readRefs } from "../storage/resourceClient";
 import { holdInlayClaims, releaseInlayClaims, inlayClaimIds, setInlayClaimSource } from "./files/inlays";
 
 /**
  * Serializes the sent box and ordered attachments, and retains send identities per chat. Draft sends
- * retain the whole raw composer for recovery; ordinary sends retain only their serialized input.
+ * retain the whole raw composer for recovery; ordinary sends retain their serialized input and its
+ * translation pair.
  * `createSendDrafts` keeps message ids for unchanged retries and request ids only while admission
  * remains uncertain. A landed or successful send drops its draft; other ends restore it only into
  * the selected empty composer, otherwise retaining it for later. Browser journaling is handled
@@ -29,6 +31,8 @@ export type SendDraft = {
     userMessageId: string;
     requestId?: string;
     requestUncertain?: boolean;
+    /** What an ordinary send took from the translation box, often the typed text; it goes back with `input`. */
+    translation?: ReverseDraft;
     composer?: ComposerDraft;
 };
 export type ComposerRetry = Pick<SendDraft, "userMessageId" | "requestId"> & { sent?: "draft" };

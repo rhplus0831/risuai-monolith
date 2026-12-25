@@ -1579,6 +1579,35 @@ describe("durable composers", () => {
         });
 
         it.each([
+            ["both texts of a translated send", "Typed text", nothing],
+            [
+                "only the translation once the typed text was corrected",
+                "Corrected",
+                { ...nothing, translate: "Corrected" },
+            ],
+        ])("takes away %s", async (_, typed, left) => {
+            const { value: failed, sends } = screen();
+            failed.switchTo(a);
+            const both = { ...nothing, input: "Its translation", translate: "Typed text" };
+            Object.assign(failed, both);
+            const translation = { source: both.translate, destination: both.input, fileTags: "", language: "" };
+            const attempt = { input: both.input, ...sends.idsFor(ref, both.input), translation };
+            failed.beginSend(a, { snapshot: both, ...attempt });
+            Object.assign(failed, nothing);
+            const outcome = { landed: false, ok: false, selected: true, composerEmpty: true };
+            sends.settle(ref, attempt, { ...outcome, requestUncertain: true });
+            failed.settleSend(a, attempt.userMessageId, false);
+            failed.placeSend(a, attempt);
+            expect(boxes(failed)).toEqual(both);
+            failed.translate = typed;
+            await drive(failed.flush());
+            const next = screen();
+            next.value.switchTo(a);
+            await drive(next.value.restore(a, landed));
+            expect(boxes(next.value)).toEqual(left);
+        });
+
+        it.each([
             ["written after an ordinary send failed", false],
             // The Draft box stays when the main box is sent, and is journaled again only after a pause.
             ["left in the box by an ordinary send whose page was lost", true],

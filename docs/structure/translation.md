@@ -251,7 +251,8 @@ starts at the same chat revision. Each run keeps its own provider settings, dead
    unforced hand-off request finds it fresh and starts no run; with `translateBotOnly` the message is not handed off.
 5. Auto Translate Input also supplies `inputOriginal` when the stored LLM path would auto-translate the user message.
    The typed text and main box must still match a completed reverse translation in this chat and language. Both texts
-   carry the same queued attachments. A page reload loses the match and the server translates as usual.
+   carry the same queued attachments. A failed send puts the match back (`sentPair`). A page reload loses it and the
+   server translates as usual.
 6. The record is visible on the [stored path](#stored-display-and-edits). In a bilingual pair the sent text is the
    original and the typed text the translation.
 

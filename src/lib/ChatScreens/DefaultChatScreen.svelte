@@ -1150,12 +1150,16 @@
         }
     }
 
-    /** A whole draft snapshot may replace only an entirely empty composer; ordinary sends need only the main box. */
+    /**
+     * A whole draft snapshot may replace only an entirely empty composer. An ordinary send needs the main and the
+     * translation box: text typed into either is another message, whose translation would replace the one put back.
+     */
     function composerEmptyFor(ref: ChatRef, send: SendDraft): boolean {
         const draft = composer.at(chatKeyOf(ref));
         return (
             draft.input === "" &&
-            (!send.composer || (draft.draft === "" && draft.translate === "" && draft.files.length === 0))
+            draft.translate === "" &&
+            (!send.composer || (draft.draft === "" && draft.files.length === 0))
         );
     }
 
@@ -1608,7 +1612,11 @@
             }
         } else {
             // Retried text keeps its id: the server skips an input it already appended under it.
-            serverInput = { input, ...sendDrafts.idsFor(ref, input, !continueResponse) };
+            serverInput = {
+                input,
+                ...sendDrafts.idsFor(ref, input, !continueResponse),
+                translation: inputTranslation.sentPair(key, snapshot, input),
+            };
             // Keep the typed text for automatic user translation only while both boxes still
             // match a completed reverse translation. Include the same ordered inlay tags.
             const original = inputTranslation.matchingOriginal(key, snapshot.input, snapshot.translate);
@@ -2217,10 +2225,10 @@
      * that cannot be installed is a refusal.
      * It rechecks `target`'s busy state including hook runs, takes the chat's Stop controller (`sendAborts`, from
      * `createSendAborts`), and calls `sendChat` with `target` and `serverInput`'s ids. An input that
-     * neither landed nor succeeded keeps its text and `userMessageId` (`sendDrafts.settle`), and the text
-     * goes back only to an empty main input for its chat. A draft send restores its whole raw composer
-     * only when all four parts are empty. Both restore at once when selected, else when shown next
-     * (`takeUnplaced`). The raw snapshot never reaches `sendChat`.
+     * neither landed nor succeeded keeps its text and `userMessageId` (`sendDrafts.settle`), and the text goes
+     * back with that of the translation box, only while both boxes are empty for its chat. A draft send restores
+     * its whole raw composer only when all four parts are empty (`composerEmptyFor`). Both restore at once when
+     * selected, else when shown next (`takeUnplaced`). The raw boxes never reach `sendChat`.
      *
      * `options.askLoreStop`: the send asks its job to stop before the model request when the lore budget
      * leaves an activated entry out, while the setting is on and the chat has not turned the warning off
@@ -2300,7 +2308,7 @@
             }
             const { signal, release } = sendAborts.begin(target);
             releaseAbort = release;
-            const { composer: consumedComposer, ...sendInput } = serverInput ?? {};
+            const { composer: consumedComposer, translation: consumedTranslation, ...sendInput } = serverInput ?? {};
             end.settled = false;
             ok = await sendChat(-1, {
                 target,
