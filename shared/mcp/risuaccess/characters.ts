@@ -783,8 +783,12 @@ export class CharacterHandler extends MCPToolHandler {
             },
             (char) =>
                 this.argumentError(tool, args) ??
-                namedEntryIndex(name, char.globalLore, lorebookName, (entry) =>
-                    this.host.reads.refusal(loreKey(char, name), lorebookRow(entry), given),
+                namedEntryIndex(
+                    name,
+                    char.globalLore,
+                    lorebookName,
+                    (entry) => this.host.reads.refusal(loreKey(char, name), lorebookRow(entry), given),
+                    () => this.host.reads.missing(loreKey(char, name)),
                 ),
         );
     }
@@ -809,6 +813,7 @@ export class CharacterHandler extends MCPToolHandler {
                     char.chaId,
                     { globalLore: lorebook.filter((_, i) => i !== entryIndex) },
                     `Successfully deleted lorebook entry "${name}" from character ${char.name || char.chaId}`,
+                    () => this.host.reads.forget(loreKey(char, name)),
                 );
             },
             (char) =>
@@ -909,8 +914,12 @@ export class CharacterHandler extends MCPToolHandler {
             },
             (char) =>
                 this.argumentError(tool, args) ??
-                namedEntryIndex(name, char.customscript, scriptName, (script) =>
-                    this.host.reads.refusal(scriptKey(char, name), scriptRow(script), given),
+                namedEntryIndex(
+                    name,
+                    char.customscript,
+                    scriptName,
+                    (script) => this.host.reads.refusal(scriptKey(char, name), scriptRow(script), given),
+                    () => this.host.reads.missing(scriptKey(char, name)),
                 ),
         );
     }
@@ -935,6 +944,7 @@ export class CharacterHandler extends MCPToolHandler {
                     char.chaId,
                     { customscript: scripts.filter((_, i) => i !== scriptIndex) },
                     `Successfully deleted regex script "${name}" from character ${char.name || char.chaId}`,
+                    () => this.host.reads.forget(scriptKey(char, name)),
                 );
             },
             (char) =>

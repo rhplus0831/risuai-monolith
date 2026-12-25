@@ -713,8 +713,12 @@ export class ModuleHandler extends MCPToolHandler {
             },
             (module) =>
                 this.argumentError(tool, args) ??
-                namedEntryIndex(name, module.lorebook, lorebookName, (entry) =>
-                    this.host.reads.refusal(loreKey(id, name), lorebookRow(entry), given),
+                namedEntryIndex(
+                    name,
+                    module.lorebook,
+                    lorebookName,
+                    (entry) => this.host.reads.refusal(loreKey(id, name), lorebookRow(entry), given),
+                    () => this.host.reads.missing(loreKey(id, name)),
                 ),
         );
     }
@@ -740,6 +744,7 @@ export class ModuleHandler extends MCPToolHandler {
                     id,
                     { lorebook: lorebook.filter((_, i) => i !== index) },
                     `Successfully deleted lorebook entry "${name}" from module ${module.name}`,
+                    () => this.host.reads.forget(loreKey(id, name)),
                 );
             },
             (module) =>
@@ -828,8 +833,12 @@ export class ModuleHandler extends MCPToolHandler {
             },
             (module) =>
                 this.argumentError(tool, args) ??
-                namedEntryIndex(name, module.regex, scriptName, (script) =>
-                    this.host.reads.refusal(scriptKey(id, name), scriptRow(script), given),
+                namedEntryIndex(
+                    name,
+                    module.regex,
+                    scriptName,
+                    (script) => this.host.reads.refusal(scriptKey(id, name), scriptRow(script), given),
+                    () => this.host.reads.missing(scriptKey(id, name)),
                 ),
         );
     }
@@ -855,6 +864,7 @@ export class ModuleHandler extends MCPToolHandler {
                     id,
                     { regex: regex.filter((_, i) => i !== index) },
                     `Successfully deleted regex script "${name}" from module ${module.name}`,
+                    () => this.host.reads.forget(scriptKey(id, name)),
                 );
             },
             (module) =>

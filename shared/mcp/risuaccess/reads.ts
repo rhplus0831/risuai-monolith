@@ -29,6 +29,25 @@ export class ReadMemory {
         this.targets.set(JSON.stringify(target), known);
     }
 
+    /** The model deleted the entry itself, so its name is free again. */
+    forget(target: ReadTarget) {
+        this.targets.delete(JSON.stringify(target));
+    }
+
+    /**
+     * The refusal to add an entry under the name of one the model read: that one was renamed, edited (which names an
+     * entry without a label anew) or deleted since. Given once, so a call that means a new entry goes through next.
+     */
+    missing(target: ReadTarget): RPCToolCallContent[] | null {
+        if (!this.targets.delete(JSON.stringify(target))) return null;
+        return [
+            {
+                type: "text",
+                text: `Error: Not done, because the entry "${target.at(-1)}" was renamed, edited or deleted after you last read it. List the entries again and wait for the answer before you change or add one.`,
+            },
+        ];
+    }
+
     /** The refusal when one of `fields` no longer holds what the model knows, or null. A field it never read passes. */
     refusal(
         target: ReadTarget,

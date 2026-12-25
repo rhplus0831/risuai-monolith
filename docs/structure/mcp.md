@@ -213,6 +213,9 @@ presence see [generation channels](server-generation.md#generation-channels).
   long as the tab or the server process runs. The set tools and the lorebook and regex delete tools compare before they
   ask and again after consent. A field without an earlier read is written as it is. Read tools call `remember` for what
   they show, and a write does for what it set.
+- A lorebook or regex set call by a name the model knew and no entry has any more is refused once
+  (`ReadMemory.missing`), since it would add a second entry. The entry was renamed or deleted, or has no name and goes
+  by its text (`lorebookName`, `scriptName`). A name the model never read, or whose entry it deleted itself, adds one.
 - GraphMem keys by exact name. `writeMemory` replaces summary and connections (empty if omitted). Reads use the last
   duplicate in the first occurrence's position without changing storage. The next write saves one entry per name.
   `readMemory` returns up to 20 ranked entries per term across connection depths. A limited result sets

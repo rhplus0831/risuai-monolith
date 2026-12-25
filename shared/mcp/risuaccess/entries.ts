@@ -60,13 +60,14 @@ export function onlyCharacterNamed<T extends { type?: unknown }>(name: string, n
 
 /**
  * A missing name (-1) permits creation. A repeated name cannot identify a write target, and `refuse` can turn the
- * write of the entry it found down.
+ * write of the entry it found down, `missing` the creation of one.
  */
 export function namedEntryIndex<T>(
     name: string,
     entries: readonly T[] | undefined,
     displayName: (entry: NoInfer<T>) => string,
     refuse?: (entry: NoInfer<T>) => RPCToolCallContent[] | null,
+    missing?: () => RPCToolCallContent[] | null,
 ): number | RPCToolCallContent[] {
     let index = -1;
     for (const [i, entry] of (entries ?? []).entries()) {
@@ -81,6 +82,6 @@ export function namedEntryIndex<T>(
         }
         index = i;
     }
-    if (index === -1) return index;
+    if (index === -1) return missing?.() ?? index;
     return refuse?.(entries![index]) ?? index;
 }

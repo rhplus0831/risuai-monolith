@@ -402,6 +402,97 @@ describe("a field the user changed after the model read it", () => {
     });
 });
 
+describe("a set call with the name of an entry that is gone", () => {
+    type Named = { comment: string };
+    const lists: [what: string, read: Call, write: Call, entries: (records: Editable["records"]) => Named[]][] = [
+        [
+            "character lore entry",
+            ["risu-get-character-lorebook", { id: "c", names: ["Town"] }],
+            ["risu-set-character-lorebook", { id: "c", name: "Town", content: "model" }],
+            ({ character }) => character.globalLore,
+        ],
+        [
+            "character regex",
+            ["risu-get-character-regex-scripts", { id: "c" }],
+            ["risu-set-character-regex-scripts", { id: "c", name: "Bold", out: "model" }],
+            ({ character }) => character.customscript,
+        ],
+        [
+            "module lore entry",
+            ["risu-list-module-lorebooks", { id: "m" }],
+            ["risu-set-module-lorebook", { id: "m", name: "Town", content: "model" }],
+            ({ module }) => module.lorebook!,
+        ],
+        [
+            "module regex",
+            ["risu-get-module-regex-scripts", { id: "m" }],
+            ["risu-set-module-regex-script", { id: "m", name: "Bold", out: "model" }],
+            ({ module }) => module.regex!,
+        ],
+    ];
+    const refused = /^Error: .*renamed.*List the entries again/;
+
+    it.each(lists)(
+        "is refused once after the user renamed a %s the model read",
+        async (_what, read, write, entries) => {
+            const { records, confirm, call } = editable();
+            await call(...read);
+            entries(records)[0].comment = "Renamed";
+            const renamed = structuredClone(records);
+            expect(await call(...write)).toMatch(refused);
+            expect(records).toEqual(renamed);
+            expect(confirm).not.toHaveBeenCalled();
+
+            // Repeated, the call does mean a new entry.
+            expect(await call(...write)).toMatch(/^Successfully added /);
+            expect(entries(records)).toHaveLength(3);
+        },
+    );
+
+    it("is refused when the user renames the entry while the question is open", async () => {
+        const { records, confirm, call } = editable();
+        await call("risu-list-character-lorebooks", { id: "c" });
+        confirm.mockImplementationOnce(async () => {
+            records.character.globalLore[0].comment = "Renamed";
+            return true;
+        });
+        const write = { id: "c", name: "Town", content: "model" };
+        expect(await call("risu-set-character-lorebook", write)).toMatch(refused);
+        expect(records.character.globalLore.map(({ content }) => content)).toEqual(["Town text", "Forest text"]);
+    });
+
+    it("is refused when an entry without a name, which goes by its text, was edited by the user or the model", async () => {
+        const { records, call } = editable();
+        const { globalLore, customscript } = records.character;
+        globalLore[0].comment = customscript[0].comment = "";
+        const [lore] = JSON.parse(await call("risu-list-character-lorebooks", { id: "c" }));
+        const [script] = JSON.parse(await call("risu-get-character-regex-scripts", { id: "c" }));
+
+        globalLore[0].content = "edited";
+        const loreWrite = { id: "c", name: lore.name, content: "model" };
+        expect(await call("risu-set-character-lorebook", loreWrite)).toMatch(refused);
+        expect(records.character.globalLore.map(({ content }) => content)).toEqual(["edited", "Forest text"]);
+
+        const write = (out: string) => call("risu-set-character-regex-scripts", { id: "c", name: script.comment, out });
+        expect(await write("one")).toMatch(/^Successfully updated /);
+        expect(await write("two")).toMatch(refused);
+        expect(records.character.customscript.map(({ out }) => out)).toEqual(["one", "b"]);
+    });
+
+    it.each(lists)(
+        "adds a new %s when the model deleted the old one or never read the name",
+        async (_what, read, write) => {
+            const { call } = editable();
+            const [tool, { id, name, ...fields }] = write;
+            await call(...read);
+            expect(await call(tool.replace("-set-", "-delete-"), { id, name })).toMatch(/^Successfully deleted /);
+            for (const free of [name, "New"]) {
+                expect(await call(tool, { id, name: free, ...fields })).toMatch(/^Successfully added /);
+            }
+        },
+    );
+});
+
 it("names the fields a call sets in the question, and only fields it can set", async () => {
     const { confirm, call } = editable();
     const asked = async (tool: string, args: Record<string, unknown>) => {
