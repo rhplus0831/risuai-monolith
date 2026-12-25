@@ -233,6 +233,56 @@ describe("which remote changes are merged", () => {
         expect(alerts.error).not.toHaveBeenCalled();
     });
 
+    // Every device that shows the chat asks about the servers of a card, so two answers can meet.
+    describe("two answers about servers, beside text typed here", () => {
+        const yes = (...allowed: string[]) => ({ allowed, refused: [] as string[] });
+        const no = (...refused: string[]) => ({ allowed: [] as string[], refused });
+        it.each([
+            {
+                name: "keeps both",
+                base: yes(),
+                theirs: yes("a.example"),
+                ours: no("b.example"),
+                merged: { allowed: ["a.example"], refused: ["b.example"] },
+            },
+            {
+                name: "refuses a server that got both",
+                base: undefined,
+                theirs: yes("a.example"),
+                ours: no("a.example"),
+                merged: no("a.example"),
+            },
+            {
+                name: "lets a server go that was taken off the list there",
+                base: yes("old.example"),
+                theirs: yes(),
+                ours: yes("old.example", "b.example"),
+                merged: yes("b.example"),
+            },
+            {
+                name: "asks no more when one of them said so",
+                base: undefined,
+                theirs: { ...no("a.example"), quiet: true },
+                ours: yes("b.example"),
+                merged: { allowed: ["b.example"], refused: ["a.example"], quiet: true },
+            },
+        ])("$name", async ({ base, theirs, ours, merged }) => {
+            const { fake, sync, mirror, remote } = await boot({
+                prepare: (server) =>
+                    base && server.set("characters", "a", character("a", "Alice", { desc: "base", remoteMedia: base })),
+            });
+            remote("characters", "a", (data) => (data.remoteMedia = theirs));
+            Object.assign(mirror("a"), { remoteMedia: ours, desc: "typed here" });
+
+            expect((await sync.flushResources()).discarded).toEqual([]);
+            for (const saved of [fake.data("characters", "a"), mirror("a")]) {
+                expect(saved.desc).toBe("typed here");
+                expect(saved.remoteMedia).toEqual(merged);
+            }
+            expect(alerts.normal).not.toHaveBeenCalled();
+        });
+    });
+
     it("conflicts when two tabs change different arrays of the coupled group membership", async () => {
         const { fake, sync, mirror, remote } = await boot();
         const base = fake.get("characters", "g")!.revision;

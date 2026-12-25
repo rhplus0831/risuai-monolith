@@ -1,5 +1,6 @@
 import isEqual from "lodash/isEqual";
 import { itemIds } from "../../../shared/recordPatch.ts";
+import { type MediaAnswers, normalizeMediaAnswers } from "../../../shared/remoteMedia.ts";
 import { parseRevisionToken } from "../../../shared/resources.ts";
 import { isPlainObject } from "../../../shared/valueKinds.ts";
 import type { CollectionKind, SectionKind } from "../../../shared/sections.ts";
@@ -211,9 +212,33 @@ export function mergeSectionFields(
     return mergeFields(base, theirs, ours, SECTION_MERGE_GROUPS[kind], undefined, undefined, overrule, lost);
 }
 
+/**
+ * Answers about servers (`shared/remoteMedia.ts`) merge by server. One that got a yes and a no is refused: a wrong no
+ * costs a question, a wrong yes cannot be called back.
+ */
+function mergeMediaAnswers(...sides: [unknown, unknown, unknown]): MediaAnswers {
+    const [base, theirs, ours] = sides.map((side) => {
+        const { allowed, refused, quiet } = normalizeMediaAnswers(side);
+        const of = (server: string) => (refused.includes(server) ? "no" : allowed.includes(server) ? "yes" : undefined);
+        return { servers: [...allowed, ...refused], of, quiet };
+    });
+    const pick = <T>(b: T, t: T, o: T, both: T) => (o === b ? t : t === b || t === o ? o : both);
+    const merged: MediaAnswers = { allowed: [], refused: [] };
+    for (const server of new Set([...theirs.servers, ...ours.servers])) {
+        const answer = pick(base.of(server), theirs.of(server), ours.of(server), "no");
+        if (answer) merged[answer === "yes" ? "allowed" : "refused"].push(server);
+    }
+    const quiet = pick(base.quiet, theirs.quiet, ours.quiet, true);
+    return normalizeMediaAnswers({ ...merged, ...(quiet === undefined ? {} : { quiet }) });
+}
+
 /** Fixed identity/kind fields must agree; other fields use the ordinary three-way merge. */
 function mergeCharacterField(field: string, base: unknown, theirs: unknown, ours: unknown, lost?: LostWrite): unknown {
     if (field === "chaId" || field === "type") return isEqual(theirs, ours) ? ours : CONFLICT;
+    if (field === "remoteMedia") {
+        const whole = mergeUnit(base, theirs, ours, lost);
+        return whole === CONFLICT ? mergeMediaAnswers(base, theirs, ours) : whole;
+    }
     return mergeUnit(base, theirs, ours, lost);
 }
 

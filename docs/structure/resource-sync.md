@@ -169,6 +169,7 @@ wrappers.
   by id, including independent additions. One folder's name and membership conflict as a unit. Differing edits to it
   take the [server record](#conflicts). Moves into separate folders can retain both memberships. `folderOfItem` in
   `shared/itemFolders.ts` resolves by folder order.
+- A character's answers about servers (`remoteMedia`) merge by server (`mergeMediaAnswers`), and refusing wins.
 - Installed plugins merge by name, a row by field and its `realArg` by argument (`mergePlugin`). Repeated names or the
   same argument changed on both sides take the server list.
 - After a lost answer the merge also gets the sent text (`lostWrite`). A unit the server holds exactly as sent is this
