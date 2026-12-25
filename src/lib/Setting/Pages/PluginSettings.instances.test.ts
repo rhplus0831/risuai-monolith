@@ -212,12 +212,13 @@ it("gates allowLegacyUnsafeWrites behind confirmation, isolates per plugin, turn
     expect([...unsafeToggles()].map((node) => node.checked)).toEqual([false, false]);
 
     // Cancelling confirmation leaves opt-in false.
+    settings.plugins[0].displayName = "Tidy Maid";
     vi.mocked(alertConfirm).mockResolvedValueOnce(false);
     unsafeToggles()[0].click();
     await tick();
     flushSync();
     expect(alertConfirm).toHaveBeenCalledExactlyOnceWith(
-        language.pluginAllowLegacyUnsafeWritesConfirm.replace("{name}", "Asset Maid"),
+        language.pluginAllowLegacyUnsafeWritesConfirm.replace("{name}", "Tidy Maid"),
     );
     expect(settings.plugins[0].allowLegacyUnsafeWrites).not.toBe(true);
     expect(unsafeToggles()[0].checked).toBe(false);

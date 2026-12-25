@@ -1242,24 +1242,27 @@ export const languageEnglish = {
     pluginInstanceLocalKeysHelp:
         "Kept separately in memory for each loaded instance. List the plugin's startup-guard key (or any unused key if it has none).",
     pluginInstanceLocalKeysSuggestion: "Add {key}",
-    pluginPermissionsReview:
-        'Permissions for "{name}"\n\nChecked permissions are allowed until the script changes; unchecked ones ask on first use. Saving restarts the plugin.\n\nSave these permissions?',
-    pluginPermissionsCarriedOver: "The permissions the previous version was allowed are checked.",
-    pluginPermissionsInstallNote: "The plugin is installed whichever you answer.",
+    pluginPermissionsReview: 'What may "{name}" do without asking?',
+    // What the two answers do: for a script that gets installed, and for one that is installed.
+    pluginPermissionsInstallNote:
+        "Yes: what is checked, until its next update. For the rest it asks first.\nNo: nothing. The plugin is installed anyway, but asks first.",
+    pluginPermissionsSaveNote:
+        "Yes: what is checked, until its next update. For the rest it asks first. The plugin restarts.\nNo: nothing changes.",
+    pluginPermissionsCarriedOver: "What the previous version was allowed is already checked.",
     pluginPermissionLimits:
-        "These permissions do not stop everything. A plugin can still open a web address in its own window, and that address can carry what the plugin has read. Install only plugins you trust.",
+        "Install only plugins you trust. Whatever its permissions, a plugin can send out what it has read by opening a web address.",
     // Behind the name of a permission in the list, and under every permission question.
     pluginPermissionRefused: "(you answered No)",
-    pluginConsentNote: "No is remembered. You can change it in Settings > Plugins > Permissions.",
+    pluginConsentNote: "If you answer No, you are not asked again. You can change this in {place}.",
     pluginPermissionSaveError: "Could not save plugin permissions: {error}",
     pluginAllowPrivateNetwork: "Allow plugins to access local and private networks",
     pluginAllowPrivateNetworkWarning:
         "Lets plugins reach localhost, LAN services, and cloud metadata endpoints through the server proxy (SSRF risk). Keep this off unless you trust every installed plugin.",
     pluginAllowPrivateNetworkSaveError: "Could not save the plugin network setting: {error}",
     pluginFetchConsent: (plugin: string, host: string) =>
-        `Plugin "${plugin}" wants to connect to "${host}", for example to send requests or load pictures, fonts, sounds or code.\n\nWhat it sends can include your chats. Code from this server can do everything the plugin is allowed to do.\n\nAllow this server?`,
+        `Plugin "${plugin}" wants to connect to "${host}".\n\nIt can then send your chats there, and code from there can do everything the plugin is allowed to do.\n\nAllow this server?`,
     pluginStyleConsent: (plugin: string, setting: string, host: string) =>
-        `Plugin "${plugin}" wants to add files from "${host}" to ${setting}, for example pictures or fonts. All your devices then connect to this server.\n\nWhat they send can include your chats. Yes also lets the plugin connect to this server in other ways, for example to load code.\n\nAllow this server?`,
+        `Plugin "${plugin}" wants to add files from "${host}" to ${setting}, for example pictures or fonts.\n\nAll your devices then connect to this server, and your chats can be sent there. The plugin can also run code from it.\n\nAllow this server?`,
     pluginFilesLater: "To see what this window loads from {host}, close it, wait a few seconds and open it again.",
     pluginGuardedConsent: (plugin: string, changes: string) =>
         `Plugin "${plugin}" wants to make changes that need your agreement:\n\n${changes}\n\nAllow them? If you answer No, only these changes are left out.`,
@@ -1286,11 +1289,11 @@ export const languageEnglish = {
         fetchLogs: "Read the request logs",
         db: "Read your characters, chats and settings (full database)",
         dbWrite: "Modify the database (characters, chats, modules, settings)",
-        mainDom: "Access the main document",
+        mainDom: "Read and change everything the app shows",
         replacer: "Read and change messages, AI requests and speech",
         provider: "Act as an AI provider",
         sendChat: "Send chat messages on your behalf",
-        inlay: "Read inlay assets",
+        inlay: "Read and add pictures and media in chats (inlays)",
         globalStyle: "Apply its chat panel's styles to the whole app",
     },
     pluginServerPermissionName: "Connect to {host}",
@@ -5700,12 +5703,12 @@ export const languageEnglish = {
     dbWriteConsent:
         'Plugin "{}" wants to modify your database (characters, chats, modules, and settings).\n\nAllow this?',
     mainDomAccessConsent:
-        'Plugin "{}" wants direct access to the main app document, which can be a security risk.\n\nAllow this?',
+        'Plugin "{}" wants to read and change everything the app shows, which can be a security risk.\n\nAllow this?',
     replacerPermissionConsent:
         'Plugin "{}" wants to read and change your messages, the replies, requests to the AI and the text read aloud.\n\nAllow this?',
     providerPermissionConsent:
         'Plugin "{}" wants to act as an AI model provider and make external API requests.\n\nAllow this?',
-    inlayPermissionConsent: 'Plugin "{}" wants to read or modify inlay media files.\n\nAllow this?',
+    inlayPermissionConsent: 'Plugin "{}" wants to read and add pictures and media in chats (inlays).\n\nAllow this?',
     sendChatConsent: 'Plugin "{}" wants to send chat messages on your behalf, triggering AI replies.\n\nAllow this?',
     globalStyleConsent:
         'Plugin "{}" wants to apply its styles to the whole app, which can change how everything looks.\n\nIf you answer No, the panel opens without them. Allow this?',

@@ -36,7 +36,7 @@ in the tab to finish. An unfinished hook or stream can keep that reload waiting.
 
 ### Remote-host completion notifications
 
-In Settings > Plugins, users can opt a plugin into delaying remote-host completion notifications until it is
+In Settings > Plugin, users can opt a plugin into delaying remote-host completion notifications until it is
 quiet. The quiet period is 1–60 seconds (default 3). Work in the main instance and every chat instance of the
 plugin counts, including work for other chats. A guest timer with no host work in flight can appear quiet.
 The display settings cap the total wait.
@@ -45,7 +45,7 @@ The display settings cap the total wait.
 
 A plugin written for "one page, one instance, one visible chat" can misbehave when one tab generates several chats at
 once, or when a headless host generates for a chat it does not show. For such a plugin the user can enable the tab to
-spawn **chat instances** in Settings > Plugins. A chat instance is an extra copy of the plugin for a chat the tab
+spawn **chat instances** in Settings > Plugin. A chat instance is an extra copy of the plugin for a chat the tab
 generates, beside the plugin's usual **main instance**.
 
 **What the user sets.** The user controls the switch "Run a separate instance of this plugin for each chat" and a
@@ -130,7 +130,7 @@ if (granted) {
 `'inlay'`, `'globalStyle'`
 
 The user can also allow permissions ahead of time: the permission list is shown when a plugin is imported or updated
-and from Settings > Plugins > Permissions. It also holds the servers the user allowed or refused. A permission allowed there is not asked again, not even after three days,
+and from Settings > Plugin > Permissions. It also holds the servers the user allowed or refused. A permission allowed there is not asked again, not even after three days,
 until the plugin's script changes; an update shows the list again with the previous version's permissions checked. So
 a call that needs consent may resolve without any prompt.
 

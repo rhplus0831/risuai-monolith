@@ -1228,6 +1228,7 @@ describe("a voice in a plugin's save", () => {
 
     it("is left out of a chat instance's save without a question, with one notice", async () => {
         const { plugin } = await guarded();
+        settings.plugins = [{ ...plugin, displayName: "Voice Box" }];
         startChatInstance(getV3PluginInstance(plugin.name)!, { chaId: "a", chatId: "ca" });
         const chat = captured.api!;
         vi.mocked(alertToast).mockClear();
@@ -1238,7 +1239,7 @@ describe("a voice in a plugin's save", () => {
         }
         expect(confirm).not.toHaveBeenCalled();
         expect(alertToast).toHaveBeenCalledExactlyOnceWith(
-            language.pluginGuardedLeftOut.replace("{name}", plugin.name),
+            language.pluginGuardedLeftOut.replace("{name}", "Voice Box"),
         );
     });
 
@@ -1334,6 +1335,31 @@ describe("a name in a question", () => {
                 language.pluginPermissionsReview.replace('"{name}"', () => shown),
             ].map((question) => question.split("\n")[0]),
         );
+    });
+
+    it("of a plugin is the one in the list of plugins, with the internal one where another plugin's is like it", async () => {
+        const { api, plugin } = await makeApi("script-shown", "scene_helper");
+        const own = { ...plugin, displayName: "Scene Helper" };
+        const both = "Scene Helper (scene_helper)";
+        grants.add("h(script-shown)_dbWrite");
+        times.set("scene_helper_dbWrite_lastGrantTime", Date.now());
+        confirm.mockResolvedValue(false);
+        const others: [object, string][] = [
+            [{ name: "weather", displayName: "Weather" }, "Scene Helper"],
+            [{ name: "other", displayName: "scene-helper" }, both],
+            [{ name: "SCENE HELPER" }, both],
+        ];
+        for (const [i, [other, shown]] of others.entries()) {
+            settings.plugins = [own, { ...plugin, ...other }];
+            confirm.mockClear();
+            await expect(api.nativeFetch(`https://s${i}.test/`)).rejects.toThrow();
+            await api.requestPluginPermission(["db", "inlay", "sendChat"][i]);
+            await api.setDatabaseLite({ modules: [{ id: `m${i}`, name: "M", description: "", lowLevelAccess: true }] });
+            await reviewPluginPermissions(own);
+            const questions = [...confirm.mock.calls, checklist.mock.lastCall!].map(([question]) => question);
+            expect(questions).toHaveLength(4);
+            for (const question of questions) expect(question.split("\n")[0]).toContain(`"${shown}"`);
+        }
     });
 
     it("of a record or a saved key does too", async () => {
@@ -1958,7 +1984,12 @@ describe("reviewPluginPermissions", () => {
         grants.add("h(script-new)_db");
         standing.add("h(script-new)_db");
         expect(await reviewPluginPermissions(plugin)).toBe(false);
-        expect(checklist.mock.calls[0][0]).not.toContain(language.pluginPermissionsInstallNote);
+        const [question] = checklist.mock.calls[0];
+        expect(question).toContain(language.pluginPermissionsSaveNote);
+        expect(question).not.toContain(language.pluginPermissionsInstallNote);
+        // A No to the list of a script that is installed again leaves it what it was allowed.
+        await reviewPluginPermissions(plugin, { previousScript: plugin.script, installing: true });
+        expect(checklist.mock.lastCall![0]).toBe(question);
         // Declining a changed list saves nothing either.
         grants.add("h(script-new)_mainDom");
         checklist.mockResolvedValueOnce({ confirmed: false, checked: ["db"] });

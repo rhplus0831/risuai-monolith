@@ -1265,23 +1265,25 @@ export const languageKorean = {
     pluginInstanceLocalKeysHelp:
         "인스턴스마다 메모리에 따로 유지할 키입니다. 시작 가드가 있는 플러그인은 해당 가드 키를, 없으면 사용하지 않는 아무 키나 적어 주세요.",
     pluginInstanceLocalKeysSuggestion: "{key} 추가",
-    pluginPermissionsReview:
-        '"{name}" 플러그인의 권한\n\n체크한 권한은 스크립트가 바뀔 때까지 묻지 않고 허용하며, 체크하지 않은 권한은 처음 필요할 때 묻습니다. 저장하면 플러그인을 다시 시작합니다.\n\n이 권한으로 저장할까요?',
-    pluginPermissionsCarriedOver: "이전 버전에 허용했던 권한이 체크되어 있습니다.",
-    pluginPermissionsInstallNote: "어느 쪽을 선택해도 플러그인은 설치됩니다.",
+    pluginPermissionsReview: '"{name}" 플러그인에 어떤 권한을 허용할까요?',
+    pluginPermissionsInstallNote:
+        "YES: 체크한 권한을 다음 업데이트까지 허용합니다. 나머지는 필요할 때 묻습니다.\nNO: 권한 없이 설치합니다. 필요한 권한은 그때 묻습니다.",
+    pluginPermissionsSaveNote:
+        "YES: 체크한 권한을 다음 업데이트까지 허용합니다. 나머지는 필요할 때 묻습니다. 플러그인을 다시 시작합니다.\nNO: 바꾸지 않습니다.",
+    pluginPermissionsCarriedOver: "이전 버전에 허용한 권한은 이미 체크되어 있습니다.",
     pluginPermissionLimits:
-        "이 권한이 모든 것을 막지는 못합니다. 플러그인은 자기 창에서 웹 주소를 열 수 있고, 그 주소에 플러그인이 읽은 내용이 담길 수 있습니다. 신뢰하는 플러그인만 설치해 주세요.",
+        "신뢰하는 플러그인만 설치해 주세요. 플러그인은 권한과 관계없이 웹 주소를 열어, 읽은 내용을 외부로 보낼 수 있습니다.",
     pluginPermissionRefused: "(거부함)",
-    pluginConsentNote: "NO를 누르면 다시 묻지 않습니다. 설정 > 플러그인 > 권한에서 바꿀 수 있습니다.",
+    pluginConsentNote: "NO를 누르면 다시 묻지 않습니다. {place}에서 바꿀 수 있습니다.",
     pluginPermissionSaveError: "플러그인 권한을 저장하지 못했습니다: {error}",
     pluginAllowPrivateNetwork: "플러그인의 로컬 및 사설 네트워크 접근 허용",
     pluginAllowPrivateNetworkWarning:
         "플러그인이 서버 프록시를 통해 localhost, 사설망 서비스, 클라우드 메타데이터 주소에 접근할 수 있게 됩니다(SSRF 위험). 설치된 모든 플러그인을 신뢰할 때만 켜 주세요.",
     pluginAllowPrivateNetworkSaveError: "플러그인 네트워크 설정을 저장하지 못했습니다: {error}",
     pluginFetchConsent: (plugin: string, host: string) =>
-        `플러그인 "${plugin}"이(가) "${host}" 서버에 연결하려고 합니다. 요청을 보내거나 이미지, 글꼴, 소리, 코드를 불러올 때 필요합니다.\n\n보내는 내용에 채팅이 포함될 수 있습니다. 이 서버에서 불러온 코드는 플러그인에 허용된 모든 일을 할 수 있습니다.\n\n이 서버를 허용할까요?`,
+        `플러그인 "${plugin}"이(가) "${host}" 서버에 연결하려고 합니다.\n\n허용하면 채팅 내용을 이 서버로 보낼 수 있고, 이 서버의 코드가 플러그인에 허용된 모든 일을 할 수 있습니다.\n\n이 서버를 허용할까요?`,
     pluginStyleConsent: (plugin: string, setting: string, host: string) =>
-        `플러그인 "${plugin}"이(가) ${setting}에 "${host}" 서버의 이미지나 글꼴 같은 파일을 넣으려고 합니다. 그러면 모든 기기가 이 서버에 연결합니다.\n\n보내는 내용에 채팅이 포함될 수 있습니다. 허용하면 플러그인이 코드를 불러오는 등 다른 방법으로도 이 서버에 연결할 수 있습니다.\n\n이 서버를 허용할까요?`,
+        `플러그인 "${plugin}"이(가) ${setting}에 "${host}" 서버의 이미지나 글꼴 같은 파일을 넣으려고 합니다.\n\n허용하면 모든 기기가 이 서버에 연결하고, 채팅 내용이 전송될 수 있습니다. 플러그인도 이 서버의 코드를 실행할 수 있습니다.\n\n이 서버를 허용할까요?`,
     pluginFilesLater: "이 창이 {host}에서 불러오는 내용을 보려면 창을 닫고 몇 초 기다린 뒤 다시 열어 주세요.",
     pluginGuardedConsent: (plugin: string, changes: string) =>
         `플러그인 "${plugin}"이(가) 따로 동의가 필요한 변경을 하려고 합니다.\n\n${changes}\n\n허용할까요? NO를 누르면 이 변경만 빼고 저장합니다.`,
@@ -1308,11 +1310,11 @@ export const languageKorean = {
         fetchLogs: "요청 로그 읽기",
         db: "캐릭터, 채팅, 설정 읽기 (전체 데이터베이스)",
         dbWrite: "데이터베이스 수정 (캐릭터, 채팅, 모듈, 설정)",
-        mainDom: "메인 화면 DOM 접근",
+        mainDom: "앱 화면의 모든 내용 읽기 및 변경",
         replacer: "메시지, AI 요청, 음성(TTS) 읽기 및 변경",
         provider: "AI 모델 제공자로 동작",
         sendChat: "사용자를 대신해 채팅 메시지 전송",
-        inlay: "인레이 에셋 읽기",
+        inlay: "채팅 속 이미지와 미디어(인레이) 읽기 및 추가",
         globalStyle: "채팅 패널의 스타일을 앱 전체에 적용",
     },
     pluginServerPermissionName: "{host} 서버에 연결",
@@ -5041,12 +5043,13 @@ export const languageKorean = {
         '플러그인 "{}"에서 캐릭터, 채팅, 로어북, 저장된 번역, 설정을 읽으려고 합니다.\n\n허용할까요?',
     dbWriteConsent: '플러그인 "{}"에서 캐릭터, 채팅, 모듈, 설정 등 데이터베이스를 수정하려고 합니다.\n\n허용할까요?',
     mainDomAccessConsent:
-        '플러그인 "{}"에서 메인 화면 DOM(Document)에 직접 접근하려고 합니다. 보안상 위험할 수 있습니다.\n\n허용할까요?',
+        '플러그인 "{}"에서 앱 화면의 모든 내용을 읽고 변경하려고 합니다. 보안상 위험할 수 있습니다.\n\n허용할까요?',
     replacerPermissionConsent:
         '플러그인 "{}"에서 메시지와 답변, AI에 보내는 요청, 음성(TTS)으로 읽는 텍스트를 읽고 변경하려고 합니다.\n\n허용할까요?',
     providerPermissionConsent:
         '플러그인 "{}"에서 AI 모델 제공자로 동작해 외부 API 요청을 보내려고 합니다.\n\n허용할까요?',
-    inlayPermissionConsent: '플러그인 "{}"에서 첨부된 인레이 미디어 파일을 읽거나 수정하려고 합니다.\n\n허용할까요?',
+    inlayPermissionConsent:
+        '플러그인 "{}"에서 채팅 속 이미지와 미디어(인레이)를 읽고 추가하려고 합니다.\n\n허용할까요?',
     sendChatConsent:
         '플러그인 "{}"에서 사용자를 대신해 채팅 메시지를 보내려고 합니다. 실제 AI 응답 요청이 발생합니다.\n\n허용할까요?',
     globalStyleConsent:

@@ -18,10 +18,10 @@ If you are using IDE like Visual Studio Code, you can open the template folder d
 
 ### Initial Setup
 
-In Settings > Plugins, use the **+** button to import a `.js` or `.ts` file. TypeScript imports are transpiled to JavaScript.
+In Settings > Plugin, use the **+** button to import a `.js` or `.ts` file. TypeScript imports are transpiled to JavaScript.
 
 For live development in a browser with the File System Access API, choose **Import plugin with hot reload**
-from the code menu in Settings > Plugins. The app polls the selected file every 500 ms and re-imports it when it changes.
+from the code menu in Settings > Plugin. The app polls the selected file every 500 ms and re-imports it when it changes.
 Regular imports offer a [permission review](lifecycle.md#permissions). Hot reload skips that review.
 
 ### Basic Structure

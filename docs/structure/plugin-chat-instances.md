@@ -28,7 +28,7 @@
 
 ### Options
 
-- Settings → Plugins offers the toggle and a one-key-per-line list on API 3.0 rows. A suggestion adds a missing
+- Settings → Plugin offers the toggle and a one-key-per-line list on API 3.0 rows. A suggestion adds a missing
   `KNOWN_INSTANCE_LOCAL_KEYS` key. Both controls request `reloadPluginsWhenIdle` on a change to the effective value.
   Both options enter `loadSignature`, so changes synced from another device also defer reload until idle.
 

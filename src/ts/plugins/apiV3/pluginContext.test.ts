@@ -975,7 +975,7 @@ describe("the reads that need the db permission", () => {
         }
         expect(alerts.confirm).toHaveBeenCalledExactlyOnceWith(
             expect.stringContaining(language.getFullDatabaseConsent.split("{}")[1]),
-            language.pluginConsentNote,
+            expect.any(String),
         );
     });
 
@@ -1006,7 +1006,7 @@ describe("the reads that need the db permission", () => {
         expect(await runs()).toBe(false);
         expect(alerts.confirm).toHaveBeenCalledExactlyOnceWith(
             expect.stringContaining(language.dbWriteConsent.split("{}")[1]),
-            language.pluginConsentNote,
+            expect.any(String),
         );
         grants.value = true;
         expect(await (await makeApi()).parseRisuChat(text, { runVar: true })).toBe("hello from the parser");

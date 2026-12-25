@@ -35,8 +35,9 @@ Start with the module headers and export comments under `src/ts/plugins/`.
   `hasRunningV3Plugins` and permission wrappers. See `apiV3/providerMeta.ts` for `customV3ProviderMetaStore`.
 - `src/ts/plugins/apiV3/permissionIdentity.ts` defines `pluginPermissions`, `permissionTimeKeys`,
   `cleanPluginPermissionGrants` and `textInQuestion`, which a name that a plugin chose passes before a question shows it
-  in quotes. `src/ts/plugins/apiV3/permissionStore.ts` owns grants, `allowPluginPrivateNetwork`,
-  `setAllowPluginPrivateNetwork` and `onPluginPrivateNetworkChange`.
+  in quotes. Name the plugin itself there with `pluginInQuestion`: as the list of plugins does, and with its internal
+  name where another plugin's name is like it. `src/ts/plugins/apiV3/permissionStore.ts` owns grants,
+  `allowPluginPrivateNetwork`, `setAllowPluginPrivateNetwork` and `onPluginPrivateNetworkChange`.
 - `src/ts/plugins/pluginHooks.ts` holds live `pluginHooks`, `clearPluginHooks`, `customProviderStore` and `jobHooks`.
   `src/ts/plugins/jobChatInstances.ts` connects `src/ts/process/serverCommands.ts` to
   [chat instances](plugin-chat-instances.md#files) without importing `v3.svelte.ts`.

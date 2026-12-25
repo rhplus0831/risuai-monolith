@@ -529,23 +529,23 @@ describe("handlePluginInstallViaPlugin", () => {
         });
 
         it("names a new plugin using install wording", async () => {
-            await handlePluginInstallViaPlugin([{ ...plugin }]);
+            await handlePluginInstallViaPlugin([{ ...plugin, displayName: "Weather" }]);
 
             expect(mocks.alertConfirm).toHaveBeenCalledTimes(1);
             const message = mocks.alertConfirm.mock.calls[0][0];
-            expect(message).toContain(plugin.name);
-            expect(message).toBe(language.confirmInstallPluginViaPlugin.replace("{plugin}", plugin.name));
+            expect(message).toContain("Weather");
+            expect(message).toBe(language.confirmInstallPluginViaPlugin.replace("{plugin}", "Weather"));
         });
 
-        it("names an installed plugin with a changed script using distinct replace wording", async () => {
-            settings.plugins = [{ ...plugin, script: 'console.log("installed script");' }];
+        it("names an installed plugin with a changed script as it is listed, using distinct replace wording", async () => {
+            settings.plugins = [{ ...plugin, displayName: "Weather", script: 'console.log("installed script");' }];
 
-            await handlePluginInstallViaPlugin([{ ...plugin }]);
+            await handlePluginInstallViaPlugin([{ ...plugin, displayName: "Another Name" }]);
 
             expect(mocks.alertConfirm).toHaveBeenCalledTimes(1);
             const message = mocks.alertConfirm.mock.calls[0][0];
-            expect(message).toContain(plugin.name);
-            expect(message).toBe(language.confirmReplacePluginViaPlugin.replace("{plugin}", plugin.name));
+            expect(message).toContain("Weather");
+            expect(message).toBe(language.confirmReplacePluginViaPlugin.replace("{plugin}", "Weather"));
         });
     });
 

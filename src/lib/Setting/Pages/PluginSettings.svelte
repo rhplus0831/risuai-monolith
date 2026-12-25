@@ -363,7 +363,7 @@
         if (pluginAllowsLegacyUnsafeWrites(plugin) || confirmingUnsafeWrites.has(target.row)) return;
         confirmingUnsafeWrites.add(target.row);
         try {
-            const name = textInQuestion(target.name);
+            const name = textInQuestion(plugin.displayName ?? target.name);
             if (!(await alertConfirm(language.pluginAllowLegacyUnsafeWritesConfirm.replace("{name}", () => name))))
                 return;
             const current = resolvePlugin(target);

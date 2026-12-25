@@ -450,14 +450,15 @@ describe("a No to a permission question", () => {
         expect(confirm).toHaveBeenCalledTimes(1);
     });
 
-    it("says under the question that the answer is kept", async () => {
+    it("says under the question that a No is kept, and where to change it", async () => {
         const loaded = plugin("foo", "noted script");
         settings.plugins = [loaded];
         await (await load(loaded)).requestPluginPermission("db");
         expect(vi.mocked(alertConfirm)).toHaveBeenCalledExactlyOnceWith(
             language.getFullDatabaseConsent.replace("{}", "foo"),
-            language.pluginConsentNote,
+            language.pluginConsentNote.replace("{place}", "Settings → Plugin → Permissions"),
         );
+        expect(language.pluginConsentNote).toContain("{place}");
     });
 });
 

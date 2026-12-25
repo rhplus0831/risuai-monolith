@@ -251,6 +251,7 @@ import { registerV3Runtime } from "./runtime";
 import {
     cleanPluginPermissionGrants,
     permissionTimeKeys,
+    pluginInQuestion,
     pluginPermissions,
     textInQuestion,
 } from "./permissionIdentity";
@@ -1312,6 +1313,10 @@ type PluginV3ProviderOptions = PluginProviderOptions & {
     model?: LLMModel;
 };
 
+/** An installed plugin's name for a question or a notice. */
+const installedInQuestion = ({ name }: { name: string }) =>
+    pluginInQuestion(settings.plugins?.find((plugin) => plugin.name === name) ?? { name }, settings.plugins);
+
 /** Read at prompt time so consent uses the current UI language. */
 const permissionConsentTexts: Record<PluginPermission, () => string> = {
     fetchLogs: () => language.fetchLogConsent,
@@ -1337,7 +1342,7 @@ const permissionConsentTexts: Record<PluginPermission, () => string> = {
  * A list that a reset of the plugin (from any tab, a removal included) made stale while it was open is
  * not saved and throws; so is a confirmed list whose `stillCurrent` answers false (the caller's target,
  * replaced meanwhile without a reset). `installing` tells the user that declining does not cancel the
- * import.
+ * import, unless the same script is installed again: declining leaves it what it was allowed.
  */
 export async function reviewPluginPermissions(
     plugin: { name: string; displayName?: string; script: string },
@@ -1360,11 +1365,14 @@ export async function reviewPluginPermissions(
         ...(previousHash === undefined ? [] : listPermissionKeys("grants", `${previousHash}_fetch_`)),
     ].map((key) => key.slice(key.indexOf("_") + 1));
     const permissions = [...new Set([...pluginPermissions, ...servers])];
-    const message =
-        language.pluginPermissionsReview.replace("{name}", () => textInQuestion(plugin.displayName ?? name)) +
-        (permissions.some(carriedOver) ? `\n\n${language.pluginPermissionsCarriedOver}` : "") +
-        (installing ? `\n\n${language.pluginPermissionsInstallNote}` : "") +
-        `\n\n${language.pluginPermissionLimits}`;
+    const message = [
+        language.pluginPermissionsReview.replace("{name}", () => pluginInQuestion(plugin, settings.plugins)),
+        installing && previousScript !== script
+            ? language.pluginPermissionsInstallNote
+            : language.pluginPermissionsSaveNote,
+        ...(permissions.some(carriedOver) ? [language.pluginPermissionsCarriedOver] : []),
+        language.pluginPermissionLimits,
+    ].join("\n\n");
     const answer = await alertConfirmWithChecklist(
         message,
         permissions.map((permission) => ({
@@ -1513,7 +1521,7 @@ const getPluginPermission = (
     mode: ConsentMode,
 ): Promise<boolean> => {
     if (!Object.hasOwn(permissionConsentTexts, permissionDesc)) return Promise.resolve(false);
-    const prompt = () => permissionConsentTexts[permissionDesc]().replace("{}", () => textInQuestion(plugin.name));
+    const prompt = () => permissionConsentTexts[permissionDesc]().replace("{}", () => installedInQuestion(plugin));
     return checkPluginConsent(plugin, permissionDesc, prompt, reconfirm, mode);
 };
 
@@ -1525,7 +1533,7 @@ const getPluginFetchPermission = (
     setting?: string,
 ): Promise<boolean> => {
     const prompt = () => {
-        const name = textInQuestion(plugin.name);
+        const name = installedInQuestion(plugin);
         const server = textInQuestion(host, 300);
         return setting ? language.pluginStyleConsent(name, setting, server) : language.pluginFetchConsent(name, server);
     };
@@ -1558,7 +1566,9 @@ async function confirmPluginConsent(
     isCurrent: () => boolean,
     moot?: () => boolean,
 ): Promise<ConsentAnswer> {
-    const { value: confirmed, dialog } = openAlertDialog(() => alertConfirm(prompt, language.pluginConsentNote));
+    const place = [language.settings, language.plugin, language.pluginPermissionsEdit].join(" → ");
+    const note = language.pluginConsentNote.replace("{place}", () => place);
+    const { value: confirmed, dialog } = openAlertDialog(() => alertConfirm(prompt, note));
     let settle!: OpenQuestion["settle"];
     const settled = new Promise<ConsentAnswer>((resolve) => {
         settle = (answer) => {
@@ -1711,7 +1721,7 @@ const askGuardedChanges = async (plugin: PluginIdentity, mode: ConsentMode, list
         const shown = changes.slice(0, 8);
         const lines = shown.map((change) => `- ${change.text}`);
         if (changes.length > shown.length) lines.push(language.pluginGuardedMore(changes.length - shown.length));
-        const prompt = language.pluginGuardedConsent(textInQuestion(plugin.name), lines.join("\n"));
+        const prompt = language.pluginGuardedConsent(installedInQuestion(plugin), lines.join("\n"));
         const keys = changes.map(keyOf);
         const reply = await confirmPluginConsent(plugin.name, prompt, keys, isCurrent, () => open().length === 0);
         if (!isCurrent() || reply === "saved") return;
@@ -4067,7 +4077,7 @@ export const makeRisuaiAPIV3 = (
         unsafeWriteNotices.add(notice + identity.name);
         // Some embedded hosts mock the alert module without the optional toast helper.
         try {
-            pluginAlerts.alertToast?.(notice.replace("{name}", identity.name));
+            pluginAlerts.alertToast?.(notice.replace("{name}", () => installedInQuestion(identity)));
         } catch {
             /* A missing notification host must never turn a refusal into a write. */
         }
