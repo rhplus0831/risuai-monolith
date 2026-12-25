@@ -22,17 +22,18 @@ export function presetOocToggles(ref: ChatRef) {
 }
 
 /**
- * Names the toggles whose typed text is lost with the chat's own map: a text the preset holds too comes back with the
- * next copy. Outside a text toggle a number is a choice. A toggle that is no longer defined goes by its key.
+ * The keys and names of the toggles whose typed text is lost with the chat's own map: a text the preset holds too
+ * comes back with the next copy. Outside a text toggle a number is a choice. A toggle that is no longer defined goes
+ * by its key.
  */
-export function ownOocTexts(ref: ChatRef, definitionsText: string): string[] {
+export function ownOocTexts(ref: ChatRef, definitionsText: string): [key: string, name: string][] {
     const { map: preset } = presetOocToggles(ref);
     const toggles = new Map(valueToggles(parseToggleSyntax(definitionsText)).map((toggle) => [toggle.key, toggle]));
     return Object.entries(oocToggleMap(findChat(ref)?.oocToggles)).flatMap(([key, value]) => {
         const toggle = toggles.get(key);
         const isText = toggle?.type === "text" || toggle?.type === "textarea";
         const typed = value.trim() !== "" && (isText || !/^\d+$/.test(value));
-        return typed && value !== preset[key] ? [toggle?.value ?? key] : [];
+        return typed && value !== preset[key] ? [[key, toggle?.value ?? key]] : [];
     });
 }
 

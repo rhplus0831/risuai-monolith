@@ -227,10 +227,17 @@
 
     /** Switching the chat's own toggles off deletes them, so texts typed there are named and asked about first. */
     async function switchOwnToggles(target: ChatRef, enabled: boolean) {
+        const definitions = toggleDefinitions;
+        const asked = new Set<string>();
         const release = pinChat(target);
         try {
-            const lost = enabled ? [] : ownOocTexts(target, toggleDefinitions);
-            if (lost.length > 0 && !(await alertConfirm(language.oocToggles.ownOffConfirm(lost)))) return;
+            // Another device can add a text during the question, which is then asked about too.
+            while (!enabled) {
+                const lost = ownOocTexts(target, definitions).filter(([key]) => !asked.has(key));
+                if (lost.length === 0) break;
+                if (!(await alertConfirm(language.oocToggles.ownOffConfirm(lost.map(([, name]) => name))))) return;
+                for (const [key] of lost) asked.add(key);
+            }
             useOwnOocToggles(target, enabled);
         } finally {
             release();

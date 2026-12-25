@@ -703,10 +703,11 @@ it.each([
     },
 );
 
-/** Opens the settings of a chat with these toggles of its own and answers the question, if one comes, after `then`. */
-async function untickOwnToggles(oocToggles: Record<string, string>, answer: boolean, then = () => {}) {
+/** Opens the settings of a chat with these toggles of its own and answers the questions, each after `then`. */
+async function untickOwnToggles(oocToggles: Record<string, string>, answers: boolean[], then = () => {}) {
     fixture.definitionsText =
-        "mood=Mood=text\nscene=Scene=textarea\nage=Age=text\nstyle=Style=select=Brief,Long\nooc=OOC mode";
+        "mood=Mood=text\nscene=Scene=textarea\nage=Age=text\nstyle=Style=select=Brief,Long\nooc=OOC mode\n" +
+        "notes=Notes=text\nmoreNotes=Notes=text";
     fixture.chat.oocToggles = oocToggles;
     if (!instance) render();
     if (!document.querySelector("#ooc-toggle-settings")) settingsButton()!.click();
@@ -716,7 +717,7 @@ async function untickOwnToggles(oocToggles: Record<string, string>, answer: bool
         then();
         await tick();
         mocks.doingAlert.mockReturnValue(false);
-        return answer;
+        return answers.shift()!;
     });
     const own = element<HTMLInputElement>('#ooc-toggle-settings input[type="checkbox"]');
     expect(own.checked).toBe(true);
@@ -741,7 +742,7 @@ it("asks before the texts typed in the chat's own toggles go, names their toggle
     const release = vi.fn();
     mocks.pinChat.mockReturnValue(release);
     let pinned = false;
-    const box = await untickOwnToggles({ ...own }, false, () => {
+    const box = await untickOwnToggles({ ...own }, [false], () => {
         pinned = mocks.pinChat.mock.calls.length === 1 && release.mock.calls.length === 0;
         // The press on No lands outside the settings.
         document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
@@ -755,10 +756,30 @@ it("asks before the texts typed in the chat's own toggles go, names their toggle
     expect(fixture.chat.oocToggles).toEqual(own);
     expect(mocks.setChatMeta).not.toHaveBeenCalled();
 
-    expect((await untickOwnToggles({ ...own }, true)).checked).toBe(false);
+    expect((await untickOwnToggles({ ...own }, [true])).checked).toBe(false);
     expect(mocks.setChatMeta).toHaveBeenCalledExactlyOnceWith(ref, {}, ["oocToggles"]);
     expect(Object.hasOwn(fixture.chat, "oocToggles")).toBe(false);
 });
+
+it.each([true, false])(
+    "asks again about texts that another device adds during the question (then answered: %s)",
+    async (deleteThem) => {
+        // Scene was named already, Style is a choice, and the second Notes is a toggle of its own.
+        const later = { scene: "Longer", notes: "mine", age: "17", style: "1", moreNotes: "theirs" };
+        const box = await untickOwnToggles({ scene: "Long", notes: "mine" }, [true, deleteThem], () => {
+            fixture.chat.oocToggles = { ...later };
+            fixture.definitionsText = "";
+        });
+        const questions = [
+            ["Scene", "Notes"],
+            ["Age", "Notes"],
+        ].map((names) => [language.oocToggles.ownOffConfirm(names)]);
+        expect(mocks.alertConfirm.mock.calls).toEqual(questions);
+        expect(box.checked).toBe(!deleteThem);
+        expect(fixture.chat.oocToggles).toEqual(deleteThem ? undefined : later);
+        expect(mocks.setChatMeta).toHaveBeenCalledTimes(deleteThem ? 1 : 0);
+    },
+);
 
 it.each([
     ["only choices", { style: "1", ooc: "0", retired: "1" }],
@@ -767,7 +788,7 @@ it.each([
     ["nothing", {}],
 ])("switches the chat's own toggles off without a question when they hold %s", async (_, own) => {
     writePresetField(displayScope, "oocToggles", { mood: "calm", oldNotes: "saved" });
-    expect((await untickOwnToggles(own, false)).checked).toBe(false);
+    expect((await untickOwnToggles(own, [])).checked).toBe(false);
     expect(mocks.alertConfirm).not.toHaveBeenCalled();
     expect(mocks.setChatMeta).toHaveBeenCalledExactlyOnceWith(ref, {}, ["oocToggles"]);
 });
