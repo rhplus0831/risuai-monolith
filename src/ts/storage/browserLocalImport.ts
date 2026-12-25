@@ -9,6 +9,7 @@ import { language } from "src/lang";
 import { alertNormalWait } from "../alert";
 import {
     hasPermissionGrant,
+    hasPermissionRefusal,
     getLastGrantTime,
     loadPluginPermissions,
     recordPermissionGrants,
@@ -283,7 +284,8 @@ async function importPermissions(legacy: LocalForage) {
     for (const [key, value] of list) {
         if (key.endsWith("_lastGrantTime") && typeof value === "number") {
             lastGrantTime[key] = value;
-        } else if (value === true) {
+        } else if (value === true && !hasPermissionRefusal(key)) {
+            // A No on the server is newer than what this browser still holds.
             grants.push(key);
         }
     }
@@ -299,7 +301,7 @@ async function importPermissions(legacy: LocalForage) {
             key.endsWith("_lastGrantTime") && typeof value === "number"
                 ? (getLastGrantTime(key) ?? -Infinity) >= value
                 : value === true
-                  ? hasPermissionGrant(key)
+                  ? hasPermissionGrant(key) || hasPermissionRefusal(key)
                   : true;
         if (kept) {
             await removeIfUnchanged(legacy, key, value);

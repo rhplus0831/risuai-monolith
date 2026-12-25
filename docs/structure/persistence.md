@@ -172,7 +172,8 @@ local deletion, permission revocations, and restore handling.
   (`localStorage`), so a value deleted on the server does not return from here. Credential reads are masked: the engine
   id and the key's hint decide whether the pair is the same.
 - `importPermissions` still removes verified legacy `plugin_permissions` entries if `localStorage.setItem` fails
-  (`QuotaExceededError`, for example). Leftovers without a completion marker could restore revoked grants.
+  (`QuotaExceededError`, for example). Leftovers without a completion marker could restore revoked grants. A legacy Yes
+  does not replace a No that the server holds.
 
 ### Access
 

@@ -566,6 +566,20 @@ describe("permissions", () => {
         expect([...table(PERMISSIONS).keys()]).toEqual([]);
     });
 
+    it("leaves a No that the server holds, and deletes the old Yes of this browser", async () => {
+        fake.set("pluginPermissions", "main", { grants: {}, lastGrantTime: {}, refused: { hash_db: true } });
+        await permissions.loadPluginPermissions();
+        table(PERMISSIONS).set("hash_db", true);
+        table(PERMISSIONS).set("hash_inlay", true);
+        await importer.importBrowserLocalData();
+        expect(fake.data("pluginPermissions", "main")).toEqual({
+            grants: { hash_inlay: true },
+            lastGrantTime: {},
+            refused: { hash_db: true },
+        });
+        expect([...table(PERMISSIONS).keys()]).toEqual([]);
+    });
+
     it("keeps the local grants when the server write fails", async () => {
         table(PERMISSIONS).set("hash_db", true);
         fake.failNext = { status: 500, times: 5, match: (path) => path.includes("pluginPermissions") };
