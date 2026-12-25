@@ -15,7 +15,7 @@
 // Usage: node util/playwright/checkLlmTransport.mjs
 import http from "node:http";
 import { chromium } from "playwright-core";
-import { chromePath, openApp, startStack } from "./stack.mjs";
+import { chromePath, openApp, recordAppResponses, startStack } from "./stack.mjs";
 
 const SENTINEL = "sk-proxy-BROWSERCHECK-9999";
 const results = [];
@@ -76,19 +76,23 @@ try {
         });
     });
     const responseBodies = [];
-    context.on("requestfinished", (request) => {
-        responseBodies.push(
-            (async () => {
-                const response = await request.response();
-                const body = response ? await response.body().catch(() => Buffer.alloc(0)) : Buffer.alloc(0);
-                return {
-                    url: request.url(),
-                    body: body.toString("latin1"),
-                    headers: JSON.stringify(response?.headers() ?? {}),
-                };
-            })(),
-        );
-    });
+    // A request the app cut off has response headers too. The verdict on the bodies of the app's responses
+    // rests on `recordAppResponses`; a body that cannot be read here counts as empty.
+    for (const event of ["requestfinished", "requestfailed"]) {
+        context.on(event, (request) => {
+            responseBodies.push(
+                (async () => {
+                    const response = await request.response();
+                    const body = response ? await response.body().catch(() => Buffer.alloc(0)) : Buffer.alloc(0);
+                    return {
+                        url: request.url(),
+                        body: body.toString("latin1"),
+                        headers: JSON.stringify(response?.headers() ?? {}),
+                    };
+                })(),
+            );
+        });
+    }
     await context.route(
         (url) => url.hostname !== "localhost",
         (route) => route.fulfill({ status: 500, body: "{}" }),
@@ -98,6 +102,7 @@ try {
     page.on("pageerror", (e) => pageErrors.push(String(e).slice(0, 300)));
     const consoleLines = [];
     page.on("console", (m) => consoleLines.push(`${m.type()}: ${m.text().slice(0, 300)}`));
+    const recorder = await recordAppResponses(page, stack.baseURL);
     await openApp(page, stack.baseURL);
 
     const evaluate = (body, arg) =>
@@ -142,12 +147,16 @@ try {
         const chaId = characterStore.addCharacter(char);
         selection.selectCharacter(chaId);
         const chatId = chatStore.selectedChatId(chaId);
+        // A chat is sent only with its own model preset, prompt preset and persona, picked in its panel.
+        const { pickBinding } = await import("/src/ts/storage/chatBindingPick.ts");
+        const picks = { modelPresetId: views.activeModelPreset.id, promptPresetId: views.activePreset.id, personaId: views.activePersona.id };
+        const bound = Object.entries(picks).every(([field, id]) => pickBinding(field, id, { chaId, chatId }));
         await sync.flushResources();
-        return { chaId, chatId, credentialId };
+        return { chaId, chatId, credentialId, bound };
         `,
         { providerURL, sentinel: SENTINEL },
     );
-    check("seeded a character and a chat", !!seeded.chaId && !!seeded.chatId, seeded);
+    check("seeded a character and a bound chat", !!seeded.chaId && !!seeded.chatId && seeded.bound, seeded);
     browserRequests.length = 0;
 
     // The key, typed into the API Keys page's named-key input (Enter replaces it).
@@ -283,7 +292,12 @@ try {
         leaked.length === 0 && carrying.length === 1,
         { leaked: leaked.map((r) => `${r.method} ${r.url}`), carrying: carrying.map((r) => `${r.method} ${r.url}`) },
     );
-    const bodies = await Promise.all(responseBodies);
+    const { responses, gaps } = await recorder.finish();
+    check("network: every app response was captured", responses.length > 0 && gaps.length === 0, gaps);
+    const bodies = [
+        ...(await Promise.all(responseBodies)),
+        ...responses.map(({ url, body }) => ({ url, body: body.toString("latin1"), headers: "" })),
+    ];
     const echoed = bodies.filter((r) => r.body.includes(SENTINEL) || r.headers.includes(SENTINEL));
     check(
         "network: no response carried the key",
