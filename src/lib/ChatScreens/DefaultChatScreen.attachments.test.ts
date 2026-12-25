@@ -338,6 +338,35 @@ it("says how many files are on their way and whether a send waits, only in their
     expect(attachmentStatus(ui)).toBe("");
 });
 
+it.each(["a file on its way", "text whose translation is still to come"] as const)(
+    "offers no Continue with %s where it would offer none once that is in the box",
+    async (coming) => {
+        const ui = await mountHookComposer({
+            configureChat: (chat) => {
+                chat.message.push({ role: "user", data: "switched off", chatId: "a-off", disabled: true });
+            },
+        });
+        const uploads = await holdUploads();
+        if (coming !== "a file on its way") {
+            Object.assign(ui.settings.memoryTranslateMedia, { useAutoTranslateInput: true, translator: "ko" });
+            flushSync();
+        }
+        ui.menu();
+        const offered = () => !(ui.menuItem(language.continueResponse) as HTMLButtonElement).disabled;
+        expect(offered()).toBe(true);
+        if (coming === "a file on its way") pastePicture(ui);
+        else ui.enter(ui.translation()!, "강을 바라본다.");
+        expect(offered()).toBe(false);
+
+        if (coming === "a file on its way") {
+            await until(() => uploads.length === 1);
+            uploads[0].resolve("photo");
+            await until(() => attachments(ui) === 1);
+        } else ui.enter(ui.input(), "I look at the river.");
+        expect(offered()).toBe(false);
+    },
+);
+
 it("asks before the page closes for as long as a message waits for its file", async () => {
     const ui = await mountHookComposer({ configureChat: () => {} });
     const { unloadWarning } = await import("src/ts/storage/resourceSync.svelte");

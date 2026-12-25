@@ -134,8 +134,8 @@ message jumps, navigation, greeting controls and screenshot export.
   cancels the pending send. Only fields that still match the captured values clear on submission.
 - The side menu's `canContinue` requires a live tail with at least two held rows. Empty Continue targets the latest
   eligible reply in that tail (`continueTurn` in `shared/eligibleHistory.ts`). It skips comments including branch links
-  and disabled rows, stops at a history reset and stays unavailable after a user turn. With input or files the menu
-  checks the physical last row and the job continues the new input.
+  and disabled rows, stops at a history reset and stays unavailable after a user turn. With input or files, also those
+  still on their way, the menu checks the physical last row and the job continues the new input.
 - The Draft card sits in the composer block directly above the main row, so a fixed composer keeps both in view. It is
   displayed only with Draft text, a running Draft hook or the focused Draft textarea (`draftCardShown`). Otherwise a
   chat with a Draft hook shows the main box alone.

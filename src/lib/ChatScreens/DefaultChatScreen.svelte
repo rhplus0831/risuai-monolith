@@ -1060,10 +1060,14 @@
         await scrollToChatTarget(ref, { absoluteIndex: turn - 1 });
     }
 
+    /** A file or a translation still on its way counts as input: a Continue waits for it and takes it along. */
     const canContinue = $derived(
         !chatWindow(currentChatRef())?.hasNewer &&
             messages.length >= 2 &&
-            (composer.input || composer.files.length ? messages.at(-1) : continueTurn(messages))?.role === "char",
+            (composer.input || composer.files.length || attaching || (translatesInput && composer.translate)
+                ? messages.at(-1)
+                : continueTurn(messages)
+            )?.role === "char",
     );
 
     const holdsCommands = () => isCommandLine(composer.input);
