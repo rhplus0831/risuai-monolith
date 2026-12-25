@@ -4,7 +4,8 @@ import { startProvider } from "./tests/provider";
 
 // What a real browser requests for a card's content, which the simulated page of the unit tests cannot show
 // (`src/ts/parser/remoteMedia.ts`, `src/ts/parser/remoteMediaTrust.svelte.ts`). A loopback server stands for the
-// author's and logs each request, before and after the question of `src/lib/ChatScreens/RemoteMediaBanner.svelte`.
+// author's and logs each request, before and after the question of `src/lib/ChatScreens/RemoteMediaBanner.svelte` and
+// its dialog.
 
 const PLAYER = "www.youtube.com";
 
@@ -52,6 +53,13 @@ const test = base.extend<{ media: { host: string; requested: () => string[]; for
             response.end('<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"></svg>');
         });
         const blocked = await isolateContext(page.context());
+        // The dialog about the servers is closed to the page (`src/ts/gui/serverDialog.ts`), and to Playwright with it.
+        await page.addInitScript(() => {
+            const attachShadow = Element.prototype.attachShadow;
+            Element.prototype.attachShadow = function (init) {
+                return attachShadow.call(this, { ...init, mode: "open" });
+            };
+        });
         try {
             await openApp(page, baseURL!);
             await settle(page);
@@ -79,7 +87,12 @@ const test = base.extend<{ media: { host: string; requested: () => string[]; for
 });
 
 const question = (page: Page) =>
-    page.getByRole("region", { name: "Load pictures, sounds and fonts from these servers?" });
+    page.getByRole("region", { name: "Load pictures, sounds and fonts from other servers?" });
+/** Opens the dialog, in which alone a server can be allowed. */
+async function choose(page: Page) {
+    await question(page).getByRole("button", { name: "Choose servers" }).click();
+    return page.getByRole("dialog", { name: "Load pictures, sounds and fonts from these servers?" });
+}
 
 /** Until the greeting stands there and the page had time to request what it names. */
 async function shown(page: Page) {
@@ -93,12 +106,13 @@ test("a card's server gets no request before the person agrees, and then one for
     media: { host, requested, forget },
 }) => {
     await shown(page);
-    await expect(question(page)).toContainText(`http://${host}/`);
-    await expect(question(page)).toContainText("text=MediaProbe");
+    const dialog = await choose(page);
+    await expect(dialog).toContainText(`http://${host}/`);
+    await expect(dialog).toContainText("text=MediaProbe");
     expect(requested()).toEqual([]);
 
-    await question(page).getByText(PLAYER, { exact: true }).click();
-    await question(page).getByRole("button", { name: "Load these" }).click();
+    await dialog.getByText(PLAYER, { exact: true }).click();
+    await dialog.getByRole("button", { name: "Load these" }).click();
     await expect(question(page)).toHaveCount(0);
     await expect.poll(requested).toEqual(ways);
     await expect(page.locator(".chattext iframe")).toHaveCount(0);
@@ -125,8 +139,9 @@ test("a refused server gets no request after a reload either, until a tapped pic
     expect(requested()).toEqual([]);
 
     await page.locator(".chattext img").first().click();
-    await expect(question(page)).toContainText(host);
-    await expect(question(page)).not.toContainText(PLAYER);
-    await question(page).getByRole("button", { name: "Load these" }).click();
+    const dialog = await choose(page);
+    await expect(dialog).toContainText(host);
+    await expect(dialog).not.toContainText(PLAYER);
+    await dialog.getByRole("button", { name: "Load these" }).click();
     await expect.poll(requested).toEqual(ways);
 });

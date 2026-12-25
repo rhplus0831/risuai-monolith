@@ -164,9 +164,10 @@ back to the stores. Follow [Add a screen or modal](#add-a-screen-or-modal) to ad
 ### Escape order
 
 - Window capture runs first, and `initHotkey`'s listener, installed by `startApp` before any panel mounts, runs ahead of
-  the panels. When `topEscapeOwner()` is the popup editor it closes the session as `accept`, except in Remote Host Mode.
-  When it is an alert or progress overlay it answers it. Either way, and for any auto-repeated Escape, it stops the
-  event there.
+  the panels. While the [dialog about servers](ui-theming.md#dialogs-popovers-and-portals) is open, `serverDialogKey`
+  lets no key past it: the browser works that dialog and closes it on Escape. When `topEscapeOwner()` is the popup
+  editor it closes the session as `accept`, except in Remote Host Mode. When it is an alert or progress overlay it
+  answers it. Either way, and for any auto-repeated Escape, it stops the event there.
 - `topEscapeOwner` (`src/ts/gui/dialogLayers.ts`) ranks the terminal notice first, then the popup editor while no alert
   is up or its parent alert is visible, then alerts, `topBindingLayer()`, the memory modal and the memo panel.
   `PopupEditor` and `StructuredMemoryPanel` act on Escape only when it names them.

@@ -745,21 +745,6 @@ it("keeps plugin panel classes and attributes on the HTML wrapper inside the sec
     }
 });
 
-it("asks above the transcript about the servers that the open chat's content waits for", async () => {
-    const { target } = await mountComposer();
-    const { mediaGate, waitForMedia } = await import("src/ts/parser/remoteMediaTrust.svelte");
-    const question = () => target.querySelector(`[aria-label="${language.remoteMedia.ask}"]`);
-    const releases = ["c", "someone-else"].map((chaId) =>
-        waitForMedia(mediaGate(chaId), new Map([[`${chaId}.example`, `https://${chaId}.example/a.png`]])),
-    );
-    flushSync();
-    expect(question()?.textContent).toContain("https://c.example/a.png");
-    expect(question()?.textContent).not.toContain("someone-else");
-    for (const release of releases) release();
-    flushSync();
-    expect(question()).toBeNull();
-});
-
 it("reveals the latest message once after a notification request and clears the request before the tick", async () => {
     await mountComposer();
     const { ShowLatestMessageStore } = await import("src/ts/stores.svelte");

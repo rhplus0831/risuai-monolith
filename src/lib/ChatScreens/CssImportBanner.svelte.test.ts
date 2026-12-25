@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { flushSync, mount, unmount } from "svelte";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { language } from "src/lang";
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import {
@@ -9,6 +9,7 @@ import {
     resetCssImportTrustState,
     MAX_PENDING_CSS_IMPORT_HOSTS,
 } from "src/ts/parser/cssImportTrust.svelte";
+import { shownServerDialog } from "src/ts/gui/tests/shownServerDialog";
 import CssImportBanner from "./CssImportBanner.svelte";
 
 let target: HTMLElement;
@@ -26,6 +27,8 @@ afterEach(async () => {
     target.remove();
     settings.ui.allowedCssImportHosts = [];
     resetCssImportTrustState();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
 });
 function click(label: string) {
     const button = [...target.querySelectorAll("button")].find((element) => element.textContent.trim() === label);
@@ -34,7 +37,8 @@ function click(label: string) {
     flushSync();
 }
 
-it("appears for blocked domains, explains app-wide trust, and saves Allow immediately", () => {
+it("appears for blocked domains, explains app-wide trust, and saves what the dialog's button allows", async () => {
+    vi.useFakeTimers();
     expect(target.querySelector('[role="region"]')).toBeNull();
     recordBlockedCssImport("evil.example", "https://evil.example/style.css");
     flushSync();
@@ -42,7 +46,21 @@ it("appears for blocked domains, explains app-wide trust, and saves Allow immedi
     expect(target.textContent).toContain(language.cssImportTrust.warning);
     expect(target.querySelector('[title="https://evil.example/style.css"]')).not.toBeNull();
     const version = cssImportTrust.cssImportPolicyVersion;
+    // A card can cover the bar or change its words, so the dialog asks once more, and says what else it allows.
     click(language.cssImportTrust.allow);
+    expect(settings.ui.allowedCssImportHosts).toEqual([]);
+    const dialog = shownServerDialog()!;
+    expect(dialog.querySelector("li")!.textContent).toContain("evil.example");
+    expect(dialog.querySelector("input")).toBeNull();
+    expect(dialog.textContent).toContain(language.cssImportTrust.warning);
+    expect(dialog.textContent).toContain(language.cssImportTrust.everyChat);
+    expect(dialog.textContent).toContain("https://evil.example/style.css");
+    vi.advanceTimersByTime(1000);
+    [...dialog.querySelectorAll("button")]
+        .find((button) => button.textContent === language.cssImportTrust.allow)!
+        .click();
+    await vi.advanceTimersByTimeAsync(0);
+    flushSync();
     expect(settings.ui.allowedCssImportHosts).toEqual(["evil.example"]);
     expect(cssImportTrust.cssImportPolicyVersion).toBe(version + 1);
     expect(target.querySelector('[role="region"]')).toBeNull();

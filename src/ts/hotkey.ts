@@ -40,6 +40,7 @@ import { createDialogKeyGate } from "./alertQueue";
 import { chatCheckpointsDialog, checkpointLoadBusy } from "./checkpoints/chatCheckpoints.svelte";
 import { chatHistoryBusy, chatHistoryDialog } from "./checkpoints/chatHistory.svelte";
 import { topBindingLayer, topEscapeOwner, editorNavigationBlocked, type BindingLayer } from "./gui/dialogLayers";
+import { serverDialogKey } from "./gui/serverDialog";
 import { closePopupEditorSession } from "./popupEditorSession.svelte";
 import { isImeComposing } from "./ime";
 import { hostMode } from "./network/remoteHost";
@@ -54,8 +55,9 @@ import { hostMode } from "./network/remoteHost";
 
 /**
  * Installs the key handling (`startApp`, `src/startApp.ts`). Call it once per document: it does not deduplicate its
- * listeners. The capture-phase `window` keydown and keyup listeners feed the dialog key gate (`createDialogKeyGate`,
- * `src/ts/alertQueue.ts`). The `document` keydown handler:
+ * listeners. The first ones let no key past the window while the dialog about servers is open
+ * (`src/ts/gui/serverDialog.ts`). The capture-phase `window` keydown and keyup listeners feed the dialog key gate
+ * (`createDialogKeyGate`, `src/ts/alertQueue.ts`). The `document` keydown handler:
  * - runs nothing behind the terminal notice or during IME composition;
  * - while a dialog is shown or queued, stops Escape at the document and runs no hotkey: only Enter and Escape answer
  *   the dialog;
@@ -72,6 +74,10 @@ import { hostMode } from "./network/remoteHost";
  * - runs the actions of `onePerPress` once while their shortcut is held, and still keeps the browser's default off.
  */
 export function initHotkey() {
+    for (const type of ["keydown", "keypress", "keyup"] as const) {
+        window.addEventListener(type, serverDialogKey, true);
+    }
+
     // Every stroke of Enter and Escape, seen before any element can stop it: a dialog takes a key only
     // from a stroke that began after it appeared (`createDialogKeyGate`).
     const dialogKeys = createDialogKeyGate(alertStore);

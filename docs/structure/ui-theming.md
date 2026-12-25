@@ -65,6 +65,9 @@ Look for component contracts in their `<script>` headers and module contracts in
 - `src/ts/gui/dialogLayers.ts`: `topBindingLayer` names the topmost open popup editor, picker, or chat dialog, and
   `topEscapeOwner` adds the terminal notice, alerts, the memory modal and the memo panel. Follow
   [Escape order](app-shell.md#escape-order) when adding capture handlers. Components own local dismissal behavior.
+- `src/ts/gui/serverDialog.ts` (`askAboutServers`) asks before content of a card may use a server. It stands in the top
+  layer and a closed shadow root, and takes no style, variable or font from the page. See its header before adding to
+  it, and `src/ts/gui/tests/shownServerDialog.ts` for tests.
 - On a backdrop containing the panel, use `{@attach backdropDismiss(close)}` from `src/ts/gui/backdropDismiss.ts`. It
   requires both press and release on the backdrop, checking `elementFromPoint` under pointer capture so dragging a text
   selection out of the panel keeps it open. A sibling backdrop like `InputHookPicker`'s needs no helper.

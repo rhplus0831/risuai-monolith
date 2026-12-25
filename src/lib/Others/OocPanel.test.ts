@@ -6,6 +6,8 @@ import type { Chat } from "../../../shared/database";
 import type { OocExchange } from "../../../shared/ooc";
 import { language } from "src/lang";
 import { discardEditorDraft, editorDrafts } from "src/ts/gui/editorDrafts.svelte";
+import { closeServerDialog } from "src/ts/gui/serverDialog";
+import { shownServerDialog } from "src/ts/gui/tests/shownServerDialog";
 import type { OocSessionState, readOocSegments } from "src/ts/ooc/oocSession.svelte";
 import { openOocPanel, closeOocPanel } from "src/ts/ooc/oocPanel.svelte";
 import { mediaGate, waitForMedia } from "src/ts/parser/remoteMediaTrust.svelte";
@@ -451,11 +453,13 @@ it("opens media in its rows, and asks about their servers where the panel covers
     const bodies = [...document.querySelectorAll<HTMLElement>("[data-chat-body]")];
     expect(bodies.length).toBeGreaterThan(0);
     expect(bodies.every((body) => body.dataset.opensMedia === "true")).toBe(true);
-    const question = () => document.querySelector(`[data-ooc-panel] [aria-label="${language.remoteMedia.ask}"]`);
+    const question = () => document.querySelector(`[data-ooc-panel] [aria-label="${language.remoteMedia.askInChat}"]`);
     expect(question()).toBeNull();
     releases.push(waitForMedia(mediaGate(ref.chaId), new Map([["a.example", "https://a.example/a.png"]])));
     flushSync();
-    expect(question()?.textContent).toContain("a.example");
+    question()!.querySelector("button")!.click();
+    expect(shownServerDialog()?.textContent).toContain("a.example");
+    closeServerDialog();
     expect(question()?.parentElement?.classList.contains("lg:hidden")).toBe(true);
 });
 

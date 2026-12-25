@@ -2809,8 +2809,11 @@
                 class="chat-screen-content-width col-start-1 row-start-1"
                 style:--chat-screen-width="{settings.ui.chatScreenWidth ?? 900}px"
             >
-                <CssImportBanner />
-                <RemoteMediaBanner chaId={displayedChat.chaId} />
+                <!-- Another chat gets new bars, which closes the dialog of the old ones. -->
+                {#key displayedChat.chatId}
+                    <CssImportBanner />
+                    <RemoteMediaBanner chaId={displayedChat.chaId} />
+                {/key}
                 <RefusedDataBanner form="chat" chaId={displayedChat.chaId} chatId={displayedChat.chatId} />
             </div>
         {/if}

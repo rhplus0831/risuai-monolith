@@ -9,6 +9,8 @@ vi.mock("src/ts/process/serverCommands", async () =>
     (await import("src/ts/process/tests/serverCommandsMock")).createServerCommandsMock(),
 );
 
+import { shownServerDialog } from "./gui/tests/shownServerDialog";
+import { askAboutServers, closeServerDialog } from "./gui/serverDialog";
 import { initHotkey } from "./hotkey";
 import { hostMode } from "./network/remoteHost";
 import { alertConfirmWithCheckbox, alertConfirmWithChecklist, openAlertDialog } from "./alert";
@@ -276,3 +278,59 @@ it.each(["input", "textarea"] as const)(
         await expect(dialog.closed).resolves.toBe("yes");
     },
 );
+
+it("leaves every key to the dialog about servers, and none to shortcuts, panels or an alert behind it", async () => {
+    const alert = open("ask");
+    void askAboutServers({ title: "Load?", warning: "", servers: [], agree: "Load" });
+    const behind = vi.fn();
+    const types = ["keydown", "keypress", "keyup"];
+    for (const type of types) window.addEventListener(type, behind, true);
+    try {
+        for (const target of [shownServerDialog()!.querySelector("button")!, document.body]) {
+            for (const key of ["q", "Enter", "Escape"]) {
+                const press = (repeat: boolean) =>
+                    target.dispatchEvent(
+                        new KeyboardEvent("keydown", { key, repeat, bubbles: true, composed: true, cancelable: true }),
+                    );
+                // The browser presses a button or closes the dialog, but not for a key that is still held.
+                expect([press(false), press(true)], key).toEqual([true, false]);
+                for (const type of types.slice(1))
+                    target.dispatchEvent(new KeyboardEvent(type, { key, bubbles: true, composed: true }));
+            }
+        }
+        expect(behind).not.toHaveBeenCalled();
+        expect(get(settingsOpen)).toBe(false);
+        expect(alertStore.visibleHandle()).toBe(alert);
+        closeServerDialog();
+        stroke(document.body, "Escape");
+        expect(behind).toHaveBeenCalled();
+        expect(alertStore.visibleHandle()).toBeNull();
+    } finally {
+        closeServerDialog();
+        for (const type of types) window.removeEventListener(type, behind, true);
+    }
+});
+
+// Content of a card can ask to hold a key or to press it again and again, after a tap that moved the focus.
+it("lets a key press the button that loads servers only if it went down after a while without one", () => {
+    void askAboutServers({ title: "Load?", warning: "", servers: [], agree: "Load" });
+    const [load, cancel] = shownServerDialog()!.querySelectorAll("button");
+    /** Whether the browser would press the button that has the focus. */
+    const pressed = (key: string) =>
+        document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    try {
+        vi.advanceTimersByTime(100);
+        expect(pressed("Enter")).toBe(true);
+        expect((load.getRootNode() as ShadowRoot).activeElement).toBe(cancel);
+        load.focus();
+        for (const key of ["Enter", " ", "Enter", " "]) {
+            vi.advanceTimersByTime(500);
+            expect(pressed(key), key).toBe(false);
+            expect([pressed("Tab"), pressed("Escape")]).toEqual([true, true]);
+        }
+        vi.advanceTimersByTime(800);
+        expect([pressed("Enter"), pressed(" ")]).toEqual([true, true]);
+    } finally {
+        closeServerDialog();
+    }
+});

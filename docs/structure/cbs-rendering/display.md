@@ -30,10 +30,11 @@ edits.
   error fallback.
 - `shared/cssImportPolicy.ts`: CSS import target decoding, hostname normalization and the font allowlist.
   `src/ts/parser/cssImportTrust.svelte.ts` owns session prompts and policy invalidation;
-  `src/lib/ChatScreens/CssImportBanner.svelte` offers host approval and session dismissal.
+  `src/lib/ChatScreens/CssImportBanner.svelte` offers session dismissal and opens the dialog that approves a host.
 - `src/ts/parser/remoteMedia.ts` closes the media addresses of other servers in rendered content and opens them again.
-  `src/ts/parser/remoteMediaTrust.svelte.ts` reads and stores the answers (`remoteMedia` on the character or group) and
-  `src/lib/ChatScreens/RemoteMediaBanner.svelte` asks.
+  `src/ts/parser/remoteMediaTrust.svelte.ts` reads and stores the answers (`remoteMedia` on the character or group).
+  `src/lib/ChatScreens/RemoteMediaBanner.svelte` refuses or opens the dialog. A card can cover and reword both bars, so
+  only the [dialog about servers](../ui-theming.md#dialogs-popovers-and-portals) may let one in.
 - `src/lib/Playground/PlaygroundSyntax.svelte` runs `risuChatParser` with `consistantChar` (fixed names).
   `src/lib/Playground/PlaygroundParser.svelte` runs `ParseMarkdown` with no character or display scripts.
 

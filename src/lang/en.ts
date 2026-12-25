@@ -70,6 +70,8 @@ export const languageEnglish = {
         description:
             "Known font services and selected Korean font CDN paths are allowed by default. Other HTTPS stylesheets need your approval; saved domains apply to all chats. Pictures and sounds from saved domains load without a question too.",
         domain: "Domain or HTTPS URL",
+        ask: "Allow stylesheets from this domain?",
+        everyChat: "Its files then load in every chat without another question.",
         allow: "Allow domain",
         ignore: "Ignore",
         add: "Add",
@@ -79,6 +81,8 @@ export const languageEnglish = {
         limit: "You can allow up to 100 domains. Remove one in Display settings to add another.",
     },
     remoteMedia: {
+        askInChat: "Load pictures, sounds and fonts from other servers?",
+        choose: "Choose servers",
         ask: "Load pictures, sounds and fonts from these servers?",
         warning:
             "These servers see your IP address and any text the character puts in the address. That can include your persona or parts of this chat.",
