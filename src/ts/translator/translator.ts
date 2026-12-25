@@ -690,9 +690,17 @@ async function translateMain(
     return closeUpAsterisks(translations.join(""));
 }
 
+/** A letter or digit of a script that puts spaces between words and attaches no particle to an emphasised part. */
+const SPACED_LETTER = "(?![\\p{sc=Han}\\p{sc=Hiragana}\\p{sc=Katakana}\\p{sc=Hangul}ー])[\\p{L}\\p{N}]";
+const PADDED_PAIR = new RegExp(
+    `(?<!${SPACED_LETTER}|\\*)(\\*{1,3}) *([^*\\s](?:[^*]*[^*\\s])?) *\\1(?!${SPACED_LETTER}|\\*)`,
+    "gu",
+);
+
 /**
  * Google can put spaces inside a pair of asterisks, and Markdown then no longer reads it as emphasis. Takes them
- * out of pairs that open after a space and close before one or punctuation, within one paragraph or list item.
+ * out of pairs within one paragraph or list item. A star next to a letter opens or closes a pair only in Korean,
+ * Japanese and Chinese, which write particles and sentences without a space there.
  * An asterisk with a space at a line start is a list item when the others after it pair up without it.
  */
 function closeUpAsterisks(text: string): string {
@@ -701,8 +709,7 @@ function closeUpAsterisks(text: string): string {
         .map((part) => {
             const paired = (part.match(/\*+/g)?.length ?? 0) % 2 === 0;
             const bullet = paired ? "" : (/^[ \t>]*\* /.exec(part)?.[0] ?? "");
-            const pair = /(^|\s)(\*{1,3}) *([^*\s](?:[^*]*[^*\s])?) *\2(?![^\s\p{P}\p{S}]|\*)/gmu;
-            return bullet + part.slice(bullet.length).replace(pair, "$1$2$3$2");
+            return bullet + part.slice(bullet.length).replace(PADDED_PAIR, "$1$2$1");
         })
         .join("");
 }

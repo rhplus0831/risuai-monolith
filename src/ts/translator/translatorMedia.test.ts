@@ -614,6 +614,8 @@ describe("asterisks in Google's answer", () => {
         ["text around bold parts", "**A** B **C** D ***E***"],
         ["a list", "* one\n* two\n* three"],
         ["a list whose items hold emphasis", "* one *two* three\n* **four** five\n  * six\n> * seven\n> * eight"],
+        ["asterisks inside words and sums", "f*ck this, 2*3 is not 4*5"],
+        ["Japanese text around emphasised parts", "*微笑む。*「やあ」*手を振る。*"],
     ])("leaves %s alone", async (_name, text) => {
         deps.fetch.mockImplementation(async () => Response.json([[[text]]]));
         await expect(translate(text, false)).resolves.toBe(text);
@@ -625,6 +627,13 @@ describe("asterisks in Google's answer", () => {
         ["**Bold** and ***both***.", "** 굵게 ** 그리고 *** 둘 다 ***.", "**굵게** 그리고 ***둘 다***."],
         ["*Waves.\nSits.* Hi.", "* 손짓.\n앉음. * 안녕.", "*손짓.\n앉음.* 안녕."],
         ["* one *two* three\n* four", "* 하나 * 둘 * 셋\n* 넷", "* 하나 *둘* 셋\n* 넷"],
+        // Korean particles and all Japanese and Chinese text stand right beside the pair.
+        ["This is not the *truth*.", "이것은 * 진실 *이 아니다.", "이것은 *진실*이 아니다."],
+        ['"Hi." *She smiles.*', '"안녕."* 그녀가 웃는다. *', '"안녕."*그녀가 웃는다.*'],
+        ['*Smiles.* "Hi." *Waves.*', "* 微笑む。 *「やあ」* 手を振る。 *", "*微笑む。*「やあ」*手を振る。*"],
+        ["She said it **for real**.", "彼女は** 本当 **に言った。", "彼女は**本当**に言った。"],
+        ["She *really* said it.", "她* 真的 *说了。", "她*真的*说了。"],
+        ["(*whispering*) 이리 와", "(* whispering *) come here", "(*whispering*) come here"],
     ])("takes out the spaces Google puts inside the pairs of %j", async (text, answer, shown) => {
         deps.fetch.mockImplementation(async () => Response.json([[[answer]]]));
         await expect(translate(text, false)).resolves.toBe(shown);
