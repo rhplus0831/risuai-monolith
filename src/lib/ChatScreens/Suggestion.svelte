@@ -210,7 +210,9 @@
     const refusalLine = $derived.by(() => {
         void withheldRevision;
         if (refusedChatRef === null || !isSelectedChat(refusedChatRef)) return null;
-        return refusedChatRef.cutOff ? language.suggestionsCutOff : auxRequestRefusal();
+        // Another device can have stored whole suggestions for the chat since.
+        if (refusedChatRef.cutOff) return suggestMessages?.length ? null : language.suggestionsCutOff;
+        return auxRequestRefusal();
     });
 
     const isSelectedChat = (ref: ChatRef) => {

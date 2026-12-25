@@ -632,6 +632,35 @@ describe("Suggestion's requests follow the local sends per chat", () => {
         },
     );
 
+    it("shows suggestions that another device stored for the chat in place of the line about its own cut off ones", async () => {
+        vi.mocked(requestChatData).mockResolvedValueOnce({ type: "success", result: "- on", endReason: "length" });
+        chatStore.appendMessage(chatK, message("k2", "char", "Cut off here, whole on the phone"));
+        open();
+        await tick();
+        await tick();
+        expect(target.textContent).toContain(language.suggestionsCutOff);
+
+        setChatMeta(chatK, { suggestMessages: ["Cross the bridge"] });
+        flushSync();
+        await tick();
+        await tick();
+        expect(target.textContent).toContain("Cross the bridge");
+        expect(target.textContent).not.toContain(language.suggestionsCutOff);
+    });
+
+    it("names the setting when a press replaced the shown suggestions and its answer was cut off", async () => {
+        chatStore.appendMessage(chatK, message("k2", "char", "Cut off after a press"));
+        setChatMeta(chatK, { suggestMessages: ["Older"] });
+        open();
+        vi.mocked(requestChatData).mockResolvedValueOnce({ type: "success", result: "- on", endReason: "length" });
+        vi.mocked(alertConfirm).mockResolvedValueOnce(true);
+        target.querySelector("button")!.click();
+        for (let i = 0; i < 5; i++) await tick();
+        flushSync();
+        expect(target.textContent?.trim()).toBe(language.suggestionsCutOff);
+        expect(stored(chatK)).toEqual(["Older"]);
+    });
+
     it("opened while the selected chat sends, waits for that send's end to request", () => {
         const end = send(chatK);
         open();
