@@ -466,9 +466,36 @@ it.each([
     ["on the page of Standard Risu", "", "transcript"],
     ["on the page of Custom HTML", "customHTML", "transcript"],
     ["in the bookmark list", "", "bookmarks"],
-] as const)("reads the message %s under every light color scheme", async (_name, theme, place) => {
+] as const)("reads the message %s under every color scheme", async (_name, theme, place) => {
     await render(theme, place);
-    expect(unreadable(lightSchemes, { labels: false })).toEqual([]);
+    expect(unreadable(colorSchemeList, { labels: false })).toEqual([]);
+});
+
+it("keeps the colors that can be read on the page, and changes only the others", async () => {
+    await render("");
+    const shown = (scheme: string) => {
+        changeColorScheme(scheme);
+        flushSync();
+        return look("Plain", "italic", "“double”", "‘single’", "1/3").map((text) => text.replace(/ on .*/, ""));
+    };
+    const readable = ["Plain: #fafafa", "italic: #8C8D93", "“double”: #FFB86C", "‘single’: #8BE9FD", "1/3: #a3a3a3"];
+    expect(shown("dark")).toEqual(readable);
+    const lightened = ["Plain: #fafafa", "italic: #909196", "“double”: #FFB86C", "‘single’: #8BE9FD", "1/3: #64748b"];
+    expect(shown("default")).toEqual(lightened);
+    // The page's own variable stays: dialogs, the OOC panel and the rich copy read it on other surfaces.
+    expect(document.documentElement.style.getPropertyValue("--FontColorItalic")).toBe("#8C8D93");
+    expect(shown("light").at(-1)).toBe("1/3: #64748b");
+});
+
+it.each([
+    ["draws a background of its own", '<div class="bg-black"><risutextbox></risutextbox></div>'],
+    ["colors the text itself", "<div><style>:root{--FontColorItalic:#8C8D93}</style><risutextbox></risutextbox></div>"],
+])("leaves the text colors to a custom HTML theme that %s", async (_name, guiHTML) => {
+    settings.ui.guiHTML = guiHTML;
+    await render("customHTML");
+    changeColorScheme("nature");
+    flushSync();
+    expect(look("italic")[0]).toContain("italic: #8C8D93");
 });
 
 const bubbles = [

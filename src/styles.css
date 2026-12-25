@@ -480,6 +480,11 @@ body {
     color: var(--tw-prose-pre-code);
 }
 
+/* `messageSurface` sets the variable where the plugin's gray cannot be read. */
+:where(.chattext.prose-invert) {
+    --tw-prose-body: var(--risu-message-prose, var(--tw-prose-invert-body));
+}
+
 .prose :where(pre code) * {
     font-family: inherit;
 }

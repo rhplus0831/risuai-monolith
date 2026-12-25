@@ -233,10 +233,12 @@ Look for component contracts in their `<script>` headers and module contracts in
   `src/ts/gui/animation.ts` `updateAnimationSpeed` and `src/ts/gui/guisize.ts` `updateGuisize` apply the other display
   values. Boot calls these together ([app shell](app-shell.md#boot)); `src/ts/gui/displayApply.ts`
   `applyDisplaySettings` runs all four for the writers named under Flows.
-- Native controls, prose inversion and built-in chat text colors share the dark fallback for an unknown palette type. A
-  message row takes them for the surface it is drawn on, which `messageSurface` names: the bubbles of `mobilechat` and
-  `cardboard` are light under every palette. The cards of `metatron` and the screen between a picture and the text
-  follow the palette's type, but stay dark for a person's own light text color.
+- Native controls, prose inversion and built-in chat text colors share the dark fallback for an unknown palette type.
+- A message row takes its text colors for the surface it is drawn on, which `messageSurface` names. The bubbles of
+  `mobilechat` and `cardboard` are light under every palette. The cards of `metatron` and the screen between a picture
+  and the text follow the palette's type, but stay dark for a person's own light text color. On the page and in the
+  bookmark list, a built-in text color with a contrast under 4.5 is changed for the row alone: dialogs, the OOC panel
+  and the rich copy read the root's variables.
 
 ## Flows
 

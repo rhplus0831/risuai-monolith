@@ -370,6 +370,7 @@ function contrast(a: string, b: string): number | null {
 
 /** `color` as it is where it can be read on `surface` (contrast 4.5), else its nearest darker or lighter tone that can. */
 function readableOn(surface: string, color: string): string {
+    if ((contrast(surface, color) ?? 21) >= 4.5) return color;
     const end = (contrast(surface, "#000000") ?? 0) > (contrast(surface, "#ffffff") ?? 0) ? 0 : 255;
     let tone = color;
     for (let step = 1; step <= 32 && (contrast(surface, tone) ?? 21) < 4.5; step++) {
@@ -411,7 +412,9 @@ export function messageSurface(
     const scheme = settings.ui.colorScheme ?? defaultColorScheme;
     const page = schemeType(scheme);
     let type: "dark" | "light" = page;
+    // Empty where the color behind the text is not known: every color stays as it is there.
     let surface = "";
+    let isPage = false;
     // CSS that names the bubble's grays has recolored it, and was written for the page's colors.
     if (place === "bubble" && !/\bgray-[123]00\b/.test(customCSS)) {
         type = "light";
@@ -429,23 +432,35 @@ export function messageSurface(
                     .padStart(2, "0"),
             );
         }
+    } else if (
+        place !== "bubble" &&
+        // GUI HTML can draw a background of its own, or set the text colors itself.
+        !(settings.ui.theme === "customHTML" && /\bbg-|background|--FontColor/.test(settings.ui.guiHTML))
+    ) {
+        isPage = true;
+        surface = place === "bookmarks" ? scheme.darkbg : scheme.bgcolor;
     }
-    if (type === page && (type === "dark" || surface === "")) return { type, style: "" };
 
     const colors: Record<string, string> = {};
-    if (type !== page) {
-        for (const [name, color] of Object.entries(textColors[settings.ui.textTheme]?.[type] ?? {})) {
-            colors[`--${name}`] = color;
-        }
+    const text = textColors[settings.ui.textTheme];
+    for (const [name, wanted] of Object.entries(text?.[type] ?? {})) {
+        const color = readableOn(surface, wanted);
+        if (color !== text[page][name]) colors[`--${name}`] = color;
     }
-    // The row's own labels, and `darkbutton` as the chip some of them have.
-    const labels = type === page ? scheme : colorShemes[type];
-    for (const name of ["textcolor", "textcolor2", "draculared", "darkbutton"] as const) {
-        const color =
-            name === "darkbutton"
-                ? labels.darkbutton
-                : readableOn(surface, readableOn(labels.darkbutton, labels[name]));
-        if (color !== scheme[name]) colors[`--color-${name}`] = color;
+    // Lists and details: the gray of `prose-invert`, which `src/styles.css` replaces with this.
+    const prose = readableOn(surface, "#d1d5dc");
+    if (type === "dark" && prose !== "#d1d5dc") colors["--risu-message-prose"] = prose;
+    // The row's own labels, and `darkbutton` as the chip some of them have. The ones of a dark scheme and of the page
+    // are the scheme's.
+    if (type !== page || (type === "light" && surface !== "" && !isPage)) {
+        const labels = type === page ? scheme : colorShemes[type];
+        for (const name of ["textcolor", "textcolor2", "draculared", "darkbutton"] as const) {
+            const color =
+                name === "darkbutton"
+                    ? labels.darkbutton
+                    : readableOn(surface, readableOn(labels.darkbutton, labels[name]));
+            if (color !== scheme[name]) colors[`--color-${name}`] = color;
+        }
     }
     return {
         type,
