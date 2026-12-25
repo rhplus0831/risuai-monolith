@@ -56,12 +56,21 @@ type Secrets = typeof import("../llmSecrets.svelte");
 
 const STORED_KEY = "sk-stored-SENTINEL-AAAA";
 const flat = (
-    field: "openAIKey" | "mistralKey" | "cohereAPIKey" | "nanogptKey" | "openrouterKey" | "claudeAPIKey",
+    field:
+        | "openAIKey"
+        | "mistralKey"
+        | "cohereAPIKey"
+        | "nanogptKey"
+        | "openrouterKey"
+        | "claudeAPIKey"
+        | "vertexPrivateKey",
 ): SecretPath => ({
     kind: "flat",
     field,
 });
 const cred = (id: string): SecretPath => ({ kind: "entry", field: "credentials", id });
+/** A private key as a service account file holds it: every one of them ends with the same line. */
+const privateKey = (body: string) => `-----BEGIN PRIVATE KEY-----\\nMIIE${body}\\n-----END PRIVATE KEY-----\\n`;
 const secretRequests = (fake: FakeResourceServer) =>
     fake.requests.filter((r) => r.path.startsWith("/api/llm-secrets/"));
 const requestLog = (fake: FakeResourceServer) => fake.requests.map((r) => `${r.method} ${r.path}`);
@@ -71,9 +80,9 @@ const onBatch = (path: string) => path === "/api/resources/batch";
 /**
  * Boots the adapter the way `loadData` does over a store holding two named credentials with keys
  * (the only entry map), a stored OpenAI key, and a readable
- * sibling; the boot compare pass has run.
+ * sibling; the boot compare pass has run. `stored` adds keys to it.
  */
-async function boot() {
+async function boot(stored: Record<string, unknown> = {}) {
     vi.resetModules();
     const fake = new FakeResourceServer();
     fake.set("modules", "main", []);
@@ -95,6 +104,7 @@ async function boot() {
             openAIKey: STORED_KEY,
             google: { projectId: "proj", accessToken: "" },
             credentials: { c1: { key: "ck-1" }, c2: { key: "ck-2" } },
+            ...stored,
         }),
     );
     server.current = fake;
@@ -365,6 +375,19 @@ describe("a queued credential write", () => {
             expect(fake.data("llmSecrets", "main").openAIKey).toBe("entered again");
         },
     );
+
+    it.each([
+        ["none was stored", ""],
+        ["an older one was stored", privateKey("OLDER")],
+    ])("gives way to another private key stored elsewhere when %s, though they end alike", async (_, stored) => {
+        const { fake, sync, secrets } = await boot({ vertexPrivateKey: stored });
+        secrets.setSecret(flat("vertexPrivateKey"), privateKey("QUEUED"));
+        const record = fake.data("llmSecrets", "main");
+        fake.set("llmSecrets", "main", { ...record, vertexPrivateKey: privateKey("NEWER") });
+        await expect(sync.awaitSecretWrites()).rejects.toThrow("Another tab or device changed a key");
+        expect(fake.data("llmSecrets", "main").vertexPrivateKey).toBe(privateKey("NEWER"));
+        expect(alerts.normal.mock.calls).toEqual([["reloaded"]]);
+    });
 
     it("gives way in the auxiliary record too, and the barrier fails for the key that was not saved", async () => {
         const { fake, sync, secrets } = await boot();

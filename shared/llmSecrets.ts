@@ -118,6 +118,11 @@ export type MaskedLeaf = { set: boolean; hint: string };
 
 const HINT_MIN_LENGTH = 16;
 const HINT_LENGTH = 4;
+/**
+ * Every private key in PEM form ends with the same line, after a line break or its `\n` in a service account file, so
+ * its hint is taken before that. Matching the four characters first keeps a long run of spaces cheap.
+ */
+const PEM_END = /([\w+/=]{4})(?:\\n|\s)*-----END [A-Z ]+-----(?:\\n|\s)*$/;
 
 export function isMaskedLeaf(value: unknown): value is MaskedLeaf {
     return (
@@ -135,7 +140,8 @@ export function maskedLeaf(value: unknown, kind: WriteOnlyKind = "llmSecrets"): 
     if (typeof value !== "string" || (secretSpec(kind).trim ? value.trim() : value) === "") {
         return { set: false, hint: "" };
     }
-    return { set: true, hint: value.length >= HINT_MIN_LENGTH ? value.slice(-HINT_LENGTH) : "" };
+    if (value.length < HINT_MIN_LENGTH) return { set: true, hint: "" };
+    return { set: true, hint: PEM_END.exec(value)?.[1] ?? value.slice(-HINT_LENGTH) };
 }
 
 const hasOwn = (value: unknown, key: string) =>

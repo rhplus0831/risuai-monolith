@@ -2,7 +2,13 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { encodeSecretPath, maskSecrets, type FlatSecretField, type SecretPath } from "../../../shared/llmSecrets.ts";
+import {
+    encodeSecretPath,
+    maskedLeaf,
+    maskSecrets,
+    type FlatSecretField,
+    type SecretPath,
+} from "../../../shared/llmSecrets.ts";
 import { normalizeLlmSecrets } from "../data/normalize/llmSecrets.ts";
 import { createResourceTestClient, parseArchive, type ResourceTestClient } from "./testSupport.ts";
 import { readSnapshot } from "./stagedRestore.ts";
@@ -562,6 +568,18 @@ describe("the secret routes", () => {
         const padded = await setSecret(s, flat("mistralKey"), "  1234567890123456  ");
         expect(padded.data.mistralKey).toEqual({ set: true, hint: "56  " });
         expect((await storedRecord(s))!.mistralKey).toBe("  1234567890123456  ");
+    });
+
+    it("the hint of a private key is taken before its closing line: with line breaks, with \\n as text, and with spaces at the end", async () => {
+        const s = await server();
+        const lines = ["-----BEGIN PRIVATE KEY-----", "MIIEvSENTINEL", "abcdWXYZ", "-----END PRIVATE KEY-----", ""];
+        for (const value of [lines.join("\n"), lines.join("\\n"), `${lines.join("\n")}  `]) {
+            const { data } = await setSecret(s, flat("vertexPrivateKey"), value);
+            expect(data.vertexPrivateKey, JSON.stringify(value)).toEqual({ set: true, hint: "WXYZ" });
+            // The tab recognizes the key it sent by the same hint.
+            expect(maskedLeaf(value)).toEqual(data.vertexPrivateKey);
+            expect((await storedRecord(s))!.vertexPrivateKey).toBe(value);
+        }
     });
 
     it("round-trips any id through a real URL: dots, slashes, percent signs, Unicode, spaces, a tilde, and __proto__", async () => {
