@@ -12,6 +12,8 @@ Use this guide for journal eligibility, durability, composer storage, boot repla
 - `src/ts/storage/draftJournal.ts`: durable store and tab ownership; `createDraftJournal`, `pageDraftJournal`,
   `DraftJournal`, `JournalBefore`, `JournalChatOp`, `checkComposerValue`.
 - `src/ts/storage/journalEligibility.ts`: content admission boundary; `isJournalEligible`, `JOURNAL_EXCLUDED_KINDS`.
+- `src/ts/storage/recoveryDecisions.ts`: `decideRecordRecovery` compares journal layers with a supplied server snapshot.
+  `journalRecovery.ts` re-exports it and handles snapshot reads and row age.
 - `src/ts/storage/journalRecovery.ts`: boot classification and explicit Apply; `recoverJournal`, `decideRecordRecovery`,
   `decideChatRecovery`, `decideUnsentChatRecovery`, `decideChatOpsRecovery`, `decideOrderRecovery`,
   `recoveryDraftDetails`, `applyRecoveryDraft`.
@@ -163,6 +165,9 @@ ownership and failed transactions. `pageDraftJournal` holds the page's shared in
   would not send any more (too old, or another epoch). The other entries are still recovered. Any other whole chat or
   order row that cannot move stops installation.
 - A row's age never deletes it, but a row older than `JOURNAL_ENTRY_TTL_MS` is never sent.
+- When a sent update can still land on the snapshot's revision, `decideRecordRecovery` returns `unresolvedSent` for
+  replay even if newer intent restores the snapshot value. A matching re-add behind an unanswered delete becomes a
+  draft.
 - Before a row becomes a draft, `recordHolds`, `chatHolds` and `orderHolds` look for its changes in the server's copy,
   because only the answer to its save may have been lost. A row whose changes are there is settled. A saved value that
   another device changed again becomes a draft, since the copy cannot tell it from an unsaved one.
@@ -331,7 +336,7 @@ ownership and failed transactions. `pageDraftJournal` holds the page's shared in
 ## Tests
 
 - Run
-  `pnpm --silent test:agent draftJournal editorDraftGuard journalEligibility journalRecovery resourceSyncJournal RecoveryDrafts bootstrap.restoreSnapshot`.
+  `pnpm --silent test:agent draftJournal editorDraftGuard journalEligibility journalRecovery recoveryDecisions resourceSyncJournal RecoveryDrafts bootstrap.restoreSnapshot`.
   No cases are tagged `slow`.
 - `e2e/multiClient.spec.ts` checks recovery drafts for edits to a chat another tab deleted and for overlapping edits to
   one message.
@@ -422,4 +427,4 @@ ownership and failed transactions. `pageDraftJournal` holds the page's shared in
 - A back/forward cache return with the owner lock held is possible
   ([observed](../reports/measurements/client/durable-drafts-observations-2026-10-29.md) in one headless configuration,
   no guarantee for headed Chrome or an installed PWA): do not assume the lock keeps the page out of the cache.
-- See `sameJson` in `resourceSync.svelte.ts` for recovery's compact JSON comparison and its equal-length guard.
+- See `sameJson` in `sameJson.ts` for recovery's compact JSON comparison and its equal-length guard.

@@ -229,8 +229,9 @@ import {
 } from "./resourceClient";
 import { applySyncedCharacter, repairCharacterOrder } from "./characterStore.svelte";
 import { utf8ByteLength } from "./utf8ByteLength";
+import { sameJson } from "./sameJson";
 
-export { utf8ByteLength };
+export { sameJson, utf8ByteLength };
 
 /**
  * The write adapter: the records (`records.svelte.ts`) and the chat module are the live model, and
@@ -4910,21 +4911,6 @@ function mergeItemListChange(item: RemoteItem, key: string, lost?: LostWrite): b
     applyToMirror(item.kind, item.id, merged);
     adoptMergedBase(item, item.revision, key, !isEqual(merged, local));
     return true;
-}
-
-/** Compares adapter-produced compact JSON, key order aside; only equal-length texts are parsed. */
-export function sameJson(a: string, b: string): boolean {
-    if (a === b) {
-        return true;
-    }
-    if (a.length !== b.length) {
-        return false;
-    }
-    try {
-        return isEqual(JSON.parse(a), JSON.parse(b));
-    } catch {
-        return false;
-    }
 }
 
 /**

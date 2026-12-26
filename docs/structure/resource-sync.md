@@ -12,6 +12,8 @@
 - `src/ts/storage/resourceSync.svelte.ts` owns the adapter from `startResourceSync` to `stopResourceSync`. Start with
   `runCycle` for saves, `runRefresh` for reads, `recoverFromConflict` for batch conflicts and `flushResources` for
   callers.
+- `src/ts/storage/sameJson.ts` provides `sameJson` for saves and [recovery](draft-recovery.md#boot-recovery). It accepts
+  identical text and compares distinct texts as JSON only at equal lengths. `resourceSync.svelte.ts` re-exports it.
 - `src/ts/storage/resourceClient.ts` handles resources and backups, the loaded epoch (`setResourceEpoch`,
   `getResourceEpoch`, `epochMismatch`), read continuation (`readRefs`) and write deadlines (`requestAllowanceMs`).
 - `src/boot.ts` starts the read. `src/ts/bootstrap.ts` installs it in `loadData`. For startup see
@@ -379,8 +381,8 @@ deferred hydrations replay on release.
   patch adoption, stream locks, trash, secrets and module/preset text reuse. The long-chat case in
   `resourceSyncHydration.test.ts` is `slow`.
 - For transport and merge run
-  `pnpm --silent test:agent src/ts/storage/tests/resourceClient.test.ts src/ts/storage/tests/recordMerge.test.ts`. See
-  [boot cache](app-shell.md#tests) and [feed tests](live-updates.md#tests).
+  `pnpm --silent test:agent src/ts/storage/tests/resourceClient.test.ts src/ts/storage/tests/recordMerge.test.ts src/ts/storage/tests/sameJson.test.ts`.
+  See [boot cache](app-shell.md#tests) and [feed tests](live-updates.md#tests).
 - `resourceSyncBatchDeadlines.test.ts` covers conflict reads, lost uninstall answers, compact acknowledgements and edits
   during readback. `src/lib/Setting/Pages/PluginSettings.uninstall.test.ts` stubs 409 and retry. Not tested:
   `pluginUninstallWrite` blocking feed and job adoption.

@@ -52,6 +52,13 @@
       "shared": true,
       "part": "job chat copies, windows and patch adoption"
     },
+    { "match": "src/ts/storage/sameJson.ts", "guide": "resource-sync", "shared": true, "part": "save comparisons" },
+    {
+      "match": "src/ts/storage/sameJson.ts",
+      "guide": "draft-recovery",
+      "shared": true,
+      "part": "recovery comparisons"
+    },
     { "match": "src/ts/storage/resourceSync.svelte.ts", "guide": "resource-sync", "shared": true, "part": "the rest" },
     {
       "match": "src/ts/storage/resourceSync.svelte.ts",
@@ -555,7 +562,11 @@
     { "match": "src/lib/Setting/Pages/Translation/TranslatorPresetSettings.test.ts", "guide": "translation" },
     { "match": "src/lib/UI/MainMenu.*.test.ts", "guide": "app-shell" },
     { "match": "src/ts/network/socketLiveness.test.ts", "guide": "live-updates" },
-    { "match": "src/ts/storage/tests/journal{Eligibility,Recovery}.test.ts", "guide": "draft-recovery" },
+    {
+      "match": "src/ts/storage/tests/{journalEligibility,journalRecovery,recoveryDecisions}.test.ts",
+      "guide": "draft-recovery"
+    },
+    { "match": "src/ts/storage/tests/sameJson.test.ts", "guide": "resource-sync" },
     { "match": "src/ts/storage/tests/{localLoreDraft,loreOverridesDraft}.fence.test.ts", "guide": "chat-store" },
     { "match": "src/ts/storage/tests/{recordMerge,resourceClient}.test.ts", "guide": "resource-sync" },
     {
@@ -759,7 +770,7 @@
       "part": "module and CharX wait and cancellation"
     },
     {
-      "match": "src/ts/storage/{draftJournal,journalEligibility,journalRecovery,recoveryDrafts.svelte}.ts",
+      "match": "src/ts/storage/{draftJournal,journalEligibility,journalRecovery,recoveryDecisions,recoveryDrafts.svelte}.ts",
       "guide": "draft-recovery"
     },
     { "match": "src/ts/toggles/**", "guide": "chat-metadata" },
