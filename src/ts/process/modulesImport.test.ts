@@ -192,7 +192,8 @@ describe("importModule adds the module through addModule", () => {
                 module: { name: "Failed assets", id: "file-id", lorebook: [], assets: [["icon", "", "png"]] },
             }),
         );
-        const asset = await encodeRPack(new Uint8Array([137, 80, 78, 71]));
+        const icon = new Uint8Array([137, 80, 78, 71]);
+        const asset = await encodeRPack(icon);
         const length = (n: number) => {
             const bytes = Buffer.alloc(4);
             bytes.writeUInt32LE(n);
@@ -215,9 +216,12 @@ describe("importModule adds the module through addModule", () => {
             init?: RequestInit,
         ) => Promise<Response>;
         const fetch = vi.spyOn(server.current, "fetch");
-        fetch.mockImplementation((url: string, init?: RequestInit) =>
-            url === "/api/assets/write" ? Promise.resolve(new Response(null, { status: 503 })) : realFetch(url, init),
-        );
+        const key = `assets/${createHash("sha256").update(icon).digest("hex")}.png`;
+        fetch.mockImplementation(async (url: string, init?: RequestInit) => {
+            if (url === "/api/assets/missing") return Response.json({ missing: [key] });
+            if (url === "/api/assets/write") return new Response(null, { status: 503 });
+            return realFetch(url, init);
+        });
         const before = list();
         const reading = modules.readModule(bytes).then(
             (value) => ({ value }),

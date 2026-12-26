@@ -113,12 +113,11 @@ async function rccCard(
     const encrypted = new Uint8Array(
         await util.encryptBuffer(Buffer.from(JSON.stringify(card)), password ?? "RISU_NONE"),
     );
-    // `hasher` is mocked to "" here, so the checksum part is "".
     return [
         "rcc",
         "rccv1",
         Buffer.from(encrypted).toString("base64"),
-        "",
+        createHash("sha256").update(encrypted).digest("hex"),
         b64({ usePassword: password !== undefined }),
     ].join("||");
 }

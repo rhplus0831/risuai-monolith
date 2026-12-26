@@ -11,7 +11,6 @@ vi.mock("./stores.svelte", async () =>
 );
 vi.mock("./plugins/plugins.svelte", () => ({}));
 vi.mock("./alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
-vi.mock("./parser/parser.svelte", () => ({}));
 vi.mock("./characterCards", () => ({}));
 vi.mock("./storage/chatStore.svelte", async () =>
     (await import("./storage/tests/chatStoreMock")).createChatStoreMock(),
@@ -110,6 +109,21 @@ it("assetKey accepts bare extensions and filenames and defaults an omitted name 
     expect(await assetKey(data, "id", "webp")).toBe("assets/id.webp");
     expect(await assetKey(data, "id", "card.photo.webp")).toBe("assets/id.webp");
     expect(await assetKey(data, "id")).toBe("assets/id.png");
+});
+
+it("assetKey uses the SHA-256 of the bytes when no ID is supplied", async () => {
+    expect(await assetKey(new Uint8Array())).toBe(
+        "assets/e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855.png",
+    );
+});
+
+it("assetKey falls back to a UUID when the digest fails", async () => {
+    const digest = vi.spyOn(crypto.subtle, "digest").mockRejectedValueOnce(new Error("digest unavailable"));
+    const data = Uint8Array.of(1, 2, 3);
+    expect(await assetKey(data, "", "clip.mp4")).toMatch(
+        /^assets\/[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}\.mp4$/,
+    );
+    expect(digest).toHaveBeenCalledExactlyOnceWith("SHA-256", data);
 });
 
 it("AppendableBuffer appends after a full deappend and preserves retained bytes and absolute offsets", () => {

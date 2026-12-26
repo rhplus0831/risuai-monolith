@@ -3,13 +3,12 @@ import { createParserMock } from "./moduleParserMocks";
 
 type Parser = typeof import("../parser/parser.svelte");
 
-/** Use an empty hash and record Markdown calls without rendering. */
+/** Record Markdown calls without rendering. */
 export function createImportParserMock() {
     return {
-        hasher: vi.fn<Parser["hasher"]>(async () => ""),
         ...createParserMock(),
         parseMarkdownSafe: vi.fn<Parser["parseMarkdownSafe"]>(),
-    } satisfies Pick<Parser, "hasher" | "risuChatParser" | "parseMarkdownSafe">;
+    } satisfies Pick<Parser, "risuChatParser" | "parseMarkdownSafe">;
 }
 
 /** Spy on the real API instance loaded after this test's module reset. */

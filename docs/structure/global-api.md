@@ -92,6 +92,7 @@
 - `src/ts/sourcemap.ts`'s `translateStackTrace` resolves original stack positions. `src/ts/licenses.ts`'s
   `CCLicenseData` maps Creative Commons licenses. `src/ts/util/inlayTokens.ts` re-exports `replaceInlayTokens` from
   `shared/inlayTokens.ts`, which HypaV3 summaries use to replace inlay tokens.
+- `src/ts/hash.ts` exports `hasher` for SHA-256 of bytes as lowercase hex. See [hash consumers](#hash-consumers).
 - `shared/textHash.ts` exports `textHash` and incremental `TextHash`. See [hash consumers](#hash-consumers) before
   changing the output.
 
@@ -179,6 +180,9 @@
 
 ### Hash consumers
 
+- `characterCards.ts` checks the encrypted bytes of an `rccv1` card with `hasher`. `assetKey` uses a supplied ID first,
+  otherwise the digest, with a UUID fallback on failure. `src/ts/parser/parser.svelte.ts` re-exports `hasher` for
+  `scriptHash` in `src/ts/plugins/apiV3/v3.svelte.ts`, which hashes UTF-8 script bytes for plugin permissions.
 - Preserve `textHash` output for completion notification tags (`shared/notifications.ts`), stored translation
   `sourceHash` (`shared/translation/hash.ts`) and chapter marks (`memoryChapterMark` in `shared/structuredMemory.ts`).
   The incremental `TextHash` backs `historyDigest` in `shared/contextReport.ts`.
@@ -213,8 +217,11 @@
 
 - Vitest:
   `pnpm --silent test:agent src/ts/alert{Queue,Terminal,CardExport,BrowserLog}.test.ts src/lib/Others/{AlertToast,AlertComp,IrisModal,ReloadNotice.drafts}.test.ts src/ts/{sourcemap,util,globalApiDisclosure}.test.ts src/ts/util/koreanSearch.test.ts`.
-- `src/ts/globalApiRetention.test.ts` in the [assets test command](assets.md#tests) covers `AppendableBuffer` and
-  simulates worker replies for `LocalWriter` cancellation and fallback. `AlertComp.test.ts` covers download waits.
+- `src/ts/hash.test.ts` checks a byte subarray. `characterCardsRealmImport.test.ts` checks card checksums and
+  `plugins/apiV3/permissions.test.ts` controls the parser's hash mock.
+- `src/ts/globalApiRetention.test.ts` in the [assets test command](assets.md#tests) covers `assetKey`,
+  `AppendableBuffer` and simulates worker replies for `LocalWriter` cancellation and fallback. `AlertComp.test.ts`
+  covers download waits.
 - `src/ts/tests/alertMock.ts` provides `createAlertMock` for helper and answer stubs.
 - `src/ts/tests/globalApiMock.ts` provides `createGlobalApiMock` for facade stubs and `globalFetchFromResponse` for an
   answer built from a fetch-shaped stub.

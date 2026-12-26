@@ -7,7 +7,7 @@ import { sleep } from "./util";
 import { v4 as uuidv4 } from "uuid";
 import { appVer, appSubVer } from "./storage/database.svelte";
 import { ReloadGUIPointer, bodyIntercepterStore, PlaygroundStore, OpenRealmStore } from "./stores.svelte";
-import { hasher } from "./parser/parser.svelte";
+import { hasher } from "./hash";
 import { markTransient } from "./parser/renderErrors";
 import { isActiveChat, activeChatList, ensureChat, selectChat, type ChatRef } from "./storage/chatStore.svelte";
 import { canSelectCharacter, selectCharacter, setChatOpen } from "./storage/selection.svelte";

@@ -37,6 +37,7 @@ vi.mock("../storage/serverAuth", mocks.serverAuth);
 vi.mock("../storage/resourceClient", mocks.resourceClient);
 vi.mock("../plugins/apiV3/pluginContext", mocks.pluginContext);
 vi.mock("../process/mcp/pluginmcp", mocks.pluginMcp);
+vi.mock("../process/modules", async () => (await import("../tests/moduleParserMocks")).createModulesMock());
 vi.mock("../plugins/plugins.svelte", mocks.plugins);
 vi.mock("../util", mocks.util);
 vi.mock("../storage/database.svelte", mocks.database);

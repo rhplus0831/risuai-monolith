@@ -2030,9 +2030,7 @@ function decodeStyleContent(text: string, encoded: boolean, literal: boolean): {
     }
 }
 
-export async function hasher(data: Uint8Array) {
-    return Buffer.from(await crypto.subtle.digest("SHA-256", data as any)).toString("hex");
-}
+export { hasher } from "../hash";
 
 export type { CbsConditions };
 

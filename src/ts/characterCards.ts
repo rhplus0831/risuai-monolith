@@ -53,7 +53,7 @@ import {
 import { incrementStatic } from "./storage/collectionStore.svelte";
 import { ResourceFlushTimeoutError, waitForResourceFlush } from "./storage/resourceFlushWait";
 import { beginMutationScope, flushResources, GenerationBlockedError } from "./storage/resourceSync.svelte";
-import { hasher } from "./parser/parser.svelte";
+import { hasher } from "./hash";
 import { type CharacterCardV3, type LorebookEntry } from "@risuai/ccardlib";
 import { reencodeImage } from "./process/files/inlays";
 import { isPictureTextKey, PngChunk, withoutCardText } from "./pngChunk";

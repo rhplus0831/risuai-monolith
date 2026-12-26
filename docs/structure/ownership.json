@@ -989,6 +989,7 @@
     { "match": "shared/{localNetwork,logRedaction,notifications}.ts", "guide": "network-jobs" },
     { "match": "src/ts/chatFold.svelte.ts", "guide": "global-api" },
     { "match": "src/ts/util.ts", "guide": "global-api" },
+    { "match": "src/ts/hash{,.test}.ts", "guide": "global-api" },
     { "match": "shared/{hashRand,textHash,inlayTokens}.ts", "guide": "global-api" },
     { "match": "src/ts/util/**", "guide": "global-api" },
     { "match": "src/ts/{alert,alertQueue,dragTypes,sourcemap,iris,licenses}*.ts", "guide": "global-api" },
