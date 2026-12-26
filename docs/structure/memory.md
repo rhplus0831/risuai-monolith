@@ -13,6 +13,8 @@ See [embeddings](embeddings.md), [Structured Memory](structured-memory/README.md
 
 ### Algorithms
 
+- `server/src/prompt/memory/limits.ts` defines `MemoryTaskLimits` and the defaults in `MEMORY_TASK_LIMITS`.
+  `memoryTasks.ts` re-exports both. `createMemoryTasks` applies `deps.limits` over the defaults.
 - `server/src/prompt/memory/hypav3.ts`: HypaV3 server parts (`prepareHypaV3`, `planHypaV3Summaries`,
   `executeHypaV3Plan`, `selectHypaV3`, `forecastHypaV3`, `warmHypaV3Vectors`). `server/src/prompt/memory/host.ts` owns
   `MemoryHost`; `server/src/prompt/memory/storedAlgorithm.ts` reads `chat.memoryMode` directly via

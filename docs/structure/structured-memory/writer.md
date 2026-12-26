@@ -50,8 +50,10 @@
 - `src/lib/Others/StructuredMemory/memoryRecordPress.ts`: tab command presses and result handling; `pressMemoryRecord`,
   `pressMemoryChapters`. `src/ts/process/serverCommands.ts` supplies their `runServerJob` transport.
 - `server/src/prompt/memory/memoryTasks.ts`: writer task kind in the shared service; `createMemoryTasks`,
-  `StructuredMemoryWriter`, test-injected `structuredWriter`, `StructuredMemoryWriterResult`, `StructuredMemoryCommit`,
-  `MemoryTaskLimits.maxWriterWindows`.
+  `StructuredMemoryWriter`, test-injected `structuredWriter`, `StructuredMemoryWriterResult`, `StructuredMemoryCommit`.
+- `server/src/prompt/memory/limits.ts` defines `MemoryTaskLimits.maxWriterWindows`. Gap planning in `assemble.ts`,
+  rebuild planning in `rebuild.ts` and manual recording in `recordJob.ts` read the default of eight windows from
+  `MEMORY_TASK_LIMITS`.
 - `server/src/prompt/assemble.ts`: send read and writer hand-off; `structuredMemoryStep`, `writerNotice`, runner-filled
   `AssemblyMemoryJob.structuredMemory`.
 - `shared/jobs.ts`: task input and status contracts; `StructuredMemoryTaskInput`, `MemoryTaskBase`,

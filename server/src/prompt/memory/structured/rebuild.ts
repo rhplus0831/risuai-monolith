@@ -39,7 +39,7 @@ import { GenerationRunnerError, type RunningJob } from "../../../jobs/generation
 import { requireEffectiveCharacter, scopeChat } from "../../../jobs/jobScope.ts";
 import type { GenerationRunnerDeps } from "../../../jobs/runSetup.ts";
 import { jobMemoryBlockingReason, jobMemoryTaskBase } from "../../runner.ts";
-import { MEMORY_TASK_LIMITS } from "../memoryTasks.ts";
+import { MEMORY_TASK_LIMITS } from "../limits.ts";
 import { pruneHeldCandidates, prunePageHistory, withSectionLines } from "./pages.ts";
 import { factKey, factsFromEvents, mergeFactEvidence, mergeFactHolders, namesFact, withLinkedEvents } from "./facts.ts";
 import { admitRecord, RECORD_REFUSALS } from "./recordJob.ts";

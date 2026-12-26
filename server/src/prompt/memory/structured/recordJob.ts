@@ -42,7 +42,8 @@ import {
     openJobMemoryRun,
 } from "../../runner.ts";
 import type { MemoryHost, MemoryTokenizer } from "../host.ts";
-import { MEMORY_TASK_LIMITS, type StructuredMemoryCommit } from "../memoryTasks.ts";
+import { MEMORY_TASK_LIMITS } from "../limits.ts";
+import type { StructuredMemoryCommit } from "../memoryTasks.ts";
 import { retireRerecorded } from "./reconcile.ts";
 import {
     confirmedWindows,

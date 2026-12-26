@@ -135,7 +135,7 @@ import {
     prepareHypaV3,
     selectHypaV3,
 } from "./memory/hypav3.ts";
-import { MEMORY_TASK_LIMITS } from "./memory/memoryTasks.ts";
+import { MEMORY_TASK_LIMITS } from "./memory/limits.ts";
 import { cardTextTokens, itemTag, stripCardItemTags } from "./memory/structured/card.ts";
 import type { PlacementOptions } from "./memory/structured/placement.ts";
 import type { PlacementSnapshot } from "./memory/structured/placementState.ts";
