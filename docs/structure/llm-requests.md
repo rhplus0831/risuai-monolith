@@ -64,7 +64,7 @@
   `server/src/llm/openAI/`, `requests.ts` handles Chat and legacy Instruct, `responses.ts` dispatches and parses
   Responses. Chat, Claude and Gemini share `SseLines` (`server/src/llm/sseLines.ts`).
 - `server/src/llm/openAI/shared.ts` defines `getOpenAIRequestKey` and `getLocalNetworkRequestOptions`.
-  `server/src/llm/shared.ts` applies parameters with the tab's override syntax.
+  `server/src/llm/shared.ts` applies parameters with the tab's override syntax and validates output-token caps.
 - `server/src/llm/claudeObserver.ts` runs one warmer outside generation logs (`createClaudeObserver`).
   `truncateWarmPayload` trims at the last marker when valid, preserving paired tool results. See `cacheSlots`,
   `getClaudeCacheControls` and `limitCacheControls` for marker rules. [Withdrawal](server-resources.md#coupling) ends

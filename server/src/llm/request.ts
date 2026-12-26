@@ -30,12 +30,16 @@ import { messages as language } from "./messages.ts";
 import { NovelAIBadWordIds, stringlizeNAIChat } from "./nai.ts";
 import { requestClaude } from "./anthropic.ts";
 import { requestGoogleCloudVertex } from "./google.ts";
-import { requestOpenAI, requestOpenAILegacyInstruct, requestOpenAIResponseAPI } from "./openAI/requests.ts";
+import { requestOpenAI, requestOpenAILegacyInstruct } from "./openAI/requests.ts";
+import { requestOpenAIResponseAPI } from "./openAI/responses.ts";
 import {
     answerEnd,
     applyAdditionalParameters,
     applyParameters,
+    enforceOutputTokenCap,
     getAdditionalParameters,
+    invalidOutputTokenCap,
+    isOutputTokenCap,
     snapshotEnd,
     withoutOtherKeys,
 } from "./shared.ts";
@@ -153,32 +157,7 @@ const OobaParams = [
     "grammar_string",
 ];
 
-const invalidOutputTokenCap = withNoFallback({
-    type: "fail",
-    result: "maxTokens must be a positive safe integer",
-    noRetry: true,
-} as const);
-
-export function isOutputTokenCap(value: unknown): value is number {
-    return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
-}
-
-/** Additional parameters can lower the resolved cap. Restore it if they remove or invalidate it. */
-export function enforceOutputTokenCap(
-    body: Record<string, unknown>,
-    field: string,
-    cap: number,
-    parent?: string,
-): void {
-    let params = body;
-    if (parent) {
-        const value = body[parent];
-        params = value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
-        body[parent] = params;
-    }
-    const override = params[field];
-    params[field] = isOutputTokenCap(override) ? Math.min(override, cap) : cap;
-}
+export { enforceOutputTokenCap, isOutputTokenCap };
 
 /** Parse stop strings in order with the job's CBS evaluator or the requesting tab's callback. */
 async function parseStopStrings(arg: RequestDataArgumentExtended, stopStrings: string[]): Promise<string[]> {
@@ -647,9 +626,10 @@ export function mainDynamicCompactionPolicy(db: RequestDb, base: DynamicCompacti
  * refusal fails with `noRetry`, a bound Vertex account populates `vertexCredential`, and any other bound key replaces
  * `arg.key`, which the adapters prefer over the flat default.
  *
- * Dispatch is by the resolved `LLMFormat`: OpenAICompatible/Mistral/NanoGPT use `requestOpenAI`;
- * OpenAIResponseAPI/NanoGPTResponses use `requestOpenAIResponseAPI`; OpenAILegacyInstruct/NanoGPTLegacy use
- * `requestOpenAILegacyInstruct` (all in `server/src/llm/openAI/requests.ts`). Anthropic/AnthropicLegacy/AWSBedrockClaude/
+ * Dispatch is by the resolved `LLMFormat`: OpenAICompatible/Mistral/NanoGPT use `requestOpenAI` and
+ * OpenAILegacyInstruct/NanoGPTLegacy use `requestOpenAILegacyInstruct` (in `server/src/llm/openAI/requests.ts`);
+ * OpenAIResponseAPI/NanoGPTResponses use `requestOpenAIResponseAPI` (in `server/src/llm/openAI/responses.ts`).
+ * Anthropic/AnthropicLegacy/AWSBedrockClaude/
  * NanoGPTMessages use `server/src/llm/anthropic.ts` `requestClaude`; GoogleCloud/VertexAIGemini use
  * `server/src/llm/google.ts` `requestGoogleCloudVertex`. NovelAI, OobaLegacy, Ooba, Kobold, NovelList, Ollama, Cohere,
  * Horde, Echo, WebLLM, and Plugin use this module's corresponding functions. An unhandled format returns the

@@ -4,7 +4,7 @@ import type { RequestDb } from "./settings.ts";
 
 import type { LLMParameter } from "../../../shared/llm.ts";
 import { resolveReasoningEffort } from "../../../shared/llm/thinkingResolver.ts";
-import type { RequestArgs, StreamResponseChunk } from "../../../shared/llm/request.ts";
+import { withNoFallback, type RequestArgs, type StreamResponseChunk } from "../../../shared/llm/request.ts";
 import { OpenAIModels } from "../../../shared/llm/providers/openai.ts";
 import type { StreamFetchArgs, Transport } from "./transport.ts";
 
@@ -18,11 +18,41 @@ import type { StreamFetchArgs, Transport } from "./transport.ts";
  * may still force fields afterwards. Only body values are parsed, via server/src/llm/additionalParams.ts for `json::`.
  * Dotted writes refuse `__proto__`, `constructor`, or `prototype` segments with a warning before any mutation.
  * They traverse own properties only, creating objects for missing, inherited, or falsy intermediates; traversal
- * through a truthy primitive can throw. Adapters share structured failure classification and GPT-5 sampling rules
- * here; provider-specific wire parsing stays in the adapters, with user-facing strings in server/src/llm/messages.ts.
+ * through a truthy primitive can throw. Adapters share output-token cap validation/clamping, structured failure
+ * classification, and GPT-5 sampling rules here; provider-specific wire parsing stays in the adapters, with
+ * user-facing strings in server/src/llm/messages.ts.
  */
 
 export type { LLMParameter };
+
+/** Non-fallback refusal returned by adapters that require a positive safe integer `maxTokens`. */
+export const invalidOutputTokenCap = withNoFallback({
+    type: "fail",
+    result: "maxTokens must be a positive safe integer",
+    noRetry: true,
+} as const);
+
+/** Whether a value is a positive safe integer usable as a provider output-token cap. */
+export function isOutputTokenCap(value: unknown): value is number {
+    return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
+
+/** Additional parameters can lower the resolved cap. Restore it if they remove or invalidate it. */
+export function enforceOutputTokenCap(
+    body: Record<string, unknown>,
+    field: string,
+    cap: number,
+    parent?: string,
+): void {
+    let params = body;
+    if (parent) {
+        const value = body[parent];
+        params = value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+        body[parent] = params;
+    }
+    const override = params[field];
+    params[field] = isOutputTokenCap(override) ? Math.min(override, cap) : cap;
+}
 
 const permanentProviderStatuses = new Set([400, 401, 403, 404, 405, 413, 422]);
 const permanentProviderCodes = new Set([

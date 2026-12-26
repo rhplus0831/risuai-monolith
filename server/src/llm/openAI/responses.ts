@@ -7,20 +7,16 @@ import { simplifySchema, sleep, toolRetryDelay } from "../util.ts";
 import { NANOGPT_RESPONSES_ENDPOINT } from "../../../../shared/llm/providers/nanogpt.ts";
 
 import { extractJSON, getOpenAIJSONSchema } from "../jsonSchema.ts";
-import {
-    enforceOutputTokenCap,
-    isOutputTokenCap,
-    type RequestDataArgumentExtended,
-    type requestDataResponse,
-    type StreamResponseChunk,
-} from "../request.ts";
+import type { RequestDataArgumentExtended, requestDataResponse, StreamResponseChunk } from "../request.ts";
 import {
     answerEnd,
     applyAdditionalParameters,
     applyParameters,
+    enforceOutputTokenCap,
     getAdditionalParameters,
-    isReasoningCapabilityParameter,
     hasNoRetry,
+    isOutputTokenCap,
+    isReasoningCapabilityParameter,
     keepsToolRounds,
     normalizeGPT5Sampling,
     openAIWireParameters,
