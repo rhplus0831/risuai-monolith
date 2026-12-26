@@ -101,7 +101,7 @@ import {
     requireEffectiveCharacter,
     scopeChat,
 } from "../jobs/jobScope.ts";
-import { jobChatTokenCounter, jobMemoryBlockingReason } from "../prompt/runner.ts";
+import { jobChatTokenCounter, jobMemoryBlockingReason } from "../prompt/memory/jobHost.ts";
 import type { TokenCounter } from "../prompt/tokens.ts";
 import { countCardLanes } from "../prompt/memory/structured/card.ts";
 import { readBudget, type ReadEntry } from "../prompt/memory/structured/lanes.ts";

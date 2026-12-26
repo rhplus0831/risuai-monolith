@@ -1,11 +1,6 @@
-import { chatDynamicCompactionPolicy, chatMemoryAlgorithm, chatMemoryEnabled } from "../../../shared/chatMemory.ts";
+import { chatDynamicCompactionPolicy, chatMemoryEnabled } from "../../../shared/chatMemory.ts";
 import { continueTurn } from "../../../shared/eligibleHistory.ts";
 import { selectedHypaV3Preset } from "../../../shared/hypaV3Presets.ts";
-import {
-    normalizeStructuredMemorySettings,
-    STRUCTURED_MEMORY_ALGORITHM,
-    type StructuredMemoryStage,
-} from "../../../shared/structuredMemory.ts";
 import type { RerollAttemptWrite } from "../data/chatStore.ts";
 import {
     addDiscarded,
@@ -47,13 +42,10 @@ import {
     type GenerationStage,
     MEMORY_GAP_CHOICES,
     MEMORY_TRIM_CHOICES,
-    type MemoryBlockingReason,
-    type MemoryChatRef,
     type MemoryGapChoice,
     type MemoryTaskBase,
     type MemoryTrimChoice,
     type SkippedHook,
-    type SummaryWriterLease,
 } from "../../../shared/jobs.ts";
 import { LLMFormat } from "../../../shared/llm.ts";
 import { interceptionMessages } from "../../../shared/llm/interception.ts";
@@ -61,7 +53,6 @@ import type { StreamResponseChunk } from "../../../shared/llm/request.ts";
 import { responseRejection } from "../../../shared/llm/responseChecks.ts";
 import { resolveModelInfo } from "../../../shared/llm/models.ts";
 import { oocTail, oocToggleValues } from "../../../shared/ooc.ts";
-import { ChatTokenCounter } from "../../../shared/prompt/chatTokens.ts";
 import { RESOURCE_KIND } from "../../../shared/resources.ts";
 import { tokenizerIdentityKey } from "../../../shared/tokenizerChoice.ts";
 import { translationSourceHash } from "../../../shared/translation/hash.ts";
@@ -87,9 +78,6 @@ import {
     type JobScope,
     scopeWithPreset,
     memorySettingsFingerprint,
-    resolveScopeMemoryModel,
-    structuredMemoryStagesUsePlugin,
-    memoryTokenPolicy,
     refreshCharacter,
     refreshChatAfterWrite,
     refreshChat,
@@ -106,7 +94,6 @@ import {
     type GenerationRunnerDeps,
     type JobRunState,
     MAX_SEND_ROUNDS,
-    moduleTriggers,
     type RunSetup,
     showEmotion,
     untilAborted,
@@ -121,25 +108,31 @@ import {
     resolveJobRequestModel,
 } from "../llm/request.ts";
 import { JobRequestError } from "../llm/requests.ts";
-import { mainModelOf, mainModelTakesImages, tokenScopeFor } from "../llm/settings.ts";
+import { tokenScopeFor } from "../llm/settings.ts";
 import { serializeToolSchemas } from "../llm/toolSchemas.ts";
 import { IMAGE_CALLBACK_TIMEOUT_MS, LuaJobFatalError } from "../lua/bindings.ts";
 import type { JobToolSet } from "../mcp/jobTools.ts";
 import {
     type AssembledPrompt,
     type AssemblyMemoryJob,
-    type AssemblyMemoryRun,
     type MemoryTaskHandOff,
     assemblePrompt,
     checkServerDynamicSlotMismatch,
     effectiveTemplateHasDynamicSlot,
     getGenerationModelString,
 } from "./assemble.ts";
-import type { EmbeddingEnv } from "./embeddings.ts";
 import { createInlayImageCache } from "./inlayImages.ts";
 import type { LoreSnapshotScope } from "./lorePlacement.ts";
 import { loreSourcesFingerprint } from "./dynamicSources.ts";
-import type { MemoryHost } from "./memory/host.ts";
+import {
+    acquireJobWriter,
+    chatMessageOverhead,
+    createJobMemoryHost,
+    jobChatTokenCounter,
+    jobMemoryBlockingReason,
+    jobMemoryTaskBase,
+    openJobMemoryRun,
+} from "./memory/jobHost.ts";
 import { recordGapInJob } from "./memory/structured/recordJob.ts";
 import { shareRecordEmbeddingAllowance } from "./memory/structured/retrieve.ts";
 import { readMemoryRecords } from "./memory/structured/step.ts";
@@ -147,7 +140,16 @@ import type { PlacementScopeKey } from "./memory/structured/placementState.ts";
 import { runEmotionMode, runInlayScreen } from "./postProcess.ts";
 import { createScriptProcessor } from "./scripts.ts";
 import { localModelRefusal } from "./transformers.ts";
-import { hasRequestTriggers, parseChatML } from "./triggers.ts";
+import { parseChatML } from "./triggers.ts";
+
+export {
+    acquireJobWriter,
+    createJobMemoryHost,
+    jobChatTokenCounter,
+    jobMemoryBlockingReason,
+    jobMemoryTaskBase,
+    openJobMemoryRun,
+} from "./memory/jobHost.ts";
 
 // Limit repeated candidate and checkpoint notices to one of each code per job.
 const candidateNotices = new WeakMap<RunningJob["signal"], Set<CandidateNoticeCode>>();
@@ -803,218 +805,6 @@ function handOffMemory(
     } catch (error) {
         console.warn("[memory] vector warming hand-off failed");
     }
-}
-
-/** What a memory task of either kind takes from a job on `scope`. */
-export function jobMemoryTaskBase(arg: {
-    job: RunningJob;
-    scope: JobScope;
-    sourceGeneration: number;
-    speakerId: string | null;
-    /** Whether the job's prompt preset is a `presetChain` pick. */
-    fromChain: boolean;
-    chatAdditionalTokens: number;
-}): MemoryTaskBase {
-    const { job, scope } = arg;
-    return {
-        chatRef: { chaId: job.context.characterId, chatId: job.context.chatId },
-        epoch: job.epoch,
-        admittedRevision: job.context.chatRevision,
-        sourceGeneration: arg.sourceGeneration,
-        speakerId: arg.speakerId,
-        binding: {
-            presetId: job.context.presetId ?? null,
-            modelPresetId: job.context.modelPresetId ?? null,
-            personaId: job.context.personaId ?? null,
-        },
-        effective: {
-            presetId: scope.promptPreset.id,
-            modelPresetId: scope.modelPreset.id,
-            fromChain: arg.fromChain,
-        },
-        maxContext: scope.db.maxContext,
-        maxResponse: scope.db.maxResponse,
-        tokenPolicy: memoryTokenPolicy(scope, arg.chatAdditionalTokens),
-        settingsFingerprint: memorySettingsFingerprint(scope),
-    };
-}
-
-/** Why memory needs its tab: a Plugin base or requested Structured Memory stage model, a request trigger; or null. */
-export function jobMemoryBlockingReason(
-    scope: JobScope,
-    stages?: readonly StructuredMemoryStage[],
-): Exclude<MemoryBlockingReason, "gap"> | null {
-    const resolved = resolveScopeMemoryModel(scope);
-    if (resolved.kind === "resolved" && resolved.modelInfo.format === LLMFormat.Plugin) {
-        return "pluginModel";
-    }
-    if (
-        chatMemoryAlgorithm(scopeChat(scope)) === STRUCTURED_MEMORY_ALGORITHM &&
-        structuredMemoryStagesUsePlugin(scope, stages)
-    ) {
-        return "pluginModel";
-    }
-    const stored = scope.db.characters.find((entry) => entry?.chaId === scope.characterId);
-    return hasRequestTriggers(stored, moduleTriggers(scope)) ? "requestTrigger" : null;
-}
-
-/**
- * The memory algorithms' services of one run of a job (`memory-on-server`): the job's settings, its own
- * requests and embeddings, its chat's CBS, and its abort. `recoverLocalModelFailure` discards a refusal
- * the algorithm survived, and `onProgress` hears each `progress` notice.
- */
-export function createJobMemoryHost(arg: {
-    deps: GenerationRunnerDeps;
-    setup: RunSetup;
-    chatRef: MemoryChatRef;
-    embeddingEnv: EmbeddingEnv;
-    recoverLocalModelFailure?: () => void;
-    onProgress?: (open: boolean) => void;
-}): MemoryHost {
-    const { deps, setup, chatRef, embeddingEnv } = arg;
-    const { scope, nativeCtx } = setup;
-    const { services, evaluator } = setup.bindings;
-    return {
-        db: scope.db,
-        tokenize: (text) => services.tokenize(text),
-        request: async (memoryPrompt, options) => {
-            setup.check();
-            const profileId = options?.profileId || scope.memoryProfileId;
-            const meta: { toolSet?: null; disableFallback?: boolean } = {
-                ...(scope.detached ? { toolSet: null } : {}),
-                ...(options?.disableFallback ? { disableFallback: true } : {}),
-            };
-            const response = await services.request(
-                {
-                    formated: memoryPrompt,
-                    ...(profileId ? { profileId } : {}),
-                    bias: {},
-                    useStreaming: false,
-                    noMultiGen: true,
-                    chatRef,
-                } as Parameters<typeof services.request>[0],
-                "memory",
-                nativeCtx,
-                "memory",
-                ...(Object.keys(meta).length > 0 ? ([meta] as const) : []),
-            );
-            setup.check();
-            return response;
-        },
-        embeddings: embeddingEnv,
-        recoverLocalModelFailure: arg.recoverLocalModelFailure,
-        sharedScriptCache: deps.sharedScriptCache,
-        regex: (op, opts) => untilAborted(deps.scriptWorkers.regex(op, opts), nativeCtx.signal),
-        ...(deps.hypaV3SeparatorLimits ? { separatorLimits: deps.hypaV3SeparatorLimits } : {}),
-        parse: (text) => evaluator.risuChatParser(text, { chatRef }),
-        parseChatML: (text) => parseChatML(text, (part) => evaluator.risuChatParser(part, { chatRef })),
-        userName: () => scope.effectivePersona.name,
-        progress: (payload) => {
-            arg.onProgress?.(payload.open);
-            services.notice({ kind: "progress", payload });
-        },
-        random: deps.random ?? Math.random,
-        redact: (text) => embeddingEnv.redact(text),
-        fence: () => setup.check(),
-        signal: nativeCtx.signal,
-    };
-}
-
-function chatMessageOverhead(scope: JobScope): number {
-    return scope.db.aiModel.startsWith("gpt") ? 5 : 3;
-}
-
-/** The token count of a job's prompt on `scope`, as `memoryTokenPolicy` describes it. */
-export function jobChatTokenCounter(
-    deps: Pick<GenerationRunnerDeps, "tokens">,
-    scope: JobScope,
-    chatAdditionalTokens = chatMessageOverhead(scope),
-    signal?: AbortSignal,
-): ChatTokenCounter {
-    const { db } = scope;
-    const requestDb = scope.request.db;
-    const tokenScope = tokenScopeFor(requestDb);
-    return new ChatTokenCounter(chatAdditionalTokens, db.aiModel.startsWith("gpt") ? "noName" : "name", {
-        count: (text) => deps.tokens.count(text, tokenScope, signal),
-        supportsInlayImage: () => mainModelTakesImages(requestDb),
-        mainModel: () => mainModelOf(requestDb),
-        requestModel: () => {
-            if (requestDb.aiModel === "openrouter") return requestDb.openrouterRequestModel;
-            if (requestDb.aiModel === "nanogpt") return requestDb.nanogptRequestModel;
-            return undefined;
-        },
-        gptVisionQuality: () => db.gptVisionQuality,
-    });
-}
-
-/** The chat's summary writer lease for a job (a no-op one without a service); the caller releases it. */
-export async function acquireJobWriter(
-    job: RunningJob,
-    deps: GenerationRunnerDeps,
-    setup: RunSetup,
-): Promise<SummaryWriterLease> {
-    const tasks = deps.memoryTasks;
-    if (!tasks) {
-        return { release: () => {} };
-    }
-    setup.check();
-    const { characterId: chaId, chatId } = job.context;
-    const pending = tasks.acquireSummaryWriter({ chaId, chatId }, job.id);
-    let lease: SummaryWriterLease;
-    try {
-        lease = await untilAborted(pending, setup.nativeCtx.signal);
-    } catch (error) {
-        // A lease granted after the job stopped waiting is given back.
-        pending.then(
-            (late) => late.release(),
-            () => {},
-        );
-        throw error;
-    }
-    try {
-        setup.check();
-    } catch (error) {
-        lease.release();
-        throw error;
-    }
-    return lease;
-}
-
-/** A new memory run of a job (a fresh `runId`): its `memoryProgress` notices and stop control. */
-export function openJobMemoryRun(
-    job: RunningJob,
-    setup: RunSetup,
-    phase: "blocking" | "initial" | "selection",
-    reason: MemoryBlockingReason | null,
-): AssemblyMemoryRun {
-    const { services } = setup.bindings;
-    const { characterId: chaId, chatId } = job.context;
-    const chatRef = { chaId, chatId };
-    const runId = randomUUID();
-    let opened = false;
-    let closed = false;
-    return {
-        update: (progress) => {
-            if (closed) {
-                return;
-            }
-            opened = true;
-            services.notice({
-                kind: "memoryProgress",
-                payload: { chatRef, runId, open: true, phase, reason, ...progress },
-            });
-        },
-        close: () => {
-            if (closed) {
-                return;
-            }
-            closed = true;
-            if (opened) {
-                services.notice({ kind: "memoryProgress", payload: { chatRef, runId, open: false } });
-            }
-        },
-        registerStop: () => job.registerMemoryControl?.(runId) ?? null,
-    };
 }
 
 type SpeakerResult =

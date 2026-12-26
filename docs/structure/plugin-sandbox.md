@@ -185,8 +185,8 @@ replacers, script modes, body interceptors, `chatOutput`, providers and plugin M
 - `createMemoryTaskHost` in `server/src/prompt/memory/memoryTaskHost.ts` serves background tasks, queued `memoryRecord`
   and rebuild (one controller per task), plus flush, chapters, test run, thread review and compaction preview inside
   command jobs. Both detached channels refuse callbacks, so Plugin models fail as unregistered.
-- `jobMemoryBlockingReason` in `server/src/prompt/runner.ts` returns `pluginModel` for a Plugin memory model or checked
-  Structured Memory stage, `requestTrigger` for an eligible character or module `request` trigger. Detached-only
+- `jobMemoryBlockingReason` in `server/src/prompt/memory/jobHost.ts` returns `pluginModel` for a Plugin memory model or
+  checked Structured Memory stage, `requestTrigger` for an eligible character or module `request` trigger. Detached-only
   commands refuse either. [Record now](structured-memory/writer.md#record-now) uses `createJobMemoryHost` and job
   requests on either reason or without the task service.
 - Direct OOC (`src/ts/ooc/oocSession.svelte.ts`) requires an epoch, a model outside Plugin and WebLLM and no listed

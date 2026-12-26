@@ -3,7 +3,7 @@ import { STRUCTURED_MEMORY_ALGORITHM } from "../../../../../shared/structuredMem
 import { ResourceConflictError } from "../../../data/resourceStore.ts";
 import { GenerationRunnerError, markFailure, type RunningJob } from "../../../jobs/generationJobs.ts";
 import { createJobRunState, createRunSetup, type GenerationRunnerDeps } from "../../../jobs/runSetup.ts";
-import { acquireJobWriter, jobMemoryBlockingReason, jobMemoryTaskBase } from "../../runner.ts";
+import { acquireJobWriter, jobMemoryBlockingReason, jobMemoryTaskBase } from "../jobHost.ts";
 import { createMemoryTaskHost, MemoryHostFailure } from "../memoryTaskHost.ts";
 import { storedMemoryAlgorithm } from "../storedAlgorithm.ts";
 import { admitRecord } from "./recordJob.ts";

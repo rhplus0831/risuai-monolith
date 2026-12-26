@@ -21,7 +21,7 @@ import type { HypaV3SeparatorLimits, MemoryHost, MemoryTokenizer } from "./host.
 
 /**
  * The `MemoryHost` of a detached memory task (`createMemoryTaskHost`), the counterpart of the job's
- * host that the runner builds (`server/src/prompt/runner.ts`): no tab, no job channel, and requests
+ * host that `createJobMemoryHost` builds (`jobHost.ts`): no tab, no job channel, and requests
  * through a stage's named connection or the chat's captured memory connection (the model preset's
  * memory slot when unset). A fatal host failure (`MemoryHostFailure`) ends the task `failed`, not `cancelled`.
  */

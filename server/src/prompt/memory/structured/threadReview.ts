@@ -12,7 +12,7 @@ import type { ResourceStore } from "../../../data/resourceStore.ts";
 import { GenerationRunnerError, markFailure, type RunningJob } from "../../../jobs/generationJobs.ts";
 import { resolveScopeMemoryFallbackModel, resolveScopeMemoryModel, scopeChat } from "../../../jobs/jobScope.ts";
 import type { GenerationRunnerDeps } from "../../../jobs/runSetup.ts";
-import { jobMemoryBlockingReason, jobMemoryTaskBase } from "../../runner.ts";
+import { jobMemoryBlockingReason, jobMemoryTaskBase } from "../jobHost.ts";
 import { createMemoryTaskHost, MemoryHostFailure } from "../memoryTaskHost.ts";
 import { answerJson } from "./analysis.ts";
 import { placedEvents, readEvents } from "./chapters.ts";

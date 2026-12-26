@@ -20,8 +20,9 @@
 - `src/lib/Setting/Pages/MemorySettings.svelte` edits presets through `setStructured` and lists `connectionStages`.
 - `server/src/jobs/jobScope.ts`: task settings digest and model resolution; `memorySettingsFingerprint`,
   `structuredMemoryFingerprint`, `resolveScopeMemoryModel`, `structuredMemoryStagesUsePlugin`.
-- `server/src/prompt/memory/host.ts`: `MemoryHost.request`. `createJobMemoryHost` in `server/src/prompt/runner.ts` and
-  `createMemoryTaskHost` in `server/src/prompt/memory/memoryTaskHost.ts` resolve its stage override.
+- `server/src/prompt/memory/host.ts`: `MemoryHost.request`. `createJobMemoryHost` in
+  `server/src/prompt/memory/jobHost.ts` and `createMemoryTaskHost` in `server/src/prompt/memory/memoryTaskHost.ts`
+  resolve its stage override.
 - `server/src/prompt/memory/structured/window.ts`: confirmed writer windows; `confirmedWindows`, `WriterWindow`,
   `WriterCeiling`, `writerCeiling`, `writerCadence`, `RecordedSources`, `recordedMessages`, `readWriterSources`,
   `writerGreeting`, `greetingRerecordCeiling`, `historicalWindow`, `confirmedThrough`, `windowStillConfirmed`,

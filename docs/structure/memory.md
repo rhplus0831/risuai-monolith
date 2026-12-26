@@ -15,6 +15,9 @@ See [embeddings](embeddings.md), [Structured Memory](structured-memory/README.md
 
 - `server/src/prompt/memory/limits.ts` defines `MemoryTaskLimits` and the defaults in `MEMORY_TASK_LIMITS`.
   `memoryTasks.ts` re-exports both. `createMemoryTasks` applies `deps.limits` over the defaults.
+- `server/src/prompt/memory/jobHost.ts` supplies the job-side memory adapters (`createJobMemoryHost`,
+  `jobMemoryTaskBase`, `jobMemoryBlockingReason`, `chatMessageOverhead`, `jobChatTokenCounter`, `acquireJobWriter`,
+  `openJobMemoryRun`). `runner.ts` re-exports the six public helpers.
 - `server/src/prompt/memory/hypav3.ts`: HypaV3 server parts (`prepareHypaV3`, `planHypaV3Summaries`,
   `executeHypaV3Plan`, `selectHypaV3`, `forecastHypaV3`, `warmHypaV3Vectors`). `server/src/prompt/memory/host.ts` owns
   `MemoryHost`; `server/src/prompt/memory/storedAlgorithm.ts` reads `chat.memoryMode` directly via
@@ -371,8 +374,9 @@ lookahead starts at stored coverage and does not defer summaries.
     for shared resolution and the per-chat controls.
   - `pnpm --silent test:agent src/ts/process/memory src/ts/process/{memoryTasks,webllm}.test.ts src/lib/Others/HypaV3*.test.ts src/lib/Setting/Pages/MemorySettings.*.test.ts`
     for the tab.
-  - `pnpm --silent test:agent server/src/tests/{memory*,hypaV3*,assemble,assemble.hypaMemory}.test.ts` for server
-    algorithms, tasks, trim and gap questions, preview behavior and resuming after an oversized greeting.
+  - `pnpm --silent test:agent server/src/prompt/memory/jobHost.test.ts server/src/tests/{memory*,hypaV3*,assemble,assemble.hypaMemory}.test.ts`
+    for the job memory host, server algorithms, tasks, trim and gap questions, preview behavior and resuming after an
+    oversized greeting.
 - `slow`: `pnpm --silent test:agent --tags-filter=slow server/src/tests/hypaV3Limits.test.ts`
   ([slow-test table](test-harness.md#slow-test-table)).
 - `e2e/perChatSends.spec.ts` checks the stage indicator when switching between a held HypaV3 step and a streaming reply.

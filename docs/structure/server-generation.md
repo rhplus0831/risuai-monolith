@@ -28,10 +28,10 @@ holds and token routes.
   (`createGenerationLock`), CBS (`createJobCbsHost`) and trigger edits (`applyTriggerChat`).
 - `server/src/jobs/effectiveCharacter.ts` resolves the [effective character](#effective-character)
   (`resolveEffectiveCharacter`, `overlayPinnedVersion`).
-- `server/src/prompt/runner.ts` runs `runPromptJob`, `runPromptSend` and `createJobMemoryHost`.
-  `server/src/prompt/outputMeter.ts` meters streamed tokens on a 1 s cadence with a 5 s recent rate
-  (`createOutputMeter`, `OUTPUT_COUNT_INTERVAL_MS`, `OUTPUT_RATE_WINDOW_MS`). `server/src/prompt/assemble.ts` builds the
-  prompt (`assemblePrompt`, `AssemblyHost`).
+- `server/src/prompt/runner.ts` runs `runPromptJob` and `runPromptSend`, and re-exports `createJobMemoryHost` and the
+  other job memory adapters from `server/src/prompt/memory/jobHost.ts`. `server/src/prompt/outputMeter.ts` meters
+  streamed tokens on a 1 s cadence with a 5 s recent rate (`createOutputMeter`, `OUTPUT_COUNT_INTERVAL_MS`,
+  `OUTPUT_RATE_WINDOW_MS`). `server/src/prompt/assemble.ts` builds the prompt (`assemblePrompt`, `AssemblyHost`).
 - `server/src/prompt/{commands,scripts,triggers,postProcess,thoughts}.ts` supply `createCommandExecutor`,
   `createScriptProcessor`, `createSharedScriptCache`, `runLuaEdit`, `createTriggerRuntime`, `runEmotionMode` and
   `stripThoughtsBlock`.

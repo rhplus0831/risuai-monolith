@@ -7,7 +7,7 @@ import type { SharedScriptCache } from "../scripts.ts";
 
 /**
  * The boundary of the server's memory algorithms: they read settings, make requests, embed, and count
- * only through these types. A job's host is built by the runner (`server/src/prompt/runner.ts`), a
+ * only through these types. A job's host is built by `createJobMemoryHost` (`jobHost.ts`), a
  * detached memory task's by `createMemoryTaskHost` (`memoryTaskHost.ts`). The stored memory key
  * (`supaMemoryKey`) is used behind it, and a provider's text passes `redact` before an algorithm
  * puts it into an error.

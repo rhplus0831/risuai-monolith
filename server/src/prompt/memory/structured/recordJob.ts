@@ -33,6 +33,7 @@ import {
     type GenerationRunnerDeps,
     type RunSetup,
 } from "../../../jobs/runSetup.ts";
+import type { MemoryHost, MemoryTokenizer } from "../host.ts";
 import {
     acquireJobWriter,
     createJobMemoryHost,
@@ -40,8 +41,7 @@ import {
     jobMemoryBlockingReason,
     jobMemoryTaskBase,
     openJobMemoryRun,
-} from "../../runner.ts";
-import type { MemoryHost, MemoryTokenizer } from "../host.ts";
+} from "../jobHost.ts";
 import { MEMORY_TASK_LIMITS } from "../limits.ts";
 import type { StructuredMemoryCommit } from "../memoryTasks.ts";
 import { retireRerecorded } from "./reconcile.ts";

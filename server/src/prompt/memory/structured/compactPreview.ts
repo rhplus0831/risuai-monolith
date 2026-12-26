@@ -6,7 +6,7 @@ import {
 import { GenerationRunnerError, markFailure, type RunningJob } from "../../../jobs/generationJobs.ts";
 import { resolveScopeMemoryFallbackModel, resolveScopeMemoryModel } from "../../../jobs/jobScope.ts";
 import type { GenerationRunnerDeps } from "../../../jobs/runSetup.ts";
-import { jobMemoryBlockingReason, jobMemoryTaskBase } from "../../runner.ts";
+import { jobMemoryBlockingReason, jobMemoryTaskBase } from "../jobHost.ts";
 import { createMemoryTaskHost, MemoryHostFailure } from "../memoryTaskHost.ts";
 import { readCompaction } from "./compact.ts";
 import { bodyHash } from "./pages.ts";

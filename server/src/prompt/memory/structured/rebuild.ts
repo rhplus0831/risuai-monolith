@@ -38,7 +38,7 @@ import type { ResourceStore } from "../../../data/resourceStore.ts";
 import { GenerationRunnerError, type RunningJob } from "../../../jobs/generationJobs.ts";
 import { requireEffectiveCharacter, scopeChat } from "../../../jobs/jobScope.ts";
 import type { GenerationRunnerDeps } from "../../../jobs/runSetup.ts";
-import { jobMemoryBlockingReason, jobMemoryTaskBase } from "../../runner.ts";
+import { jobMemoryBlockingReason, jobMemoryTaskBase } from "../jobHost.ts";
 import { MEMORY_TASK_LIMITS } from "../limits.ts";
 import { pruneHeldCandidates, prunePageHistory, withSectionLines } from "./pages.ts";
 import { factKey, factsFromEvents, mergeFactEvidence, mergeFactHolders, namesFact, withLinkedEvents } from "./facts.ts";

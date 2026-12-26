@@ -19,8 +19,8 @@ import { ResourceValidationError, type ResourceStore } from "../../../data/resou
 import { GenerationRunnerError, markFailure, type RunningJob } from "../../../jobs/generationJobs.ts";
 import { resolveScopeMemoryFallbackModel, resolveScopeMemoryModel, type JobScope } from "../../../jobs/jobScope.ts";
 import type { GenerationRunnerDeps } from "../../../jobs/runSetup.ts";
-import { jobMemoryBlockingReason, jobMemoryTaskBase } from "../../runner.ts";
 import type { MemoryHost, MemoryTokenizer } from "../host.ts";
+import { jobMemoryBlockingReason, jobMemoryTaskBase } from "../jobHost.ts";
 import { createMemoryTaskHost, MemoryHostFailure } from "../memoryTaskHost.ts";
 import { answerJson } from "./analysis.ts";
 import { storedText } from "./pages.ts";
