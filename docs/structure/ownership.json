@@ -18,6 +18,12 @@
       "part": "tab channel messages, callbacks, and handoff"
     },
     {
+      "match": "shared/jobs.ts",
+      "guide": "job-hydration",
+      "shared": true,
+      "part": "job chat views, streamed rows, resync and hydration receipts"
+    },
+    {
       "match": "src/ts/plugins/apiV3/pluginReadBaselines.ts",
       "guide": "plugin-data-access",
       "shared": true,
@@ -40,6 +46,12 @@
       "shared": true,
       "part": "hold, write guard, and installation for sealed hypaV3Data"
     },
+    {
+      "match": "src/ts/storage/chatStore.svelte.ts",
+      "guide": "job-hydration",
+      "shared": true,
+      "part": "job chat copies, windows and patch adoption"
+    },
     { "match": "src/ts/storage/resourceSync.svelte.ts", "guide": "resource-sync", "shared": true, "part": "the rest" },
     {
       "match": "src/ts/storage/resourceSync.svelte.ts",
@@ -53,10 +65,34 @@
       "shared": true,
       "part": "the journal part"
     },
+    {
+      "match": "src/ts/network/generationJobs.ts",
+      "guide": "network-jobs",
+      "shared": true,
+      "part": "job transport and follow lifecycle"
+    },
+    {
+      "match": "src/ts/network/generationJobs.ts",
+      "guide": "job-hydration",
+      "shared": true,
+      "part": "applying chat events and requesting resyncs"
+    },
+    {
+      "match": "server/src/jobs/generationJobs.ts",
+      "guide": "server-generation",
+      "shared": true,
+      "part": "job registry, admission, control and outcomes"
+    },
+    {
+      "match": "server/src/jobs/generationJobs.ts",
+      "guide": "job-hydration",
+      "shared": true,
+      "part": "per-socket chat baselines, delivery and callback receipts"
+    },
     { "match": "src/ts/network/jobChannel.ts", "guide": "network-jobs", "shared": true, "part": "the rest" },
     {
       "match": "src/ts/network/jobChannel.ts",
-      "guide": "chat-store",
+      "guide": "job-hydration",
       "shared": true,
       "part": "callback hydration barrier, remembered hydration and stream state"
     },
@@ -188,6 +224,12 @@
       "part": "button and manual trigger jobs"
     },
     {
+      "match": "src/ts/process/{serverCommands.{ts,test.ts,?*.test.ts},tests/serverCommandsHarness.ts}",
+      "guide": "job-hydration",
+      "shared": true,
+      "part": "job view and revision negotiation"
+    },
+    {
       "match": "src/ts/process/command.{ts,test.ts}",
       "guide": "chat-pipeline",
       "shared": true,
@@ -262,9 +304,17 @@
       "match": "server/src/tests/{{transform,transformBudget,transformService{,.?*}}.test,transformServiceHarness}.ts",
       "guide": "cbs-rendering/transforms"
     },
+    {
+      "match": "{server/src/tests/generationDeltaEfficiency,src/ts/network/{generationJobsDelta,jobChannelBarrier}}.test.ts",
+      "guide": "job-hydration"
+    },
     { "match": "server/src/tests/importPngCaps.test.ts", "guide": "characters-modules" },
     {
-      "match": "server/src/tests/{{assemble{,.?*},chatTemplate,lore,postProcess,promptTail{,.?*}}.test,{assemble,placement,promptTail}Harness,dynamicSection{CacheSends,Scenario}}.ts",
+      "match": "server/src/tests/{dynamicDevice/**,dynamicDevice*.test.ts,dynamicSection{CacheSends,Scenario}.ts,{assemble.dynamicSection*,promptRunner.dynamic*,lorePlacement}.test.ts}",
+      "guide": "dynamic-prompt"
+    },
+    {
+      "match": "server/src/tests/{{assemble{,.?*},chatTemplate,lore,postProcess,promptTail{,.?*}}.test,{assemble,placement,promptTail}Harness}.ts",
       "guide": "chat-pipeline"
     },
     {
@@ -315,7 +365,6 @@
       "match": "server/src/tests/{{chatBinding,completionHolds,dynamicAssets,generation*,jobChannel{,.?*},jobMetadataScope,jobModules,jobRequestModelPreflight,jobScope*,outputMeter,promptRunner{,.?*},thoughts,tokenRoutes}.test,{generationJobs,generationMetadata,generationSocket,jobChannel,promptRunner}Harness,promptResources}.ts",
       "guide": "server-generation"
     },
-    { "match": "server/src/tests/{dynamicDevice/**,dynamicDevice*.test.ts}", "guide": "server-generation" },
     { "match": "server/src/tests/{translate{,.?*}.test,translateHarness}.ts", "guide": "translation" },
     { "match": "server/src/tests/chatHistory{*.test,Fixtures}.ts", "guide": "chat-history" },
     {
@@ -351,6 +400,7 @@
     },
     { "match": "src/{App,boot}.test.ts", "guide": "app-shell" },
     { "match": "src/lib/ChatScreens/DefaultChatScreen.{btw,drafts,generation}.test.ts", "guide": "chat-pipeline" },
+    { "match": "src/lib/ChatScreens/Suggestion.svelte{,.test.ts}", "guide": "chat-screen" },
     { "match": "src/lib/ChatScreens/DefaultChatScreen.unsentText.test.ts", "guide": "draft-recovery" },
     { "match": "src/lib/ChatScreens/tests/defaultChatScreenHarness.ts", "guide": "chat-pipeline" },
     {
@@ -432,6 +482,25 @@
     { "match": "src/ts/network/eventFeed.test.ts", "guide": "live-updates" },
     { "match": "src/ts/network/generationJobsPluginWork.test.ts", "guide": "plugin-sandbox" },
     { "match": "src/ts/network/tests/eventSocket.ts", "guide": "live-updates" },
+    {
+      "match": "src/ts/process/composerDrafts{.svelte,.test,.closedScreen.test}.ts",
+      "guide": "chat-pipeline",
+      "shared": true,
+      "part": "send snapshots, settlement and retries"
+    },
+    {
+      "match": "src/ts/process/composerDrafts{.svelte,.test,.closedScreen.test}.ts",
+      "guide": "chat-screen",
+      "shared": true,
+      "part": "restoring composer fields and reconciling edits across windows"
+    },
+    {
+      "match": "src/ts/process/composerDrafts{.svelte,.test,.closedScreen.test}.ts",
+      "guide": "draft-recovery",
+      "shared": true,
+      "part": "journal rows, hand-off ownership and recovery drafts"
+    },
+    { "match": "src/ts/process/dynamicSlotGuard{,.test}.ts", "guide": "dynamic-prompt" },
     { "match": "src/ts/process/prompt.tokenize.test.ts", "guide": "tokenizers" },
     { "match": "src/ts/process/{memoryTasks,webllm}.test.ts", "guide": "memory" },
     { "match": "src/ts/process/structuredMemory{,.?*}.test.ts", "guide": "structured-memory" },
@@ -504,12 +573,12 @@
     },
     { "match": "server/src/prompt/memory/structured/importPackage{,.test}.ts", "guide": "structured-memory/pages" },
     {
-      "match": "server/src/prompt/memory/structured/{{card,dynamicItems,lanes,retrieve,step,testRun}{,.test,.?*.test},tests/retrieveHarness}.ts",
+      "match": "server/src/prompt/memory/structured/{{card,coalesce,dynamicItems,lanes,placement,placementState,rawBuffer,retrieve,step,testRun,tierPlacement}{,.test,.?*.test},tests/retrieveHarness}.ts",
       "guide": "structured-memory/read"
     },
     {
-      "match": "shared/{dynamicCompaction,tests/dynamicCompaction.test}.ts",
-      "guide": "structured-memory/read"
+      "match": "shared/{dynamicCompaction,tests/dynamic{Compaction,Slot}.test}.ts",
+      "guide": "dynamic-prompt"
     },
     {
       "match": "server/src/prompt/memory/structured/{adopt,inherit,reconcile,restore}{,.test}.ts",
@@ -573,7 +642,7 @@
       "guide": "chat-screen"
     },
     {
-      "match": "src/{lib/ChatScreens/DynamicCompactionPanel.svelte{,.test.ts},ts/process/dynamicCompaction.ts}",
+      "match": "src/{lib/ChatScreens/DynamicCompactionPanel.svelte{,.test.ts},lib/Others/{DynamicSectionDetails.svelte,dynamicSectionRows{,.test}.ts,tests/dynamicSectionFixtures.ts},ts/process/dynamicCompaction.ts}",
       "guide": "chat-screen"
     },
     {
@@ -725,11 +794,11 @@
     { "match": "server/src/prompt/inlayImages.ts", "guide": "chat-pipeline" },
     {
       "match": "server/src/prompt/{{lorePlacement,dynamicSection,loreDynamicItems}{,.test},dynamicPlacement,dynamicSources,dynamicSection.manualCompaction.test}.ts",
-      "guide": "chat-pipeline"
+      "guide": "dynamic-prompt"
     },
     {
       "match": "server/src/{routes/dynamicSection.ts,tests/dynamicSectionRoutes.test.ts}",
-      "guide": "chat-pipeline"
+      "guide": "dynamic-prompt"
     },
     { "match": "server/src/{routes/ooc.ts,tests/oocRoute.test.ts}", "guide": "ooc-session" },
     {
@@ -1059,6 +1128,24 @@
       "guide": "structured-memory/read",
       "shared": true,
       "part": "Structured Memory selection, prompt placement, and report assembly"
+    },
+    {
+      "match": "server/src/prompt/assemble.ts",
+      "guide": "dynamic-prompt",
+      "shared": true,
+      "part": "lore snapshots, dynamic section placement and cache markers"
+    },
+    {
+      "match": "shared/prompt.ts",
+      "guide": "persistence",
+      "shared": true,
+      "part": "persisted prompt template and settings types"
+    },
+    {
+      "match": "shared/prompt.ts",
+      "guide": "dynamic-prompt",
+      "shared": true,
+      "part": "slot insertion, preferences and lore cache eligibility"
     },
     { "match": "src/ts/storage/**", "guide": "persistence" },
     { "match": "src/ts/process/**", "guide": "chat-pipeline" },

@@ -55,11 +55,14 @@ a shared name prefix. Indexes and READMEs have a free outline.
    base's `Files` and `Flows` against the guide, files it names and Markdown it links. Add `--strict` to exclude
    wildcard matches. Read the combined diff for lost conditions, exceptions and test commands. An identifier can survive
    while its explanation disappears.
-4. Check new, moved or deleted paths with `pnpm docs:owner <path>...`. Include tests and fixtures. Inspect the selected
+4. For a new guide, add a route in [Choose By Task](../../STRUCTURE.md#choose-by-task) or the area index. Link its
+   contract from the former owners. Search for inbound links to moved headings across `docs/` and `STRUCTURE.md`,
+   including reports outside the guide tree.
+5. Check new, moved or deleted paths with `pnpm docs:owner <path>...`. Include tests and fixtures. Inspect the selected
    guide even when the command succeeds. A broad fallback can match the wrong area and planned paths also resolve.
    Correct `ownership.json` if a path is missing or misrouted, or if a rule loses every match. Exact and shared rules
    precede directory fallbacks. Keep shared rules together with identical patterns and a distinct `part` for each guide.
-5. Format changed files with Prettier and run `pnpm check:docs` for outlines, budgets, links, path spans, ownership and
+6. Format changed files with Prettier and run `pnpm check:docs` for outlines, budgets, links, path spans, ownership and
    verification records. Check bare file names and identifiers in source. Run `pnpm check:tests` after a slow-test table
    edit. See the [checker](build-test-platforms.md#documentation-check) for brace expansion, git-ignored runtime paths
    and report mode.
@@ -70,7 +73,7 @@ A rising `pnpm docs:ledger --stale [<guide>...]` count or a leading entry in `pn
 focused pass. The first report finds identifiers absent from source. The second counts commits since verification. A
 subguide without its own ownership rules counts the folder's paths. Once a rule names it, only its own paths and shared
 matches count. Check [the tools](build-test-platforms.md#documentation-check) before interpreting a change in either
-report.
+report. A stale match may be a browser keyword, wire value or example. Check the consumer before removing it.
 
 - For a focused pass, read the guide section by section against the source in one session, fix drift and file
   outstanding findings. Only then run `pnpm docs:due --verified <guide>`. This records the current `HEAD` in

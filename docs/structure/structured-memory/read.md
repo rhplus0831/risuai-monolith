@@ -21,16 +21,13 @@
 - `server/src/prompt/memory/structured/placementState.ts` defines process-local placement metadata, line hashes and
   policy defaults (`DEFAULT_PLACEMENT_POLICY`, `PlacementSnapshot`, `createPlacementStore`, `estimateCacheExpiry`),
   including `precedingPrefixHash` for an explicit `memory` card before history under snapshot lore coordination.
-- `server/src/prompt/memory/structured/placement.ts`: committed `longTerm` prefix reuse, dynamic-slot `midTerm`
-  rendering, lane order stabilization, low-water compaction, over-budget staged-candidate exclusion
-  (`maximum - reservedTokens`), and preceding-cache-break coalescing (`coalescePendingLongTerm`, preserving affordable
-  timeline details and `rawBuffer` without `lowWaterRatio` or `flowLowWaterCount` eviction); `buildPlacedMemoryCard`,
-  `stabilizeLaneOrders`.
+- `server/src/prompt/memory/structured/placement.ts` handles [prefix reuse](#prefix-reuse-and-rebuilds), lane order and
+  low-water compaction (`buildPlacedMemoryCard`, `stabilizeLaneOrders`). On a preceding cache break,
+  `coalescePendingLongTerm` preserves affordable timeline details and `rawBuffer` without `lowWaterRatio` or
+  `flowLowWaterCount` eviction.
 - `server/src/prompt/memory/structured/dynamicItems.ts`: the dynamic part as single records for a section that sends
   only changes; `pageParts`, `memoryDynamicSelection`, `memoryDynamicRecords`, `planMemoryDynamicUpdate`,
   `renderMemoryDynamicBase`, `shownMemoryTags`.
-- `shared/dynamicCompaction.ts`: when that section is compacted; `DynamicCompactionPolicy`,
-  `resolveDynamicCompactionPolicy`, `reachedDynamicLimits` ([limits](#dynamic-section-compaction)).
 - `server/src/prompt/memory/structured/rawBuffer.ts`: contiguous covered raw history buffering and pressure-first
   yielding; `selectRawBuffer`, `firstRawAnchorId`, `yieldBufferedCovered`.
 - `server/src/prompt/memory/structured/step.ts`: a send's read selection; `readMemoryRecords`, `MemoryRecords`,
@@ -75,12 +72,11 @@ applies the chat's preset through `chatHypaV3Preset` in `shared/chatMemory.ts`, 
    pages (`isOldSection`) do not fit, it leaves them out and reports the pages. Lines and fragments count without
    `[m:...]` tags and message framing, so preflight, selection and final recheck agree. `preflightMemoryCard` disables
    similarity when no enabled optional frame has room.
-3. The card enters history as `memo: "supaMemory"`. With a template `dynamic` card (`useDynamicSlot`), `longTerm` sits
-   in the `memory` card (omitted when empty; `RULE_HEADER` leads the first populated tier), while `midTerm`
-   (`Ongoing details:`) and `volatile` land at the first `dynamic` card as its [section](#dynamic-section-placement), or
-   as they are (`midTerm → lore tail → volatile`) when no section fits. Without a `memory` card, assembly places an
-   implicit `longTerm` prefix once before history and `dynamic`. See [prompt sections](../chat-pipeline.md#invariants)
-   for `automaticCachePoint`.
+3. The card enters history as `memo: "supaMemory"`. With `useDynamicSlot`, `longTerm` occupies the `memory` card,
+   omitted if empty. Without that card, one implicit prefix precedes history and `dynamic`. `RULE_HEADER` leads the
+   first populated tier. The first `dynamic` card takes `midTerm` (`Ongoing details:`) and `volatile`. See
+   [placement](../dynamic-prompt.md#template-checks) for the fallback order and
+   [markers](../dynamic-prompt.md#cache-markers) for `automaticCachePoint`.
 4. `selectRawBuffer` retains a contiguous covered suffix before `window.start` up to `rawBufferMaxTokens` while keeping
    `windowTurns` unchanged. Buffered covered entries stay out of `evidence` and yield oldest-first under pressure
    without adding `gapTokens`. `trimHistoryToContext` preserves the window and continue target; only selection's
@@ -109,29 +105,29 @@ candidates through that boundary on the latest send, including those skipped for
 this list. If it returns inside the span, selection reconsiders it during a rebuild. Newer events can still appear in
 the volatile block until the next batch.
 
-The `retrieve.ts` header owns stable `Turn N` labels (precomputed once per send via `completedTurnsByEntry`), absolute
-per-event story dates, and the single trailing `Current point` anchor (`prepareRetrieval`, `formatStoryDate`). With a
-template `dynamic` card (`useDynamicSlot`), `buildPlacedMemoryCard` pins and validates only `longTerm` in the cached
-prefix while emitting the latest `midTerm` selection into the dynamic slot on every turn: `midTerm` edits, additions, or
-deletions leave `longTerm` and preceding lore snapshots untouched without compacting the timeline or force-trimming
-`rawBuffer`, while actual `longTerm` rebuilds or estimated TTL expiry coalesce maintenance onto one turn. Staged
-`longTerm` candidates exceeding the optional budget (`maximum - reservedTokens`) are excluded from pending flush counts
-and token totals across all `loreCacheMode` settings (`off`, `split`, `snapshot`) so un-admittable items cannot loop
-rebuilds; affordable candidates keep normal flush thresholds and TTL expiry, while `intervening_prefix_changed` remains
-snapshot-only with an explicit pre-history `memory` card. Pre-history cards ahead of `lorebook`/`memory` format before
-initial selection so a real prefix change reclaims retained lore and `longTerm` space before budget rejection; if a
-later snapshot `prefixChanged` frees lore tokens before history emission without a fresh `coalesce`, assembly calls
-`retrim` (leaving post-merge growth to the final recheck). Committed `pages#longTerm` character fragments record
-metadata-only `characterLongTerm` (`{ identity, abilityIds }`, never raw text); `resolveRetainedCharacterLongTerm`
-re-verifies live visible `auto` pages against `rawHash` so off-stage characters and inactive abilities stay pinned until
-compaction, while edits, suppressions, deletions, `never`/`always` flips, or zero `pages` target invalidate immediately
-(`longTerm_changed`). Newly matched `identity` or `abilities` on a pinned character stage into `volatile` as
-`#longTermStaged` until the next rebuild. The runner sets the TTL to the main connection's
-[assumed cache lifetime](../llm-requests.md#provider-caching-and-tool-replay) and commits the start of the send's last
-reply request as `committedAt`, as providers count from there. Character pages split across `CHARACTER_LONG_TERM_SLOTS`,
-`CHARACTER_MID_TERM_SLOTS`, and `CHARACTER_DYNAMIC_SLOTS` in split mode and remain single-line when `useDynamicSlot` is
-false. See `preferDynamicSlot` / `ignoreDynamicSlotPreference` in [chat pipeline](../chat-pipeline.md#invariants) for
-mismatch enforcement and the `card.ts` header for layout.
+### Prefix reuse and rebuilds
+
+See `retrieve.ts` for stable `Turn N` labels (`completedTurnsByEntry`), absolute story dates and the trailing
+`Current point` (`prepareRetrieval`, `formatStoryDate`). With `useDynamicSlot`, `buildPlacedMemoryCard` pins only
+`longTerm`. Edits to `midTerm` update the dynamic slot without rebuilding the prefix, compacting the timeline or forcing
+`rawBuffer` to shrink.
+
+- `longTerm` rebuilds and estimated cache expiry coalesce maintenance. In every `loreCacheMode` (`off`, `split`,
+  `snapshot`), staged candidates above `maximum - reservedTokens` contribute neither count nor tokens to flush
+  thresholds. This prevents endless rebuilds. Affordable candidates retain their normal thresholds.
+- `intervening_prefix_changed` requires snapshot mode and an explicit pre-history `memory` card. See
+  [prefix coordination](../dynamic-prompt.md#invariants) for `prefixChanged`, `coalesce` and `retrim`, and
+  [commit timing](../dynamic-prompt.md#dynamic-section-placement) for `committedAt`.
+- Character pages split across `CHARACTER_LONG_TERM_SLOTS`, `CHARACTER_MID_TERM_SLOTS` and `CHARACTER_DYNAMIC_SLOTS`.
+  Without a slot they remain single-line. See the `card.ts` header and
+  [slot preference checks](../dynamic-prompt.md#template-checks).
+- Committed `pages#longTerm` fragments store only `characterLongTerm` metadata (`{ identity, abilityIds }`).
+  `resolveRetainedCharacterLongTerm` checks visible `auto` pages against `rawHash`. Off-stage characters and inactive
+  abilities stay pinned until compaction. Edits, suppression, deletion, `never`/`always` or a zero `pages` target
+  immediately invalidate them (`longTerm_changed`). New matches for `identity` or `abilities` on pinned characters stage
+  in `volatile` as `#longTermStaged` until rebuild.
+
+### Report and meter
 
 The meter and Preview share `MemoryManifest`, including [slot reports](#page-selection-and-slot-reports). `eventsStatus`
 keeps `rankEvents`' decision through later passes. Only the meter calls `standingMemoryReport` with the open chat's
@@ -144,7 +140,8 @@ and health rereads.
 `MemorySelected.dynamic` holds what `midTerm` and `volatile` show as one item per record: a relationship, list entry,
 section, fact, event, excerpt or thread, keyed by record id. `currentPoint` stays apart because it changes every turn.
 `retrieve.ts` attaches a page's records to its line or fragment (`LanePart`), and `card.admitted` carries them past
-spending. `planMemoryDynamicUpdate` compares them with the committed [section](../chat-pipeline.md#files):
+spending. `planMemoryDynamicUpdate` compares them with the committed
+[section](../dynamic-prompt.md#dynamic-section-placement):
 
 - An item the selection lacks is checked against the records (`MemoryRecordState`). Unchanged, it stays as sent.
   Changed, its current text goes into the patch. Ended by the writer, it is marked removed.
@@ -165,43 +162,11 @@ spending. `planMemoryDynamicUpdate` compares them with the committed [section](.
   trash too (`MemoryRecords.trash`). Any other trashed page takes back each name no live page has or holds in a longer
   one (`pagesMeant`). The split card leaves it out too (`toldRelationships`).
 
-### Dynamic section placement
-
-Assembly sends the first `dynamic` card's lore and memory as a section: a base, then a numbered patch per send that
-changed something. `planDynamicPlacement` replans it as the prompt settles, always from the one the chat's last
-successful send committed.
-
-- Text sent in front of the card, after hooks and the final recheck, that is not that send's (`DynamicSection.front`)
-  rebuilds the section (`prefixChanged`), so growing history there does every turn. History trimmed behind it does not.
-- History is trimmed first. If the prompt and its tools still do not fit, the section is compacted (`context`), then
-  given up for the card's own parts: before the hooks, and in place after them unless one changed it.
-- The runner commits after a successful send whose final prompt holds every entry in order (`findDynamicEntries`). Else
-  the next send composes a new one, as after a restart, epoch change or chat invalidation. Previews and OOC commit
-  nothing.
-- A person's compaction (`compact`): [chat screen](../chat-screen.md#dynamic-section-compaction).
-
 ### Dynamic section compaction
 
-`planDynamicSection` measures the committed section with this send's patch (`measureDynamicSection`, in the main model's
-tokens) and rebuilds it once any limit of the `DynamicCompactionPolicy` is reached.
-
-| Setting         | Reached when                                                                           | Default |
-| --------------- | -------------------------------------------------------------------------------------- | ------: |
-| `patchCount`    | that many patches follow the base                                                      |      20 |
-| `itemChanges`   | one item was replaced, removed or brought back that often                              |       5 |
-| `stalePercent`  | replaced and removed texts, each sent version once, are that share of all its tokens   |      20 |
-| `patchTokens`   | the patches hold that many tokens                                                      |  10,000 |
-| `onCacheExpiry` | on, and [`assumedCacheTtlMs`](../llm-requests.md#provider-caching-and-tool-replay) ran |      on |
-
-- The defaults are starting points, not measured per model
-  ([one session](../../reports/measurements/server/dynamic-section-session-2026-12-23.md)). `null` turns a limit off.
-  `DynamicRequiredRebuild` reasons (`revoked`, `promoted`, `budget`) apply whatever the policy says.
-- `chatDynamicCompactionPolicy` (`shared/chatMemory.ts`) gives the base: the memory preset's
-  `structured.dynamicCompaction` while the chat runs Structured Memory, the defaults for any other chat, lore-only ones
-  included. `mainDynamicCompactionPolicy` (`server/src/llm/request.ts`) puts the main connection's `dynamicCompaction`
-  over it on every send.
-- A connection stores only what it sets itself. An absent field inherits and `null` does not, so keep both through any
-  copy. Neither record's settings enter the memory task fingerprint.
+The [section policy](../dynamic-prompt.md#dynamic-section-compaction) combines memory preset limits with main connection
+overrides. This compaction replaces sent text and patches. A
+[page compaction preview](page-updates.md#compaction-preview) needs a separate Apply to change stored text.
 
 ### Page selection and slot reports
 
@@ -306,7 +271,7 @@ off; pressing opens the panel, and `pageOverBudget` requests Pages' `overBudget`
 - Each `laneSplit` mode ignores the other's settings. Switching preserves `laneTargets` and `laneShares` so switching
   back shows the previous values. The reply's `generationInfo.context` holds the report and its `lanes` targets.
   `generationInfo.memory` holds its [receipt](#receipts).
-- The report's `dynamicSection` gives the section's action, reason and counts, and the replaced one's (`before`).
+- [Section reports](../dynamic-prompt.md#state) cover shared lore and memory.
 - The report's `memory.dynamic` sums the final token counts of the `midTerm` and `volatile` parts, or of the section's
   memory and the current point, once each (excluding any lore), included in `memory.tokens`. It is 0 when
   `useDynamicSlot` is off or both parts are empty, and absent in older reports or when any placed dynamic memory part
@@ -322,10 +287,7 @@ off; pressing opens the panel, and `pageOverBudget` requests Pages' `overBudget`
 - `src/lib/Setting/Pages/MemorySettings.svelte` resolves its maximum with `resolveHypaV3Budget` and lane targets with
   `resolveLaneTargets`, as `readBudget` does, for its lane bar, amounts and timeline strip.
 - [The writer's commit](writer.md#the-writer-task) writes recorded and failed window receipts.
-- Snapshot lorebook coordination follows actual template order ([lore cache](../chat-pipeline.md#invariants)): a
-  preceding `longTerm` rebuild triggers `prefixChanged` on a trailing `lorebook` only when sent bytes change, while a
-  preceding `lorebook` or intervening prompt change (for an explicit `memory` card before history) coalesces valid,
-  budget-fitting pending `longTerm` items. Previews and OOC ignore it.
+- [Lore cache coordination](../dynamic-prompt.md#invariants) follows template order. Previews and OOC skip coordination.
 
 ## Invariants
 
@@ -354,8 +316,7 @@ off; pressing opens the panel, and `pageOverBudget` requests Pages' `overBudget`
 - `server/src/prompt/memory/structured/tests/retrieveHarness.ts` gives each `harness()` call an isolated SQLite vector
   cache, scripted embedding provider and cancellation controls. Its `event` fixture uses stale source indices by default
   so tests can distinguish stored and current message positions.
-- `shared/tests/dynamicCompaction.test.ts` covers the limits and inheritance, `dynamicSection.test.ts` the measuring,
-  and `jobRequestModelPreflight.test.ts` the main connection's settings.
+- See [dynamic prompt tests](../dynamic-prompt.md#tests) for compaction limits and inheritance.
 - `server/src/tests/placementHarness.ts` runs consecutive sends through assembly on the test's clock, committing each
   one's placement states.
 - `dynamicItems.test.ts` sends a chat turn by turn through `selectMemory` and a committed section, changing records with
@@ -399,7 +360,6 @@ off; pressing opens the panel, and `pageOverBudget` requests Pages' `overBudget`
 - An ordinary preview runs the start trigger, whose edits can commit, and counts in `statics.messages`. An
   [OOC preview](../server-generation.md#prompt-job-execution) skips the trigger and uses a detached chat. Decision:
   Structured Memory slice 3c and OOC Session, archive.
-- `automaticCachePoint` leaves a section behind an open-ended `chat` range unmarked, as each send composes it anew.
 - A selection that fills the memory maximum leaves the dynamic section no room for patches, so each change rebuilds it.
 - Without a `dynamic` card, a relationship kept by the name of a `never` or trashed page stays, since that name matches
   no page. With one it is left out until the page is purged: with no record of the name left, it counts as any other. A

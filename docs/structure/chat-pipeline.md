@@ -50,15 +50,8 @@ reports and prompt editing.
   `orphanedOverrideEntries`).
 - `src/ts/process/loreOverrides.ts`: the local refusal and the alert both refusals share (`refuseOrphanedOverrides`,
   `chatLoreOverrideRefusalText`).
-- `server/src/prompt/lorePlacement.ts`: lore cache placement (`loreCachePlacement`, `splitLore`, `composeLoreSnapshot`)
-  and the process-local snapshot store (`createLoreSnapshotStore`).
-- `server/src/prompt/dynamicSection.ts`: the `dynamic` card's lore and Structured Memory as a base plus one patch per
-  request, and the store of the last one sent. `dynamicPlacement.ts` beside it plans
-  [each send's section](structured-memory/read.md#dynamic-section-placement).
-- `server/src/prompt/loreDynamicItems.ts`: entries moved off the card (`planLoreDynamicUpdate`), by list and unshared
-  id. Carried versions (off, superseded, removed) count once in the lore budget; non-`cacheable` or edited off ones are
-  removed. Placement off, moved entries/injectors, or gone entries/sources (`@@inject_lore`, `{{position::}}`,
-  `{{lorebook}}`) rebuild.
+- [Dynamic prompt placement](dynamic-prompt.md#lore-placement) owns `lorePlacement.ts`, `dynamicSection.ts` and
+  `loreDynamicItems.ts` after activation.
 - `src/ts/process/lorebook.svelte.ts` hosts DevTool and slash-command activation (`loadLoreBookV3Prompt`) and
   [editor actions](lorebook-editor.md#files) (`importLoreBook`, `exportLoreBook`, `addLorebook`).
 
@@ -230,10 +223,10 @@ for files on their way. Other changes end the wait ([composer controls](chat-scr
 
 - Follow [prompt job execution](server-generation.md#prompt-job-execution) for detached translation and memory work,
   [generation channels](server-generation.md#generation-channels) and [job receipts](server-generation.md#job-receipts)
-  for reply events and kept outcomes, and [chat store](chat-store.md#callback-hydration) for callback hydration.
+  for reply events and kept outcomes, and [callback hydration](job-hydration.md#callback-hydration).
 - A lost follow may still be writing. `serverCommands.ts` rereads the chat after loss and for a
   [completion push](network-jobs.md#push-delivery) the tab does not already cover. See
-  [job recovery](network-jobs.md#job-recovery), [chat recovery](chat-store.md#job-hydration), and
+  [job recovery](network-jobs.md#job-recovery), [chat recovery](job-hydration.md#job-hydration), and
   [feed locks](live-updates.md#feed-locks).
 
 ### Attachment and autopilot sends
@@ -253,7 +246,7 @@ for files on their way. Other changes end the wait ([composer controls](chat-scr
 
 ### Not in `sendChat`
 
-- `createInputTranslation`, [suggestions](ui-theming.md#automatic-suggestions) and [input hooks](#input-hooks) use tab
+- `createInputTranslation`, [suggestions](chat-screen.md#automatic-suggestions) and [input hooks](#input-hooks) use tab
   requests. Hooks use `otherAx` or an explicit model profile. The `previewRequest` hotkey calls
   `previewChat("previewPrompt")` for a server job. See also [OOC questions](ooc-session.md#ooc-question).
 - The [chat screen](chat-screen.md#chat-screen) owns `loadPages`, the render window sized by `chatLoadInitialPages` and
@@ -324,39 +317,9 @@ for files on their way. Other changes end the wait ([composer controls](chat-scr
   only within one section, never across a `cachePoint`, and never merges a Structured Memory `longTerm` entry with a
   `midTerm` entry. The latest user turn starts its own entry, so dynamic text can land right before it. With automatic
   cache points, history entries do not merge at all.
-- `promptSettings.loreCacheMode` applies only with the preset's own template when `loreCacheApplies`
-  (`shared/prompt.ts`) holds (one `lorebook` card and at least one `dynamic` card after it). `split` moves card-bound
-  `system` entries that are not both `constant` and `cacheable` to one `<Active Lorebook Entries>` entry (`splitLore`),
-  section `volatile`. Card and tail count in `lorebook` before history trimming.
-- The template's first `dynamic` card takes the [dynamic section](structured-memory/read.md#dynamic-section-placement)
-  and the current point, or, where no section fits, `midTerm`, the lore tail and volatile Structured Memory. Without a
-  `dynamic` card in the active preset template, dynamic splitting is off: Structured Memory renders a single-tier card
-  (and does not pin prefix memory or `rawBuffer`), and `loreCacheMode` does not apply.
-- System entries on the two sides of a `dynamic` card never merge, even on a send with no dynamic text. Implicit
-  `longTerm` memory prefix entries go in front of the card, and a character `depth_prompt` counts without the dynamic
-  text.
-- Global `db.preferDynamicSlot` (default `true`) is checked against the active preset template's `dynamic` card via
-  `checkDynamicSlotPreference` (`shared/prompt.ts`) whenever Structured Memory or `loreCacheMode` is active, unless the
-  preset sets `promptSettings.ignoreDynamicSlotPreference`. On mismatch, `DefaultChatScreen.svelte`
-  (`src/ts/process/dynamicSlotGuard.ts`) prompts before sending, and `assemblePrompt` returns an alert with code
-  `dynamicSlotPreferenceMismatch` (skipping utility-bot override templates).
-- `snapshot` resends the last successful card (`composeLoreSnapshot`): slots keyed by an activation-field hash, off
-  entries re-rendered, new entries in the tail. `loreSnapshotReasons` checks `initial`, `expired`, `entryChanged` and
-  `overBudget`. `prefixChanged` uses merge-aware trimmed prefix hashing without memory tracking tags. Only sends commit,
-  sharing the clock and assumed cache lifetime with Structured Memory.
-- On models that merge system messages, Structured Memory counts merged entries within the snapshot card and counts the
-  tail separately, both at initial selection and after a lore rebuild. The context report keeps raw card and tail
-  counts. History trimming uses any decrease in the snapshot budget. The final recheck enforces post-merge growth.
-- Coordination uses actual order: pre-history cards before `lorebook`/`memory` format ahead of selection so a real
-  prefix change reclaims retained lore and `longTerm` space before budget rejection. When `lorebook` precedes
-  `longTerm`, `loreCardHash` or an intervening change before an explicit pre-history `memory` card coalesces valid
-  pending items without resetting `lorebook`. When `longTerm` precedes `lorebook`, only a sent prefix change or expiry
-  rebuilds `lorebook`. Late lore shrinkage uses `retrim`; final recheck enforces post-merge growth.
-- `db.automaticCachePoint` without a template `cache` card places up to four markers after the final recheck: the last
-  non-blank leading static entry, the leading Structured Memory `longTerm` prefix, the static entry behind it
-  (`lorebook`), the dynamic section's last entry unless an open-ended `chat` range precedes the card, then up to three
-  non-blank history entries before the card. Other memory entries, shared objects and the rest from the card on stay
-  unmarked ([routes](llm-requests.md#provider-caching-and-tool-replay)).
+- For template admission, the first `dynamic` card, snapshot lore and `automaticCachePoint`, follow
+  [dynamic prompts](dynamic-prompt.md). Check [slot preferences](dynamic-prompt.md#template-checks) before changing send
+  admission.
 - Removing [inlay](#inlays) metadata or media leaves its tags in chat text.
 
 ### Lore matching
@@ -467,17 +430,6 @@ lore.
   becomes two malformed keys; the last slash closes a pattern, and a bare or unclosed slash, an invalid flag, or a
   malformed later entry ends that key search instead of being skipped. Kept for parity. Decision: owner, 2026-11-10
   (known-issues review).
-- With `loreCacheMode` set, moved entries read as more recent at the template's `dynamic` card, and any history placed
-  after that card is not marked by `automaticCachePoint`. Decision: Lorebook Prompt Cache D2 and D4
-  ([archive](../archived-plan/README.md)).
-- A `dynamic` card is obeyed wherever the template has it. `dynamicSlotBeforeMemory` and `templateCheck` warn when it
-  precedes an explicit `memory` card; `dynamicSlotBeforeChat` informs when placed before all `chat` cards that
-  post-dynamic chat messages do not reuse cache on dynamic changes. A manual `cache` card that marks an entry behind it
-  covers changing text. Behind an assistant prefill, it ends the prefill on sends with dynamic text. Decision: the block
-  marks the place (owner, 2026-12-16).
-- `snapshot` keeps an entry after its keyword is gone until a rebuild. A late rebuild can add tokens after the trim.
-  Changing a kept entry's key, comment or order rebuilds the card. A `presetChain` switch that changes the prompt before
-  the card rebuilds it. Decision: Lorebook Prompt Cache D5 and D7 ([archive](../archived-plan/README.md)).
 
 ### Gotchas
 

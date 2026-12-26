@@ -32,12 +32,12 @@ Words the entries use:
 - [Assets](#assets): 1
 - [CBS rendering](#cbs-rendering): 4
 - [Characters and modules](#characters-and-modules): 9
-- [Chat pipeline](#chat-pipeline): 1
+- [Chat pipeline](#chat-pipeline): 2
 - [Chat screen](#chat-screen): 9
 - [Client chat store](#client-chat-store): 2
-- [Client job channel](#client-job-channel): 1
+- [Client job channel](#client-job-channel): 2
 - [Diagnostics](#diagnostics): 3
-- [Draft recovery](#draft-recovery): 3
+- [Draft recovery](#draft-recovery): 2
 - [Embeddings](#embeddings): 2
 - [Guides and backlog docs](#guides-and-backlog-docs): 7
 - [LLM credentials](#llm-credentials): 1
@@ -48,7 +48,7 @@ Words the entries use:
 - [OOC session](#ooc-session): 1
 - [Persistence](#persistence): 1
 - [Plugin data access](#plugin-data-access): 1
-- [Plugin sandbox](#plugin-sandbox): 3
+- [Plugin sandbox](#plugin-sandbox): 4
 - [Plugin storage](#plugin-storage): 1
 - [Scripts and triggers](#scripts-and-triggers): 3
 - [Self-host server](#self-host-server): 1
@@ -56,7 +56,7 @@ Words the entries use:
 - [Server generation](#server-generation): 6
 - [Server resources](#server-resources): 1
 - [Settings and i18n](#settings-and-i18n): 4
-- [Structured Memory](#structured-memory): 10
+- [Structured Memory](#structured-memory): 11
 - [UI and theming](#ui-and-theming): 6
 
 ## Assets
@@ -234,6 +234,17 @@ accept any case. Read from code.
 
 ## Chat pipeline
 
+### The dynamic card type comment omits two placement paths
+
+`shared/prompt.ts:310–315` describes the card as the lore tail followed by volatile memory. In
+`server/src/prompt/assemble.ts:3794–3822`, `dynamicEntries` sends a planned section and optional current point.
+Without a plan it puts mid-term memory before the lore tail and volatile memory. Checked by reading both paths.
+
+**Why it matters:** an editor following the shared type can overlook the mid-term entry or count the tail twice when
+a section already contains it.
+
+**Suggested handling:** update the type comment to name both paths and point to `dynamicEntries` for ordering.
+
 ### Prompt preset switches under presetChain rebuild the snapshot card
 
 With `presetChain`, the server picks a random prompt preset on each send (`server/src/prompt/runner.ts:418-430`), so
@@ -393,6 +404,18 @@ flush fails.
 test Retry with the feed on and off.
 
 ## Client job channel
+
+### The streamed row comment promises a whole chat on mismatch
+
+`shared/jobs.ts:369` describes a whole-chat resync. The tab requests its current view in
+`src/ts/network/generationJobs.ts:1252–1264,1467–1469`. The server accepts a tail view
+(`server/src/jobs/generationJobs.ts:3545–3557`). Checked in source and in the window and full-view cases at
+`server/src/tests/generationDeltaEfficiency.test.ts:492–510`.
+
+**Why it matters:** a caller relying on that comment can assume a mismatched patch brings back rows or metadata
+outside the requested window.
+
+**Suggested handling:** point the comment at `ChatResyncRequest` and keep the revision and watermark guarantees.
 
 ### A callback can reject an inlay revision written after boot
 
@@ -739,6 +762,18 @@ that also applies a setting.
 
 ## Plugin sandbox
 
+### The permission store comment leaves out import-time review
+
+The header at `src/ts/plugins/apiV3/permissionStore.ts:12–17` names only the settings list as a caller of
+`setStandingPermissionGrants`. An ordinary plugin import also opens the review
+(`src/ts/plugins/plugins.svelte.ts:450–454`). The shared confirmation path can write grants in
+`src/ts/plugins/apiV3/v3.svelte.ts:1418–1436`. Checked by tracing both callers.
+
+**Why it matters:** a change to grant persistence can affect installation and updates even when the user never opens
+Plugin Settings.
+
+**Suggested handling:** name the shared review function in the header and mention both entry points.
+
 ### A TypeScript update can replace a working plugin with uncompiled code
 
 `updatePlugin` passes downloaded source to `importPlugin` without `isTypescript`, even for a `.ts` URL
@@ -996,6 +1031,18 @@ token.
 **Suggested handling:** translate the current English text in the five files.
 
 ## Structured Memory
+
+### The thread review comment promises a single model call
+
+`server/src/prompt/memory/structured/threadReview.ts:74` says one detached call. The stage resolves a fallback and
+passes it to `requestMemoryStageWithFallback` (lines 137–180). A malformed primary answer can produce a second
+request. Checked in source and against the two-profile assertion in
+`server/src/prompt/memory/structured/fallback.test.ts:326–368`.
+
+**Why it matters:** one review job can incur usage on two connections. The comment can mislead anyone checking cost
+or retry limits.
+
+**Suggested handling:** describe one review stage with an optional fallback attempt and keep the job-result guarantee.
 
 ### A newer Facts panel can lose scene participants after a server rollback
 

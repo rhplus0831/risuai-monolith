@@ -59,75 +59,69 @@
 
 ### Check and measurement scripts
 
-Run these `util/playwright/` scripts separately from the gate. Use disposable data when supplying `--base`.
+Run these `util/playwright/` scripts separately from the gate. Use disposable data with `--base`.
 
-- Against the dev stack: `checkLiveUpdates.mjs`, `checkCredentialTraffic.mjs`, `checkLlmTransport.mjs`,
+- On the dev stack run `checkLiveUpdates.mjs`, `checkCredentialTraffic.mjs`, `checkLlmTransport.mjs`,
   `checkStreamingModes.mjs`, `checkServerTransform.mjs`, `checkMcpFixes.mjs`, `checkDurableDrafts.mjs`,
-  `checkAssetLifecycle.mjs` (asset sweep and a deleted chat's backup, via the dev clock offset), `checkBootCache.mjs`,
-  `checkServerRestartRaces.mjs`, and, with real v3 plugins under `offline.sh`, `checkJobProtocol.mjs`,
-  `checkJobHandoff.mjs` (two tabs hand a job off) and `checkChatInstances.mjs`
-  ([chat instances](../reports/measurements/client/chat-instances-2026-11-25.md)).
-- `util/playwright/checkHeadlessHost.mjs` drives the [persistent host](build-test-platforms.md#headless-host) under
-  `offline.sh`. The sender uses `?safe=plugins` so only the host runs the plugin.
-- Take the texts a check looks for from the app, as `checkAssetLifecycle.mjs` (`src/lang/en.ts`) and
-  `checkJobHandoff.mjs` (the page's `language`) do. A copied text goes stale with the next rewording.
-- `checkJobProtocol.mjs` reports unexpected main-frame document replacements (`HARNESS`). It retries once (`RERUN`) only
-  for a destroyed execution context or detached frame when Vite logged a dependency reload between a participating
-  client's last completed open and that client's unexpected navigation. Assertions and page errors remain fatal.
-  `DISCARDED` retains the first error when retrying.
-- `measurePluginData.mjs`: dev-stack plugin database and write measurements. Seed the plugin's `dbWrite` grant and
-  last-grant time for setter measurements and the handoff fixture. See
-  [plugin permissions](plugin-sandbox.md#invariants).
-- `checkRecordsSmoke.mjs`, `checkLazyChatsSmoke.mjs` and `checkTwoClientSmoke.mjs` require `--base` for a running
-  server. The last also needs `--restart-cmd`. Use a fresh Docker volume. The lazy-chat smoke requires summaries without
-  chat bodies on either boot route and only the selected window on a cold open. A rename must reach the list through the
-  feed without a new boot, summary read or chat read.
+  `checkAssetLifecycle.mjs`, `checkBootCache.mjs`, and `checkServerRestartRaces.mjs`. The asset check covers the sweep
+  and deleted-chat backup through the dev clock offset. With real v3 plugins under `offline.sh`, also run
+  `checkJobProtocol.mjs`, `checkJobHandoff.mjs` (two tabs), and `checkChatInstances.mjs` (see
+  [chat instances](../reports/measurements/client/chat-instances-2026-11-25.md)).
+- `checkHeadlessHost.mjs` drives the [persistent host](build-test-platforms.md#headless-host) under `offline.sh`. Its
+  sender uses `?safe=plugins` so only the host runs the plugin. Checks should read expected text from the app, as
+  `checkAssetLifecycle.mjs` does from `src/lang/en.ts` and `checkJobHandoff.mjs` from page `language`.
+- `checkJobProtocol.mjs` reports unexpected main-frame replacements (`HARNESS`). It retries once (`RERUN`) only after a
+  destroyed execution context or detached frame when Vite logged a dependency reload since that client's last completed
+  open. Assertions and page errors stay fatal. `DISCARDED` retains the first error.
+- `measurePluginData.mjs` measures plugin database and writes on the dev stack. Seed `dbWrite` and its last-grant time
+  for setter and handoff measurements ([plugin permissions](plugin-sandbox.md#invariants)).
+- `checkRecordsSmoke.mjs`, `checkLazyChatsSmoke.mjs`, and `checkTwoClientSmoke.mjs` require `--base` for a running
+  server and a fresh Docker volume. The two-client check also requires `--restart-cmd`. Lazy-chat smoke requires
+  summaries without bodies on both boot routes, only the selected window on cold open, and a rename delivered by the
+  feed without another boot or summary/chat read.
 - `checkServerSend.mjs`, `checkServerButton.mjs`, `checkServerTrigger.mjs`, `checkServerJobMatrix.mjs`, and
-  `checkSidebarChatStatus.mjs` start a dev stack by default and accept `--base` and `--password` for a running server.
-  Read each header for mock-provider options. `checkServerSend.mjs` prints open alerts before opening chats (`ALERT`)
-  and runs its DevTool preview only on the dev stack.
-- `util/playwright/tests/smoke.mjs` provides `waitForApp` and `readInitialUi` for the records, send, button, trigger,
-  transform and job matrix checks. Wait for the loaded UI and saved first-boot defaults before seeding: the first
-  request with a token precedes the password prompt. The records and matrix checks use `watchDocument` to reject live
-  updates observed only after a reload.
-- Use `pausedReply` with `streamReply` in `smoke.mjs` to hold the provider after its first chunk. The send check waits
-  for the new socket to receive the same job ID and partial text after reload. The matrix waits for the other tab to
-  show the checkpoint and have its own send refused. Release the stream in teardown too.
-- Run `pnpm build` before production measurements in headless Chrome. `measureRecords.mjs`, `measureCharacters.mjs`,
-  `measureChats.mjs`, `measureHeap.mjs` (including duplicate large record strings) and `measureFileSources.mjs` use
-  `startMeasurementServer`. `measureBoot.mjs` starts its own temporary server and also accepts `PORT` and `RISU_DIST`.
-  Run these measurements under `offline.sh` for loopback-only networking. Their servers run without the dev fetch guard.
-- `measureHeap.mjs` runs `util/playwright/tests/heapReport.mjs` in a separate process. Distinct lore text identifies
-  which synthetic cards are still present in reachable heap strings. The check keeps one live control card and verifies
-  that each deleted card disappears alongside the aggregate 2 MiB bounds.
-- `measureRecords.mjs` starts the drag in the prompt preset picker so the timed drop carries the preset ID.
-  `measureChats.mjs` caps the initial window at `LONG_MESSAGES` and waits for held and pending rows to clear before
-  timing the next scroll. The bottom trim check requires more than `CHAT_ROW_CAP` mounted rows.
-- `measureFileSources.mjs` opens the full character catalog for the thumbnail check. It verifies versioned 256-pixel
-  requests from the service worker or, without one, the page. The latter displays blob URLs. The original-size
-  comparison removes both the width and version parameters. When pointing `RISU_DIST` at a build with older catalog
-  markup or a different thumbnail version, use `FILESRC_STEPS=files` to measure the gallery alone.
-- `measureBoot.mjs` supplies `buildBootFixture` and `seedBootFixture` and compares every record of `BOOT_CACHED_KINDS`
-  to a plain read. Both it and the dev check `checkBootCache.mjs` use `BOOT_RESOURCE_KINDS` for that read, excluding
-  `characterVersions`. The [boot cache](resource-sync.md#boot-cache) stores whole characters. The dev check verifies
-  warm claims at the previous revisions, a server response marking the TTS character cached and its credential ID in the
-  installed snapshot.
-- For `SCENARIOS=resume,resumeAway`, `measureBoot.mjs` waits for the current document's feed hello and registration. It
-  counts revision requests as they start and checks completed reads. An unchanged resume needs none. After missing a
-  change while hidden, the tab must make one replay or listing read on return and show the edit.
+  `checkSidebarChatStatus.mjs` start a dev stack by default. Use `--base` and `--password` for a running server. Read
+  each script header for mock-provider options. `checkServerSend.mjs` prints alerts before opening chats (`ALERT`) and
+  runs its DevTool preview only on the dev stack.
+- `util/playwright/tests/smoke.mjs` supplies `waitForApp` and `readInitialUi` to records, send, button, trigger,
+  transform, and job-matrix checks. Wait for loaded UI and saved first-boot defaults before seeding. The first request
+  carrying a token precedes the password prompt. Records and matrix checks use `watchDocument` to reject updates seen
+  only after reload.
+- Use `pausedReply` and `streamReply` in `smoke.mjs` to hold the provider after its first chunk. The send check verifies
+  the same job ID and partial text on the new socket after reload. The matrix checks the other tab's checkpoint and
+  refused send. Release streams in teardown.
+- Build with `pnpm build` before production measurements in headless Chrome. `measureRecords.mjs`,
+  `measureCharacters.mjs`, `measureChats.mjs`, `measureHeap.mjs`, and `measureFileSources.mjs` use
+  `startMeasurementServer`. `measureBoot.mjs` starts its own temporary server. It also accepts `PORT` and `RISU_DIST`.
+  Relative `RISU_DIST` resolves from the caller's working directory. Run under `offline.sh` for loopback-only
+  networking. These servers lack the dev fetch guard.
+- `measureHeap.mjs` runs `util/playwright/tests/heapReport.mjs` separately, identifies synthetic cards by distinct lore
+  text, keeps one live control card, and checks deleted strings plus aggregate 2 MiB bounds. `measureRecords.mjs` drags
+  from the preset picker so the timed drop carries the preset ID. `measureChats.mjs` caps the initial window at
+  `LONG_MESSAGES`, waits for held/pending rows to clear, and requires more than `CHAT_ROW_CAP` mounted rows for bottom
+  trim.
+- `measureFileSources.mjs` opens the full catalog and checks versioned 256-pixel requests through the service worker or
+  page (blob URLs without a worker). Its original-size comparison removes width and version. Set `FILESRC_STEPS=files`
+  for gallery-only runs against older markup or thumbnail versions.
+- `measureBoot.mjs` uses `buildBootFixture`/`seedBootFixture` and compares `BOOT_CACHED_KINDS` with plain reads. Both it
+  and `checkBootCache.mjs` use `BOOT_RESOURCE_KINDS`, excluding `characterVersions`. The
+  [boot cache](resource-sync.md#boot-cache) stores whole characters. The dev check covers prior-revision warm claims,
+  cached TTS response and credential ID in the snapshot.
+- For `SCENARIOS=resume,resumeAway`, `measureBoot.mjs` waits for feed hello and registration. It counts started revision
+  requests and checks completed reads. Unchanged resume needs none. A missed change while hidden requires one replay or
+  listing read and a visible edit on return.
 - `measureTransformLua.mjs` runs the server in process with inherited diagnostics overrides cleared.
   `probeDirectAssets.mjs` probes direct asset mechanics on its own server.
-- `util/playwright/measureRenderWork.mjs`: render work, mount traces, a warm reopen (`return`, which exercises the
-  finished-row cache), and screenshot peak memory on the dev stack under `offline.sh`. The screenshot probe opens
-  selection before resetting peak memory and starts export with Capture All. See `coverageReader`, `processMemory`, and
-  `resetPeak` and the results ([render work](../reports/measurements/client/render-work-budget-2026-11-05.md),
-  [warm return](../reports/measurements/client/runtime-seam-phase2-2026-12-04.md)).
-- `measureRenderWork.mjs` accepts `SERVER_PORT` and `VITE_PORT`. Both render and heap fixtures seed
-  `ui.allowedCssImportHosts` and serve the approved stylesheet locally through browser routes. Heap measures face
-  registration. Settled multi-message render scenarios also require the local webfont to load.
-- For CDP call counts, use `detailed: true` so `await` resumptions do not count as calls. Time an uninstrumented run.
-- See the [browser-check observations](../reports/measurements/toolchain/browser-check-observations-2026-11-11.md) for
-  seeding, selectors, measuring, downloads, and heap snapshots.
+- `measureRenderWork.mjs` measures render work, mount traces, warm `return` reopen (finished-row cache) and screenshot
+  peak memory on the dev stack under `offline.sh`. The screenshot probe opens selection before resetting peak, then
+  exports with Capture All. `SERVER_PORT` and `VITE_PORT` override ports. See `coverageReader`, `processMemory`,
+  `resetPeak`, [render work](../reports/measurements/client/render-work-budget-2026-11-05.md), and
+  [warm return](../reports/measurements/client/runtime-seam-phase2-2026-12-04.md).
+- Render and heap fixtures seed `ui.allowedCssImportHosts` and serve the approved stylesheet locally. Heap measures face
+  registration. Settled multi-message scenarios load the local webfont.
+- For CDP call counts, set `detailed: true` so await resumptions do not count as calls. Time an uninstrumented run. See
+  [browser-check observations](../reports/measurements/toolchain/browser-check-observations-2026-11-11.md) for seeding,
+  selectors, measuring, downloads, and heap snapshots.
 
 ## Flows
 

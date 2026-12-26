@@ -111,9 +111,9 @@ Read the module header or the named entrypoint with its code.
 - The head lists its read-only `characterVersions` snapshots in `versions`. A `Chat.characterVersionId` pin selects the
   [effective card](server-generation.md#effective-character). See [tab](persistence.md#character-versions),
   [routes](server-resources.md#character-version-store-side) and [chat fields](chat-metadata.md#chat-fields).
-- `src/lib/Others/CharacterVersionMergeDialog.svelte` takes the selected card as source. Search other untrashed,
-  non-group targets by name. The target's old card becomes a snapshot. Unpinned chats keep that snapshot (`pinPrevious`,
-  default) or use the new card (`followLatest`).
+- `src/lib/Others/CharacterVersionMergeDialog.svelte` takes the selected card as source. Merge leaves its chats and
+  memory in place. Search untrashed non-group targets by name. The target's old card becomes a snapshot. Unpinned chats
+  keep that snapshot (`pinPrevious`, default) or use the new card (`followLatest`).
 - Target rows, snapshot labels and metadata use `characterCardVersion` in `shared/characters.ts`. The editor's
   `additionalData.character_version` string wins, even when blank. Otherwise it checks legacy `characterVersion`. Blank
   versions default the label to `v<count + 1>`.
@@ -130,6 +130,8 @@ Read the module header or the named entrypoint with its code.
   only if available and selection stayed on the same character and chat. An unconfirmed save warns before retry.
 
 ### Character duplicate
+
+See the [merge and duplicate decisions](../reports/audits/plan-runner/character-versions-2026-12-08.md).
 
 - `duplicateCharacter` ignores missing, trashed and archived sources and duplicate requests in flight. It pins every
   active chat (`pinChat`) and snapshots each as `ensureFullChatLoaded` resolves. A partial load, a lost or ineligible
@@ -180,10 +182,9 @@ Follow [Realm download](backup-sync-hub.md#realm-download) for staging, the card
 
 ### Card export
 
-`exportChar` chooses the format. `exportCharacterCard` and `exportModuleLegacy` read assets in batches. PNG, CharX and
-standalone `.risum` downloads use [`LocalWriter`](global-api.md#files). JSON uses `downloadFile`, and embedded modules
-use `VirtualWriter`. See the exporter comments for missing assets and failures, and [card formats](#card-formats) for
-compatibility.
+`exportChar` chooses the format. `exportCharacterCard` and `exportModuleLegacy` batch asset reads. PNG, CharX and
+standalone `.risum` downloads use `fileNamePart` and [`LocalWriter`](global-api.md#files). JSON uses `downloadFile` with
+a separate filename rule. Embedded modules use `VirtualWriter`. See exporter comments and [card formats](#card-formats).
 
 ### Chat exports
 
@@ -424,52 +425,42 @@ launch-queue files. It passes the cached response's `Blob` to the card, preset a
   keep their base64 text, about 4/3 of the decoded bytes, reachable until the import's hand-off ends: `saveAssets` and
   the hand-off replay an item's `load`, and a JSON string has no byte range to reread. Decision: Found Issues Clearance
   AUD-5 (owner, 2026-11-09).
-- The first name filter for a replaced character asset list rebuilds the lowercase name array. Later queries reuse it by
-  frozen list identity or wrapper stamp (`characterAssetNames` in `src/ts/assetList.ts`). The 2026-10-17 dev probes at
-  100,000 assets put the first post-edit query at about 0.3 to 0.6 s in headless Chrome with previews off and in a Node
-  helper scan. Decision: Heap Memory Reduction, [archive](../archived-plan/README.md); Found Issues Clearance (owner,
-  2026-11-09).
-- A tab without the archive filter can write a group id into the order. The archive filter hides known groups even when
-  a remote order lists them. The order can arrive before the group record. The next boot or local repair that knows the
-  owner is a group removes its id. Decision: owner, 2026-11-23 ([archive boundary](#archived-groups)).
-- Folders are one level deep, and the chat's persona picker, the binding panel, and a persona's module links are flat.
-  Folder reads ignore member ids whose items are gone, even if a remote deletion leaves the ids stored. See the
-  [decision in the archive](../archived-plan/README.md) at `50c75d147`.
+- The first name filter after a character asset list replacement rebuilds lowercase names. Later queries reuse them by
+  frozen list identity or wrapper stamp (`characterAssetNames` in `src/ts/assetList.ts`). The first post-edit query at
+  100,000 assets took 0.3–0.6 s (2026-10-17, headless Chrome without previews and Node). Decision: Heap Memory
+  Reduction, [archive](../archived-plan/README.md) and Found Issues Clearance (owner, 2026-11-09).
+- A tab without the archive filter can add a group id to the order. Filters hide known groups. If order arrives first,
+  boot or local repair removes the id once its owner is known. Decision: owner, 2026-11-23
+  ([archive boundary](#archived-groups)).
+- Folders are one level deep. Persona pickers, binding and persona module links are flat. Reads ignore stale member ids.
+  See the [decision in the archive](../archived-plan/README.md) at `50c75d147`.
 - `CharConfig.svelte`'s additional-asset picker and `characters.ts` `addCharEmotion` call `savePickedFiles` without
   `onProgress`, so picked-file saves show no upload progress. Decision: Large Asset Import and Export, kept limits,
   [archive](../archived-plan/README.md).
-- The in-tab `CharXImporter` (tests only) runs fflate's streaming `Unzip`, which ends a data-descriptor entry (every
-  `CharXWriter` entry) at the first `0x04034b50`, `0x08074b50`, or `0x02014b50` in its bytes. A stored entry holding one
-  is cut short and parsing continues inside it (`unexpected EOF`, an unknown compression type), losing the later
-  entries, `card.json` included. `Unzip` also keeps a skipped entry's compressed bytes until it is dropped. Decision:
-  Large Asset Import and Export, kept limits, [archive](../archived-plan/README.md).
+- The in-tab `CharXImporter` (tests only) uses fflate streaming `Unzip`, which can end a data-descriptor entry (every
+  `CharXWriter` entry) at an embedded `0x04034b50`, `0x08074b50` or `0x02014b50` signature. Parsing then continues
+  inside the truncated entry and later entries, including `card.json`, can be lost. `Unzip` also retains skipped
+  entries' compressed bytes until dropped. Decision: Large Asset Import and Export, kept limits,
+  [archive](../archived-plan/README.md).
 - A card reference (`embeded://` or `__asset:`) to an excluded CharX entry makes `importCharacterCardSpec` throw
-  `asset … not found`. See `excludedBeforeReading` in `shared/charxImport.ts` for additional server-side exclusions.
-  Decision: Large Asset Import and Export, [archive](../archived-plan/README.md).
+  `asset … not found`. `excludedBeforeReading` in `shared/charxImport.ts` has more server-side exclusions. Decision:
+  Large Asset Import and Export, [archive](../archived-plan/README.md).
 - With two modules of one id (an upstream database import or a plugin's whole-list write can store such a pair), the
   catalog's edit, export and conversion actions and the Apply module picker find the module by id and act on the first;
   the trash button removes the row its dialog named. Decision: owner, 2026-11-21 (found-issues review): a duplicated id
   is rare and nothing is deleted.
-- `src/ts/storage/recordMerge.ts` `mergeUnit` compares a folder's `data` by position, and `withItemInFolder` appends in
-  click order: two tabs that file the same items into one folder in another order conflict, the losing tab takes the
-  server's folder list, and an unrelated folder rename it held is dropped. Decision: owner, 2026-11-21 (found-issues
-  review): it needs unsaved folder changes on one tab while another device files the same items, and costs one rename.
-- A persona or module whose id is only whitespace cannot be filed (an upstream database import can store one;
-  `shared/ids.ts` accepts any nonempty string): the folder helpers and `normalizeItemFolders` keep nonblank ids only,
-  the persona page's Folder select returns silently, and the module move throws in the store without an alert. The item
-  stays at the root. Decision: owner, 2026-11-21 (found-issues review): one item, otherwise usable.
-- The module, CharX, and Realm transport waits have no deadline. A silent request waits for an answer, network failure,
-  or Cancel. Cancel still applies after a result line until the complete answer arrives. The upload wait retires at
-  handoff, before the tab adds records. Decision: Bounded Client Waits D3 and D6, [archive](../archived-plan/README.md).
+- `mergeUnit` in `src/ts/storage/recordMerge.ts` compares folder `data` by position. `withItemInFolder` appends in click
+  order. Two tabs filing the same items in different orders conflict. Taking the server list can lose a pending rename.
+  Decision: owner, 2026-11-21 (found-issues review).
+- Whitespace-only persona or module ids (accepted by `shared/ids.ts` and possible in upstream imports) cannot be filed:
+  `normalizeItemFolders` drops them, persona Folder returns silently and module move throws without an alert. The item
+  stays at root. Decision: owner, 2026-11-21 (found-issues review): one item, otherwise usable.
+- Module, CharX and Realm requests wait indefinitely for a reply, network failure or Cancel. Cancel still applies after
+  a result line until the full answer arrives. Upload wait ends at handoff, before record insertion. Decision: Bounded
+  Client Waits D3 and D6, [archive](../archived-plan/README.md).
 - Snapshots are read-only by product promise: no UI and no lifecycle route edits one. The generic resource routes still
   take a hand-made PUT or DELETE of a `characterVersions` record; a snapshot removed that way reads as gone
   (`characterVersionGone`) until its chats switch version. Decision: owner, 2026-12-08.
-- A merge copies no chat and writes nothing of the source, which stays in the catalog with its chats and memory; the
-  dialog offers Character Trash for it. Decision: Character Versions plan audit, 2026-12-08
-  ([report](../reports/audits/plan-runner/character-versions-2026-12-08.md)).
-- Duplicating a versioned character copies its head and its unpinned chats only
-  ([character duplicate](#character-duplicate)). Decision: Character Versions plan audit, 2026-12-08
-  ([report](../reports/audits/plan-runner/character-versions-2026-12-08.md)).
 
 ### Gotchas
 

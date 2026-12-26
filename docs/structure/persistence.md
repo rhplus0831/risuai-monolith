@@ -2,14 +2,13 @@
 
 ## Scope
 
-- Start here for the flat `Database` field map, settings views, record wrappers, character and collection mutations,
-  selection, browser-local import and device storage. See `shared/`, `src/ts/storage/` and `src/ts/chatLoadPages.ts`.
-- For a chat or message field use [chat metadata](chat-metadata.md). For chat writes use [chat store](chat-store.md).
-  Lifecycle owners include [checkpoints](chat-checkpoints.md), [draft recovery](draft-recovery.md),
-  [resource sync](resource-sync.md), [live updates](live-updates.md) and [server resources](server-resources.md).
-- Follow the relevant owner for [assets](assets.md#asset-client),
-  [import transports](characters-modules.md#import-transports), [backup UI and upstream conversion](backup-sync-hub.md),
-  and [server backups](server-backups.md).
+- Owns `Database` fields, settings views, wrappers, character and collection mutations, selection, browser import and
+  device storage.
+- See [chat fields](chat-metadata.md), [writes](chat-store.md), [checkpoints](chat-checkpoints.md),
+  [recovery](draft-recovery.md), [sync](resource-sync.md), [feed](live-updates.md) and
+  [server records](server-resources.md).
+- See [assets](assets.md#asset-client), [imports](characters-modules.md#import-transports),
+  [backup UI and conversion](backup-sync-hub.md) and [server backups](server-backups.md).
 
 ## Files
 
@@ -294,9 +293,8 @@ The browser keeps both rebuildable caches and original device data. Server snaps
 
 ## Coupling
 
-- [Resource sync](resource-sync.md#coupling) owns save and mirror application.
-  [Plugin data access](plugin-data-access.md) owns plugin projections and writes. [MCP](mcp.md#state) owns refresh
-  tokens and tool call records.
+- [Resource sync](resource-sync.md#coupling) owns saves and mirror updates. [Plugin data access](plugin-data-access.md)
+  owns plugin projections and writes. [MCP](mcp.md#state) owns refresh tokens and tool call records.
 - For detached character and chat exports see `src/ts/characterCards.ts` and
   [chat exports](characters-modules.md#chat-exports).
 
@@ -361,9 +359,9 @@ The browser keeps both rebuildable caches and original device data. Server snaps
      `ROOT_ONLY_PROFILE_FIELDS`, so no exported preset copies it. The settings report leaves the field out until it is
      in one of its lists (see [Invariants](#invariants)).
   5. Verify: a fresh server shows the default, the value survives a reload, and an idle reload writes nothing.
-- Add a collection with its own resource: see [Invariants](#invariants) and steps 4 and 5 above. Verify a save, a
-  reload, a two-tab conflict, and a backup round trip.
-- For a new character field, classify it in `CARD_SNAPSHOT_FIELDS` or `HEAD_LOCAL_CHARACTER_FIELDS` and check
+- For collection resources follow [Invariants](#invariants) and steps 4–5. Verify save, reload, two-tab conflict and
+  backup round trip.
+- Classify new character fields in `CARD_SNAPSHOT_FIELDS` or `HEAD_LOCAL_CHARACTER_FIELDS`. Check
   [character versions](#character-versions) with pinned and unpinned chats.
 - Add chat metadata: see [chat metadata](chat-metadata.md#recipes).
 - Move more browser-local user data to the server: add a step to `importBrowserLocalData` and follow the
@@ -374,12 +372,11 @@ The browser keeps both rebuildable caches and original device data. Server snaps
 ## Tests
 
 - Focused: `pnpm --silent test:agent records settingsViews presetViews characterStore collectionStore bootSnapshot`.
-- For wrappers and the field partition run
+- Wrappers and field partition use
   `pnpm --silent test:agent presetSchema recordNodePruning characterFieldStamps moduleFieldStamps`.
-- For browser import, sign-in and preset interchange run
-  `pnpm --silent test:agent browserLocalImport serverAuth presetIds`.
-- Credential queue and summary preview: `pnpm --silent test:agent src/ts/storage/tests/llmSecrets shared/chats.test`.
-- Character versions (snapshot cache, effective view, lifecycle calls, field partition):
+- Import, sign-in and interchange use `pnpm --silent test:agent browserLocalImport serverAuth presetIds`.
+- Credential queue and summaries use `pnpm --silent test:agent src/ts/storage/tests/llmSecrets shared/chats.test`.
+- Character versions use
   `pnpm --silent test:agent src/ts/storage/tests/characterVersions.test.ts shared/tests/characterVersions.test.ts`.
 - `src/ts/storage/tests/mutationStoresHarness.ts` boots mutation tests through `installBootRecords` against
   [`StoreBackedServer`](resource-sync.md#tests).
@@ -411,8 +408,8 @@ The browser keeps both rebuildable caches and original device data. Server snaps
 - The section normalizers apply fresh-boot defaults with no cross-section migration: a root `formatversion` is dropped,
   and `providers.loreBookToken` takes its default (8000), not a value derived from older data. Decision: owed no
   migration ([compatibility rule](#invariants)).
-- A value that passes the tab's checks can still be normalized on the server. The tab then holds its own value until a
-  reload or later server copy. Decision: an accepted limit (`collectionStore.svelte.ts` header).
+- The server can normalize a value the tab accepted. The tab keeps its copy until reload or a server update. Decision:
+  accepted limit (`collectionStore.svelte.ts` header).
 - Concurrent `incrementStatic` calls use ordinary [conflict handling](resource-sync.md#record-merge). The count is best
   effort. Decision: whole-record writes (`incrementStatic`).
 - A dangling id that no repair remembers stays hidden in the order until the next boot. Decision: unknown ids keep their
@@ -420,9 +417,9 @@ The browser keeps both rebuildable caches and original device data. Server snaps
 - A folder this tab chose for its new character is lost with a discarded order write. The remote repair appends at the
   root. For failed reads and retries, see the entrypoint's comment. Decision: the repair only adds
   (`queueRemoteCharOrderRepair`).
-- A trash or delete between the remote repair's read and order write can leave a hidden root id if the order otherwise
-  stays unchanged. Sidebar and pins skip it until local or boot repair. Decision: owner, 2026-11-22. Cleanup in every
-  tab raced other tabs' order writes.
+- Trash or delete between repair read and write can leave a hidden root id if order otherwise stays unchanged. Sidebar
+  and pins skip it until local or boot repair. Decision: owner, 2026-11-22. Cleanup in every tab raced other order
+  writes.
 - Browser import can lose another tab's change between `removeIfUnchanged` comparing and deleting the value. Decision:
   owner, 2026-11-10 (known-issues review), one-time import without a cross-tab lock.
 

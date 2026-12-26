@@ -2,15 +2,14 @@
 
 ## Scope
 
-This guide covers the sidebar, character catalog, recent chats, folder folding, branches, automatic suggestions,
-dialogs, editor drafts, GUI primitives, gestures, sizing and themes. See `src/ts/gui/`, `src/styles.css`,
-`src/lib/Mobile/` and `src/lib/Playground/PlaygroundMenu.svelte`. Use `pnpm docs:owner <path>` within the shared
-`src/lib/{ChatScreens,SideBars,Others,UI}/` directories.
+Sidebar, catalog, recent chats, folders, branches, dialogs, editor drafts, GUI primitives, gestures, sizing and themes.
+See `src/ts/gui/`, `src/styles.css`, `src/lib/Mobile/` and `src/lib/Playground/PlaygroundMenu.svelte`. Check
+`pnpm docs:owner <path>` for shared component directories.
 
-- See [app shell](app-shell.md) for screen selection and Escape order and [settings](settings-i18n.md) for pages.
-- Follow [chat screen](chat-screen.md) for layout, composers, the context meter and navigation,
-  [transcript](chat-transcript.md) for rows, scrolling and message editors, [rendering](cbs-rendering/display.md) for
-  Markdown and HTML, and [chat pipeline](chat-pipeline.md) for sends.
+- See [app shell](app-shell.md) for screen selection and Escape, and [settings](settings-i18n.md) for pages.
+- See [chat screen](chat-screen.md) for layout, composer and [suggestions](chat-screen.md#automatic-suggestions),
+  [transcript](chat-transcript.md) for rows and editors, [rendering](cbs-rendering/display.md) for Markdown and HTML and
+  [chat pipeline](chat-pipeline.md) for sends.
 
 ## Files
 
@@ -94,15 +93,8 @@ Look for component contracts in their `<script>` headers and module contracts in
 - `MemoPanel` moves focus into the dialog on mount. On close it restores the opener when `canRestoreLayerFocus` allows
   it and focus stayed in the dialog or returned to the page body. Closing with an unsaved card asks the
   [editor draft](#editor-drafts) leave question.
-- `src/lib/Others/OocPanel.svelte`: `App` mounts it at its first open after loading and keeps it mounted
-  ([screen selection](app-shell.md#screen-selection)). The open flag is in `src/ts/ooc/oocPanel.svelte.ts`. The wide
-  panel leaves the chat interactive, and the narrow panel fills the viewport. Rows use `ChatBody` with `idx={-1}` and
-  defer translation of a streamed answer until it settles. See [Escape order](app-shell.md#escape-order) for bookmark
-  and search priority and [OOC actions](ooc-session.md#panel-actions).
-- `OocPanel`'s header gear opens an anchored settings popover: "use this chat's own OOC toggles" and, while on,
-  `OocToggleEditor` over the chat's `oocToggles`. A press outside, unless a dialog is open, or Escape inside the popover
-  dismisses that layer. Below the header buttons the panel may show the one-time offer to force an OOC toggle on in the
-  preset.
+- [OOC panel](ooc-session.md#panel-and-toggles) covers the persistent mount, toggle popover and dismissal. See
+  [Escape order](app-shell.md#escape-order) for bookmarks and search.
 - `src/lib/Others/PopupEditor.svelte`, `src/ts/popupEditorSession.svelte.ts` (`startPopupEditorSession`,
   `closePopupEditorSession`, `isPopupEditorSessionCurrent`, `popUpEditorStore`), `src/ts/gui/popupEditorMode.ts`
   (per-device Monaco/textarea).
@@ -113,11 +105,9 @@ Look for component contracts in their `<script>` headers and module contracts in
   `editContext: false` for the textarea input and [global hotkeys](app-shell.md#hotkeys-and-observers). Language and
   theme are set at mount. The editor follows the session's `readonly` through `readOnly`, so a lock can change while the
   popup stays open. CBS runs in the popup preview. Monaco has no CBS language support.
-- `src/lib/Others/PromptCacheInspectorModal.svelte`: the prompt and cache inspector. `openPromptInspector` in
-  `src/ts/promptInspector.svelte.ts` opens it from the context meter and from an alert, and `App` mounts it. From `lg`
-  up the diff tab fills the body: its two columns scroll on their own above a minimum height, under which the body
-  scrolls. Below `lg` the cards flow in the body. In a scrolling flex column, a child that sets `overflow` needs
-  `shrink-0`, or it shrinks below its content and cuts it off.
+- `App` mounts `src/lib/Others/PromptCacheInspectorModal.svelte`. The meter and alerts call `openPromptInspector` in
+  `src/ts/promptInspector.svelte.ts`. At `lg` and up the diff columns scroll independently above their minimum height.
+  Otherwise the body scrolls. Set `shrink-0` on flex-column children with `overflow` to prevent clipping.
 - HypaV3 modal/progress UI is chat-specific; its data and task fences belong to [memory](memory.md).
 
 ### Editor drafts
@@ -134,11 +124,10 @@ Look for component contracts in their `<script>` headers and module contracts in
 - `src/lib/Others/UnsavedEditorDrafts.svelte`, which `App` mounts, lists preserved and conflicted drafts for copying or
   discarding. Popup editor sessions, [message editors](chat-store.md#message-editor-drafts), `MemoPanel`, the Structured
   Memory tabs, HypaV3 reroll previews, `TriggerV2List`, and `PluginSettings` use the registry.
-- Its box stands at the lower right in the lowest gap that it fits into (`freeSpace`) between elements marked with
-  `{@attach keepClear}` (`src/ts/gui/keepClear.svelte.ts`). Mark what a person types into, presses or reads there: the
-  message box, whatever stands or opens over it, the OOC question box, the status of handed-over jobs and the character
-  list's Add button are. So are the [progress windows](#other-ui), which use `freeSpace` as well: each box keeps off
-  those that `App` mounts before it, from the memory pill up to the drafts.
+- Mark interactive or readable elements near the lower right with `{@attach keepClear}`
+  (`src/ts/gui/keepClear.svelte.ts`). Include composer overlays, the OOC box, job status and the catalog Add button.
+  Drafts and [progress windows](#other-ui) use the lowest fitting gap (`freeSpace`) around earlier `App` mounts, from
+  the memory pill through drafts.
 
 ### GUI primitives
 
@@ -205,7 +194,6 @@ Look for component contracts in their `<script>` headers and module contracts in
   `Settings.svelte`, and the playground menu mount rarely used screens through it.
 - `src/lib/Others/SavePopupIcon.svelte`: the save status, including the
   [unconfirmed-save warning](resource-sync.md#state).
-- `src/lib/ChatScreens/Suggestion.svelte` owns the [automatic suggestions](#automatic-suggestions) strip.
 
 ### Character catalog and recent chats
 
@@ -282,27 +270,6 @@ Look for component contracts in their `<script>` headers and module contracts in
   clears `folderId` only on active chats still in that folder (`setChatMeta`'s `expectFolderId`).
 - `ChatCheckpointsDialog.svelte` closes with a notice when its chat is trashed. Its Save, Load, Rename and Delete
   actions recheck the captured chat after their prompt (`stillHere`); one that stops there reads no list (`act`).
-
-### Automatic suggestions
-
-- On a `localSends` reservation, `Suggestion.svelte` snapshots `suggestionInputs` across remounts when possible. These
-  are the last ten rows, the effective character and persona names, binding IDs, prompt and submodel. Without a snapshot
-  it clears stored suggestions on load or at the start. At the end, changed or unreadable inputs or a stale chat clear
-  the list. An unchanged, nonempty list costs no write or request.
-- The [server runner](server-generation.md#prompt-job-execution) clears stored suggestions in the same write that
-  appends the input or reply, even if the sending tab closes. A tab observing the job through the
-  [generation badge](chat-pipeline.md#state) waits for completion and any pending chat refresh before requesting
-  suggestions. A request interrupted by that job or a chat switch queues once for the same owner across remounts.
-- `requestSuggestions` pins the chat through the answer. When `heldTail` lacks rows, it tries a
-  [detached read](chat-store.md#selection) before a full load. A translation or memory save can advance the revision
-  without invalidating the inputs or stored list. Verifying an answer after a revision change re-reads a detached tail
-  and never forces a full load.
-- An answer that a token limit cut off is not stored: the strip names the setting to raise, until another device stores
-  a list. The page remembers that request (`cutOffRequests`), and a mount or a reservation without a reply does not send
-  it again. Changed inputs, a changed prompt preset and the refresh button do.
-- Both prompt formats omit paired `<Thoughts>` blocks, comments and hidden keys while retaining the original rows for
-  comparison. `suggestionBatch` numbers short, single-line options for one translation. If numbering or line boundaries
-  change, the strip translates options separately. The send button uses the original text.
 
 ### Display settings
 
@@ -386,17 +353,15 @@ Look for component contracts in their `<script>` headers and module contracts in
 
 ## Recipes
 
-- Add a sidebar chat operation: `SideChatList.svelte`, plus `Chat` in `shared/database.ts` if the shape changes. Write
-  through the chat module, open a chat with `changeChatTo` (or only select it with `selectChat`), and bump
-  `ReloadGUIPointer` where the operation needs a structural refresh. Use `openPinnedChat` for cross-character pins.
-- Add a form primitive: follow the prop convention in `src/lib/UI/GUI/` and add cases to `guiRendering.test.ts`.
-- Add a popup or portal: follow the nearest pattern in [Dialogs, popovers, and portals](#dialogs-popovers-and-portals).
-  Use the caller's state for a local popover or a shared store when the trigger and app-mounted host need one. Clean up
-  mounts and listeners.
-- For a palette color, add a root variable and `@theme` token in `src/styles.css`, then update `ColorScheme` in
-  `shared/settings.ts`, `defaultColorScheme` in `shared/colorScheme.ts`, the presets, `importColorScheme` and the
-  applier in `src/ts/gui/colorscheme.ts`, and `src/lib/Setting/Pages/Display/CustomColorSchemeEditor.svelte`. A fixed
-  shade needs only the root variable and `@theme` token.
+- Add sidebar actions in `SideChatList.svelte`. Update `Chat` in `shared/database.ts` for shape changes. Write through
+  the chat module. Use `changeChatTo` to open, `selectChat` to select and `openPinnedChat` for cross-character pins.
+  Bump `ReloadGUIPointer` for structural refreshes.
+- Follow `src/lib/UI/GUI/` prop conventions and test new primitives in `guiRendering.test.ts`.
+- For [popups](#dialogs-popovers-and-portals), use local state or a shared store for separate triggers and hosts. Clean
+  up mounts and listeners.
+- Add a root variable and `@theme` token in `src/styles.css` for any color. For palette colors also update `ColorScheme`
+  in `shared/settings.ts`, `defaultColorScheme` in `shared/colorScheme.ts`, presets, `importColorScheme`, the applier in
+  `src/ts/gui/colorscheme.ts` and `src/lib/Setting/Pages/Display/CustomColorSchemeEditor.svelte`.
 
 ## Tests
 
@@ -410,8 +375,8 @@ Look for component contracts in their `<script>` headers and module contracts in
   selection, and `e2e/welcomeAndChatSettings.spec.ts` covers icons and chat settings.
 - `e2e/stage5Features.spec.ts` exercises folder persistence, catalog sort and favorites, menu duplication and Recent
   Chats preview, status, search and navigation. `e2e/chatHistoryAndTrash.spec.ts` covers restoring a trashed chat.
-- `e2e/perChatSends.spec.ts` checks suggestions in concurrent chats. `e2e/oocSession.spec.ts` covers OOC streaming,
-  switching chats and Stop. `e2e/transformAndWindowedSeam.spec.ts` covers unloaded OOC and DevTool data.
+- [OOC tests](ooc-session.md#tests) cover streaming, switching chats and Stop. `e2e/transformAndWindowedSeam.spec.ts`
+  covers unloaded OOC and DevTool data.
 - `e2e` for layers: `e2e/popupEditorLayers.spec.ts` (popup editor and alert stacking, Escape ownership, a press dragged
   out over the backdrop). `backdropDismiss.test.ts` covers the helper; tests press with `press` from
   `src/ts/tests/pointerPress.ts`.

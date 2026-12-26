@@ -3,14 +3,12 @@
 ## Scope
 
 - Owns tab chat loading, writes, drafts, memos, active lists, trash marks, job locks, streaming and hydration.
-- See [chat checkpoints](chat-checkpoints.md) for trash and checkpoint requests,
-  [resource sync](resource-sync.md#save-cycle) for saves and conflicts,
+- See [trash and checkpoints](chat-checkpoints.md), [resource sync](resource-sync.md#save-cycle) for saves,
   [live updates](live-updates.md#chat-live-updates) for the feed and [draft recovery](draft-recovery.md#chat-journal)
   for the journal.
-- See [persistence](persistence.md#state) for record ownership, [chat metadata](chat-metadata.md#state) for fields,
+- See [persistence](persistence.md#state) for records, [chat metadata](chat-metadata.md#state) for fields,
   [server resources](server-resources.md#chat-writes-and-checkpoints) for server writes and
-  [chat pipeline](chat-pipeline.md#send) for sends. Plan names resolve through
-  [the archive](../archived-plan/README.md).
+  [chat pipeline](chat-pipeline.md#send) for sends. See [archived plans](../archived-plan/README.md).
 
 ## Files
 
@@ -27,8 +25,8 @@
   `src/ts/storage/{localLoreDraft.svelte,loreOverridesDraft.svelte}.ts`: the editing copies of a selected chat's array
   fields and their send fence.
 - `src/ts/storage/messageEditorDrafts.svelte.ts` holds [message editor drafts](#message-editor-drafts).
-- `src/ts/network/jobChannel.ts` owns `rememberHydration`, `rememberJobStreaming`, `endJobChannel` and the callback
-  barrier. The chat store installs the data.
+- [Job hydration](job-hydration.md) covers streams, windows, resyncs and the callback barrier in
+  `src/ts/network/jobChannel.ts`.
 
 ### Character lifecycle
 
@@ -241,37 +239,6 @@
   `recoverChatConflicts` handles [generating refusals](resource-sync.md#generating-refusals) (`JOB_RETRY_MS`) and
   eligible gone-anchor repairs before considering deferral.
 
-### Job chunks
-
-- Generation updates and hydration share the [by-id index](#by-id-ops). `applyGenerationEvent` describes the separate
-  reply-chunk and [chat patch](#job-hydration) recovery paths. `requestReplyResync` holds one `resyncReply` at a time
-  until an `accepted` frame or the follow's end.
-- `runServerJob` calls `prepareServerJob` in `process/serverCommands.ts`. It flushes and calls `refreshStaleChat` up to
-  twice while `isChatBehind`. The server can still refuse an old revision ([send](chat-pipeline.md#send)).
-
-### Job hydration
-
-- `jobChatView` requests whole copies for a complete mirror or plugin-capable job, otherwise a tail.
-  `attachChatRevision` withholds a tail revision for a detached or unloaded chat so it receives a window
-  ([job recovery](network-jobs.md#job-recovery)).
-- In `network/generationJobs.ts`, `applyGenerationEvent` routes `resource` through `applyHydration` to `hydrateChat`,
-  `chatWindow` through `applyWindowHydration` to `hydrateChatWindow`, and `chatPatch` through `applyPatchHydration` to
-  `hydrateChatPatch`. See `resolveJobChatPatch` for `streamed` rows. The callback barrier remembers copies as sent and
-  only the streaming list for patches.
-- A partial copy cannot replace a complete chat. Only a pinned unloaded member (`hasChatPin`) installs rows from a
-  `chatWindow` event. Other unloaded members take revision and summary. A whole job copy over a tail preserves its
-  surviving anchor and omitted fields.
-- A `mismatch` keeps revision and watermark. `requestResync` asks once per outstanding request with the current view
-  when stale and unblocked. The next job chat copy clears it. On `busy` or refused whole copies, `resyncAfterLocalWork`
-  coordinates `flushResources` and `chatHydrationHold` up to `MAX_RESYNC_WAIT_MS`.
-
-### Callback hydration
-
-- The `jobChannel.ts` barrier flushes, replays remembered copies and batches missing non-job records and chats.
-  `readChatForReceipt` uses `prepareChatHydrationRefresh` for a fenced read. Only the job chat with a window or no held
-  body requests a bounded window. A missing streaming row gets a second window anchored there. A row still missing or a
-  window mismatch can trigger a whole read.
-
 ### Server memory writes
 
 - Server jobs and [detached memory tasks](memory.md#background-memory-task) merge each HypaV3 summary onto the currently
@@ -337,28 +304,25 @@
 
 ## Coupling
 
-- The chain is in [resource sync](resource-sync.md#coupling). `characterStore.svelte.ts` installs and adopts a
-  character's chats, `network/generationJobs.ts` delivers job events, `process/serverCommands.ts` starts and follows
-  jobs.
+- `characterStore.svelte.ts` adopts chats. See [saves](resource-sync.md#coupling) and
+  [job events](job-hydration.md#job-hydration).
 - `Chat.svelte` renders rows again on `chatSaveVersion`. `transformClient.ts` uses `chatInstallVersion` and
   `chatHasUnackedWork` for server transform admission, and `settledRender.svelte.ts` uses `chatHasUnackedWork` and
   `isChatGenerating` to wait for a settled render. See [CBS rendering](cbs-rendering/README.md).
 - [Recent chats](ui-theming.md#character-catalog-and-recent-chats) use `collectRecentChats` in
   `src/lib/UI/recentChatsProjection.ts`. `MainMenu.svelte` requests `chatSummaryList` in `live` mode so visible rows and
   searches read streaming previews without re-sorting. `GridCatalog.svelte` uses snapshot previews.
-- [Chat history](chat-history.md#routes-and-client): `newChatFromCapture` asks the server to restore a capture as a
-  fresh chat, and every tab receives it through the live updates as another writer's create. Nothing replaces an
-  existing chat from a capture.
+- `newChatFromCapture` restores [history](chat-history.md#routes-and-client) as a new chat. Other tabs receive a create
+  through the feed.
 
 ## Invariants
 
-- Chats are their own records: two tabs editing different chats, or different messages of one chat, save independently.
-  A chat change never rewrites its character.
-- Every write to a character's `ids`, and every creation or removal of its holding, calls `bumpChatMembership` in the
-  same step: `isMember` answers from a set that call drops, and reactive readers of membership re-run on it.
-- Only `chatStore.svelte.ts` writes the chats; writing, defining, or deleting `chats`/`chatPage` on a character wrapper
-  throws. A changed copy goes through `applyChatResult` or `chatEdits.ts`, a chat field through `setChatMeta`, a map
-  entry through `mergeChatMeta`, a list id through `patchChatList`, and some fields of a message through `patchMessage`.
+- Different chats and different messages save independently. Chat writes never rewrite the character.
+- Call `bumpChatMembership` whenever `ids` changes or its holding appears or disappears. It invalidates `isMember`'s set
+  and reactive readers.
+- Only `chatStore.svelte.ts` writes chats. Mutating `chats` or `chatPage` on a character wrapper throws. Route copies
+  through `applyChatResult` or `chatEdits.ts`, fields through `setChatMeta`, map entries through `mergeChatMeta`, list
+  ids through `patchChatList` and message fields through `patchMessage`.
 - Use `activeChatList`, `activeChatCount`, and `isActiveChat` for visible lists, counts, and opening a chat, and
   `trashedChatList` for [the sidebar trash view](ui-theming.md#sidebar). `chatList`, `chatEntry`, `chatCount`, and
   `memberIds` keep the full membership for structural readers. Use `reorderActiveChats` for drag and plugin writes so

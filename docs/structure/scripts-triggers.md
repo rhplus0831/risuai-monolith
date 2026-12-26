@@ -210,7 +210,7 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
 ## Coupling
 
 - Changes to command dispatch reach [job recovery](network-jobs.md#job-recovery),
-  [callback hydration](chat-store.md#callback-hydration) and [resource flushing](resource-sync.md#flushresources).
+  [callback hydration](job-hydration.md#callback-hydration) and [resource flushing](resource-sync.md#flushresources).
 - Changes to request trigger timing reach [LLM request interception](llm-requests.md#request-interception).
 - Changes to the tab's provisional display or plugin display hooks reach
   [display transforms](cbs-rendering/transforms.md#display-transform).

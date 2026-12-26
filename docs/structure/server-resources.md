@@ -9,14 +9,12 @@ versions and their routes. For record shapes see [persistence](persistence.md), 
 
 ## Files
 
-Follow route registrations for request and response shapes, statuses and caps, and store methods for transaction rules.
-
 ### Store and chats
 
-- `server/src/data/resourceStore.ts` opens SQLite (`createResourceStore`, `normalizationStamp`). Start with
-  `ResourceStore` for reads (`readRefs`, `readRefsWithinBudget`, `listRevisions`), writes (`applyChanges`,
-  `deletePluginAndOwnedStorage`, `dataHealth`), invalidation (`onChatInvalidated`) and install (`replaceAll`). See also
-  `walkSnapshotFile`, `readSnapshotFile` and `writeValidatedStore`.
+- `server/src/data/resourceStore.ts` opens SQLite (`createResourceStore`, `normalizationStamp`). `ResourceStore` owns
+  reads (`readRefs`, `readRefsWithinBudget`, `listRevisions`), writes (`applyChanges`, `deletePluginAndOwnedStorage`,
+  `dataHealth`), invalidation (`onChatInvalidated`) and install (`replaceAll`). Snapshots use `walkSnapshotFile`,
+  `readSnapshotFile`, `writeValidatedStore`.
 - `server/src/data/chatStore.ts` owns chat tables, summaries and memos (`openChatSchema`, `createChatTables`,
   `chatSummary`, `applyGroup`, `copyStagedChats`). `server/src/data/chats.ts` validates chats (`normalizeChatMeta`,
   `normalizeMessage`) with `shared/chatValidation.ts`.
@@ -25,9 +23,9 @@ Follow route registrations for request and response shapes, statuses and caps, a
   for input hook lists and to `normalizeItemFolders` in `shared/itemFolders.ts` for module, persona, prompt preset,
   model preset and plugin folders. Plugins patch by name. `PLUGIN_STORAGE_DICTIONARIES` in `shared/pluginStorage.ts`
   declares nested storage fields.
-- `server/src/data/checkpointStore.ts` owns checkpoint tables and validation (`createCheckpointTables`,
-  `walkCheckpointSnapshot`). `server/src/data/checkpointService.ts` owns operations (`createCheckpointService`, `save`,
-  `load`, `autoSave`). `server/src/data/contentPages.ts` shares `cutRowPages` with [chat history](chat-history.md).
+- `server/src/data/checkpointStore.ts` owns tables and validation (`createCheckpointTables`, `walkCheckpointSnapshot`).
+  `checkpointService.ts` owns operations (`createCheckpointService`, `save`, `load`, `autoSave`). `contentPages.ts`
+  shares `cutRowPages` with [chat history](chat-history.md).
 - [Chat](#chat-trash-retention) and [character](#character-trash-store-side) purges live in
   `server/src/data/{chatTrashPurge,characterTrashPurge}.ts` (`createChatTrashPurge`, `createCharacterTrashPurge`).
   [Character versions](#character-version-store-side) and trash use
@@ -80,10 +78,9 @@ budget and continuation. `chatStore.ts` `searchBatch` matches NFC text literally
 
 ### Chat checkpoint routes
 
-`server/src/routes/chatCheckpoints.ts` (`registerChatCheckpointRoutes`) uses `createCheckpointService`. Routes require
-JWT and the authenticated limiter. Responses are `no-store`. Under `/api/chat-checkpoints`, GET lists checkpoints or
-reads `/policy`. Writes require the epoch for `PUT /policy` and `POST` to `save`, `rename`, `delete` or `load`
-([flow](#chat-writes-and-checkpoints)).
+`server/src/routes/chatCheckpoints.ts` (`registerChatCheckpointRoutes`) uses `createCheckpointService`, JWT and the
+authenticated limiter. Under `/api/chat-checkpoints`, GET lists checkpoints or reads `/policy`. Writes require the epoch
+for `PUT /policy` and `POST` to `save`, `rename`, `delete` or `load` ([flow](#chat-writes-and-checkpoints)).
 
 ## Flows
 
@@ -91,12 +88,12 @@ reads `/policy`. Writes require the epoch for `PUT /policy` and `POST` to `save`
 
 - Mutations require the current `x-resource-epoch` or return 412 `{ error: "EpochMismatch", epoch }`.
   [Maintenance](server-backups.md#maintenance) blocks writes. Shutdown in `app.ts` also blocks reads. Maintenance,
-  shutdown and a closed store return 503 with `Retry-After` (see `storeErrorResponse`).
+  shutdown and a closed store return 503 with `Retry-After` (`storeErrorResponse`).
 - `registerResourceRoutes` sets `Cache-Control: no-store` after early body checks. `app.ts` covers all credential,
   checkpoint, trash and character version responses, including refusals.
-- Both trash routes and character versions check maintenance before and after `readJsonBody`, cap input at 16 KiB,
-  reject unexpected keys (400) and return 409 on store conflict. Malformed JSON gives `Invalid JSON body`. An empty body
-  or other media type yields an empty object and fails shape validation.
+- Trash and character-version routes check maintenance before and after `readJsonBody`, cap input at 16 KiB, reject
+  unexpected keys (400) and return 409 on store conflict. Malformed JSON gives `Invalid JSON body`. An empty body or
+  other media type becomes an empty object and fails shape validation.
 - `addStreaming` samples `generationJobs.streamingSnapshot()` synchronously with reads. Whole chats and windows
   (`chats`, `chatWindows`, `chatCollections`, `/api/resources?kinds=…&chats=1`) carry authoritative generation locks.
   Summaries and missing chats omit them. Tabs replace [feed locks](live-updates.md#feed-locks) when the optional
@@ -120,7 +117,7 @@ reads `/policy`. Writes require the epoch for `PUT /policy` and `POST` to `save`
   lists exclusions in `omittedMeta`. `omitAllMeta` or a matching `metaIfNotRevision` sets `metaOmitted`, returns only
   `message` in `data` and charges no metadata bytes. SQLite still reads metadata for `memoCount` and `oocCount`.
 - Follow [selection](chat-store.md#selection), [refreshes](chat-store.md#summaries-and-refresh) and
-  [job reads](server-generation.md#job-chat-and-barriers) for consumers. Older servers ignore unknown anchors.
+  [job reads](job-hydration.md#attach-and-delivery) for consumers. Older servers ignore unknown anchors.
 
 ### Chat summaries
 
@@ -333,12 +330,12 @@ pages for store open or a scheduled [asset mark](assets.md#asset-mark) to collec
 
 ### Store connection
 
-`initializeAutoVacuum` gives a new file incremental auto-vacuum before WAL is set
-([storage maintenance](self-host-server.md#storage-maintenance)). The connection runs with `journal_mode=WAL`, explicit
-`synchronous=FULL`, `busy_timeout=5000`, and `foreign_keys=ON`, so acknowledged resource writes do not depend on the
-SQLite build default. `RISU_SQLITE_SYNCHRONOUS=normal` changes only this connection to reduce commit time on slow local
-volumes ([Limitations](#limitations)). [Chat history](chat-history.md) stays at `FULL`. Request history, job receipts,
-the vector cache and the [token count cache](tokenizers.md#state) keep `synchronous=NORMAL`.
+`initializeAutoVacuum` sets new files to incremental auto-vacuum before WAL
+([storage maintenance](self-host-server.md#storage-maintenance)). The connection uses `journal_mode=WAL`, explicit
+`synchronous=FULL`, `busy_timeout=5000` and `foreign_keys=ON`. Acknowledged writes do not depend on SQLite's build
+default. `RISU_SQLITE_SYNCHRONOUS=normal` changes only this connection on slow local volumes
+([Limitations](#limitations)). [Chat history](chat-history.md) remains `FULL`. Request history, job receipts, vector and
+[token count](tokenizers.md#state) caches use `synchronous=NORMAL`.
 
 ### Process memory
 

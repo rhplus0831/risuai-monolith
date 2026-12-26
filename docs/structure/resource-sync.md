@@ -2,11 +2,10 @@
 
 ## Scope
 
-- Owns boot data and caching, save cycles, conflict recovery, credential writes, direct character changes, atomic plugin
-  removal and transport in the tab.
-- Related guides cover [live updates, locks and the restore halt](live-updates.md), [chat work](chat-store.md),
-  [journal recovery](draft-recovery.md), [records](persistence.md) and [server storage](server-resources.md).
-- A `Decision:` plan name resolves through [the archive](../archived-plan/README.md).
+- Owns tab boot/cache, save cycles, conflict recovery, credential writes, direct character changes, atomic plugin
+  removal and transport. See [live updates](live-updates.md), [chat work](chat-store.md),
+  [journal recovery](draft-recovery.md), [records](persistence.md), [server storage](server-resources.md). `Decision:`
+  references resolve through [the plan archive](../archived-plan/README.md).
 
 ## Files
 
@@ -213,7 +212,7 @@ wrappers.
 ### Record hydration
 
 `applyHydration` handles whole job records. Owners registered through `setRemoteResourceOwner` receive an `apply`
-notification. [Job chats](chat-store.md#job-hydration) enter `hydrateChat`. Patches use `applyPatchHydration` /
+notification. [Job chats](job-hydration.md#job-hydration) enter `hydrateChat`. Patches use `applyPatchHydration` /
 `hydrateChatPatch` and windows use `applyWindowHydration` / `hydrateChatWindow`.
 
 ### Chat Trash sync
@@ -341,19 +340,16 @@ deferred hydrations replay on release.
 
 ## Coupling
 
-- Records and chat work → `resourceSync.svelte.ts` → `resourceClient.ts` → `authFetch` → `/api/resources`.
-- `watchRemoteRecords` in `bootstrap.ts` registers `onRemoteRecordApplied` for `clearMissingInlayCache`,
-  [character order repair](persistence.md#character-order-repair) and remote UI changes. Chat updates also clear missing
-  inlay markers.
-- File export, Storage's Take snapshot action and the data health repair (`StorageHealth.svelte`) call `flushResources`
-  before their server request. Snapshot restore replaces the live epoch. See [backup and sync](backup-sync-hub.md) and
-  [restore halt](live-updates.md#restore-halt).
-- `setRemoteResourceOwner` routes inlays, plugin permissions and character version snapshots out of the mirror. See
-  `refreshPluginPermissions` for its revision guard, `getMeta` in `src/ts/process/files/inlays.ts` for cache
-  invalidation and read retry, and `noteRemoteCharacterVersion` in `src/ts/storage/characterVersions.svelte.ts`.
-- [Job callbacks](network-jobs.md#job-callbacks) check non-chat receipts through `heldRecordRevision`.
-  `sectionHasPendingChanges` guards UI settings during detached chat reads for `chatOutput`.
-- `setResourceEpoch` starts and `epochMismatch` stops persistence for the tab's
+- Saves go through `resourceSync.svelte.ts` → `resourceClient.ts` → `authFetch` → `/api/resources`.
+- In `bootstrap.ts`, `watchRemoteRecords` registers `onRemoteRecordApplied` for `clearMissingInlayCache`,
+  [order repair](persistence.md#character-order-repair) and UI updates. Chat updates also clear missing inlay markers.
+- Export, Storage snapshots and `StorageHealth.svelte` repair flush first. [Restore](backup-sync-hub.md)
+  [replaces the epoch](live-updates.md#restore-halt).
+- `setRemoteResourceOwner` bypasses the mirror for `refreshPluginPermissions` (revision guard), inlay `getMeta`
+  (invalidation and retry) and `noteRemoteCharacterVersion`.
+- [Job callbacks](network-jobs.md#job-callbacks) check non-chat receipts via `heldRecordRevision`.
+  `sectionHasPendingChanges` guards UI settings on detached `chatOutput` reads.
+- `setResourceEpoch` starts and `epochMismatch` stops persistence for
   [transform caches](cbs-rendering/transforms.md#caches).
 
 ## Invariants
@@ -379,23 +375,18 @@ deferred hydrations replay on release.
 
 ### Focused checks
 
-- Run `pnpm --silent test:agent src/ts/storage/tests/resourceSync*.test.ts`. The long-chat case in
-  `src/ts/storage/tests/resourceSyncHydration.test.ts` is tagged `slow`.
+- `pnpm --silent test:agent src/ts/storage/tests/resourceSync*.test.ts` covers saves, conflicts, retries, list refresh,
+  patch adoption, stream locks, trash, secrets and module/preset text reuse. The long-chat case in
+  `resourceSyncHydration.test.ts` is `slow`.
 - For transport and merge run
   `pnpm --silent test:agent src/ts/storage/tests/resourceClient.test.ts src/ts/storage/tests/recordMerge.test.ts`. See
-  [app-shell](app-shell.md#tests) for boot-cache suites and [live updates](live-updates.md#tests) for feed checks.
-- `resourceSyncChats.test.ts` covers batching and flush admission, `resourceSyncChats.conflicts.test.ts` isolation,
-  `resourceSyncChats.retries.test.ts` replay and `resourceSyncRefresh.test.ts` list reads alongside writes.
-  `resourceSyncHydration.test.ts` covers record and chat patch adoption. `resourceSyncHydration.generation.test.ts`
-  covers streaming locks and refusals.
-- `resourceSync.test.ts` covers character trash and refused records. `resourceSyncModuleCache.test.ts` covers module and
-  preset field text reuse. `resourceSyncAuxiliarySecrets.test.ts` covers the `secrets` queue.
-- `resourceSyncBatchDeadlines.test.ts` covers conflict read allowances, lost uninstall answers, compact acknowledgements
-  and edits during readback. `src/lib/Setting/Pages/PluginSettings.uninstall.test.ts` drives 409 and retry with a
-  stubbed route. The `pluginUninstallWrite` hold on feed and job adoption remains untested.
-- `src/ts/storage/tests/serverAuth.test.ts` and `src/lib/Others/SavePopupIcon.test.ts` cover auth and save warnings.
-- Browser specs include `e2e/multiClient.spec.ts`, `e2e/multiClientGeneration.spec.ts` and `e2e/lazyChats.spec.ts`.
-  `util/playwright/measureHeap.mjs` checks for likely duplicate large record texts.
+  [boot cache](app-shell.md#tests) and [feed tests](live-updates.md#tests).
+- `resourceSyncBatchDeadlines.test.ts` covers conflict reads, lost uninstall answers, compact acknowledgements and edits
+  during readback. `src/lib/Setting/Pages/PluginSettings.uninstall.test.ts` stubs 409 and retry. Not tested:
+  `pluginUninstallWrite` blocking feed and job adoption.
+- `src/ts/storage/tests/serverAuth.test.ts` and `src/lib/Others/SavePopupIcon.test.ts` cover auth and warnings.
+- Browser checks include `e2e/multiClient.spec.ts`, `e2e/multiClientGeneration.spec.ts`, `e2e/lazyChats.spec.ts` and
+  `util/playwright/measureHeap.mjs` (duplicate record texts).
 
 ### Fixtures
 
@@ -420,26 +411,24 @@ deferred hydrations replay on release.
 
 ### Limitations
 
-- A tab running a build without Chat Trash keeps listing chats trashed elsewhere until it reloads. Edits and legacy
-  deletes are refused and reread. A legacy delete replaces queued work, so readback restores the last saved chat and
-  loses the unsaved message and metadata edits with its drafts. Boot replay of a legacy journaled delete also recovers
-  the chat and clears its drafts. Decision: owner, 2026-11-22 (the user intended to delete the chat).
-- A chat remembers its newest 100 groups (`MAX_CHAT_GROUP_IDS`). On `reason: "expired"` a live resend takes conflict
-  recovery without a fresh identity. A recovered one enters durable quarantine for Retry or Discard. Resends skip page
-  unload (`unloadPendingChatWork`). Decision: Durable Drafts Out of scope, D2 (f) and archive entry.
+- A build without Chat Trash lists remotely trashed chats until reload. Edits and legacy deletes are refused and reread.
+  A legacy delete replaces queued work, so readback restores the saved chat and loses unsaved edits with drafts. Boot
+  replay of a journaled legacy delete also recovers the chat and clears drafts. Decision: owner, 2026-11-22.
+- A chat remembers its newest 100 groups (`MAX_CHAT_GROUP_IDS`). `reason: "expired"` resends enter conflict recovery
+  without fresh identity. Recovered work is quarantined for Retry or Discard. Resends skip page unload
+  (`unloadPendingChatWork`). Decision: Durable Drafts Out of scope, D2 (f), archive.
 - A live resend of a lost chat create can recreate a chat another writer deleted; boot instead drafts it. Decision:
   Durable Drafts D2 (d), Out of scope, archive.
 - A same-item or both-reordered `togglePresets` conflict takes the whole server list, so a local addition can vanish
   while its chat link lands. Decision: Durable Drafts D11, archive; F03 in
   `docs/reports/audits/codebase/server-client-stabilization-2026-10-26.md`.
-- A quarantined resource stays in the mirror until a changed projection or Retry saves or Discard applies. It survives a
-  reload, as a recovery draft at boot, only when the journal runs and its content is eligible and within budget. Other
-  edits do not retry it. `resourceSync.svelte.ts` `retryRefused` and edits keep the saved base; a stale attempt can
-  therefore discard the mirror draft with the normal 409 reload notice. Decision: Static Audit Fixes SA3, archive.
-- A refused chat create stays quarantined in the mirror when readback finds it absent. Edit, Retry, recreation or
-  Discard can release it. If the server never held the chat, Discard removes it from the list and asks for the
-  character's chat list, because creates wait until a list read supplies the order revision. See `discardRefusedChat`
-  and `removeRemoteChat`. The parent's server-side deletion clears the refusal. Decision: as above.
+- A quarantined resource stays in the mirror until a changed projection, Retry or Discard. It survives reload as a
+  recovery draft only when journaled, eligible and within budget. Other edits do not retry it. `retryRefused` and edits
+  keep the saved base. A stale attempt can discard the draft with the normal 409 reload notice. Decision: Static Audit
+  Fixes SA3, archive.
+- A refused chat create absent on readback stays quarantined. Edit, Retry, recreation or Discard releases it. If never
+  held server-side, Discard removes it and rereads the character's chat list for its order revision
+  (`discardRefusedChat`, `removeRemoteChat`). Server-side deletion clears the refusal. Decision: as above.
 - [Isolated](#refusals-and-quarantine) requests are atomic only per request. Decision: `resourceSync.svelte.ts`
   `isolateBatches`.
 - A preset's record and credential are separate requests: a refused credential leaves the entry keyless, and a deleted
@@ -448,20 +437,19 @@ deferred hydrations replay on release.
 - Keepalive has no prefix send and no records: an ineligible batch, or a record edit no cycle saved before a close,
   waits for normal saving or the journal's next boot. Decision: Durable Drafts D7, archive.
 - Creates carry whole records. `loreBook` and `globalscript` lack item ids, so one edit saves the list. A one-byte text
-  edit uploads the field whole. Oversized [feed patches](live-update-feed.md#publication-budget) force a reread. Measure
-  against asset-scale slice 3c before changing. Decision: Audit Findings and Performance Leftovers, archive, Found
-  Issues Clearance (owner, 2026-11-09) and transport-traffic audit (owner, 2026-12-09, text-splice patches, item ids and
+  edit uploads its whole field. Oversized [feed patches](live-update-feed.md#publication-budget) force rereads. Measure
+  against asset-scale slice 3c first. Decision: Audit Findings and Performance Leftovers, archive, Found Issues
+  Clearance (owner, 2026-11-09) and transport-traffic audit (owner, 2026-12-09, text-splice patches, item ids and
   compressed uploads deferred).
-- A page restored from the back-forward cache may leave chat work in flight indefinitely if its keepalive answer never
-  arrives. `flushResources` waits at most 20 s for it. Requeuing in the tab would let the original arrive after newer
-  work. (Bounded Resource Writes D8, 2026-11-24)
-- The server refuses an incomplete request body. A transport or intermediary that holds a complete abandoned request can
-  deliver it after a resend and newer writes are acknowledged. A late create or chat group can recreate deleted content
-  or overwrite newer content, and a late permanent character delete can remove a re-added transcript. (Bounded Resource
-  Writes D1, 2026-11-24)
-- Each attempt is bounded, but work planned after a unit that never answers or exceeds every allowance, even at 8×,
-  still waits behind it. Work planned before it can save. The indicator stays on while the unanswered work remains in
-  doubt. (Bounded Resource Writes D5–D7, D10, 2026-11-24)
+- A back-forward-cache restore can leave chat work in flight indefinitely if keepalive never answers. `flushResources`
+  waits at most 20 s. Requeueing could let the original arrive after newer work. (Bounded Resource Writes D8,
+  2026-11-24)
+- The server refuses incomplete bodies, but a transport holding a complete abandoned request can deliver it after resend
+  and newer acknowledgements. A late create or chat group can restore deleted or overwrite newer content. A late
+  permanent character delete can remove a re-added transcript. (Bounded Resource Writes D1, 2026-11-24)
+- Attempts are bounded, but work after a unit that never answers or exceeds every allowance, even at 8×, waits behind
+  it. Earlier work can save. The indicator stays on while unanswered work is in doubt. (Bounded Resource Writes D5–D7,
+  D10, 2026-11-24)
 - A credential set whose first answer is lost after commit can advance the `llmSecrets` revision again with the same
   value when retried on a refreshed base. (Bounded Resource Writes D7, 2026-11-24)
 - A lost record-delete answer adds no `inDoubt` entry for that delete. Its own warning is limited to the overdue portion
@@ -470,9 +458,9 @@ deferred hydrations replay on release.
   shorten the debounce while typing. The [measurement](../reports/measurements/client/projection-bindings-2026-10-04.md)
   at `2f658598` shows the debounce cadence. Decision: owner, 2026-11-10 (known-issues review): coalescing waits for a
   measurement that shows them.
-- `prepareBootRequest` admits records, then chat collections, then item hashes within `MAX_BOOT_CLAIMS` (5,000) and
-  `MAX_BOOT_BODY_BYTES`. Unclaimed data can download on every boot, including large modules. Decision: owner,
-  2026-12-09, transport-traffic audit (claim priority deferred).
+- `prepareBootRequest` admits records, chat collections, then item hashes within `MAX_BOOT_CLAIMS` (5,000) and
+  `MAX_BOOT_BODY_BYTES`. Unclaimed data, including large modules, can download each boot. Decision: owner, 2026-12-09,
+  transport-traffic audit (claim priority deferred).
 
 ### Gotchas
 

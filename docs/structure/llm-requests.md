@@ -2,26 +2,24 @@
 
 ## Scope
 
-- Resolve a model, [preset slot](#model-preset-slots) or Connection in the [catalogue](#catalogue-and-model-resolution)
-  and [settings pages](#settings-pages). For keys, the API Keys tab, `/proxy2` and redaction see
-  [LLM credentials](llm-credentials.md).
-- Change provider dispatch, streaming, retries, tools or sampling. Follow [request interception](#request-interception)
-  for prompt rules and [response checks](#response-checks) for script bans and minimum length.
-- Related paths include [prompt assembly](chat-pipeline.md), [tokenizers](tokenizers.md),
-  [plugin callbacks](plugin-sandbox.md#hook-entry-points), [MCP definitions](mcp.md), [transport](network-jobs.md),
-  [credential storage](persistence.md) and [credential writes](resource-sync.md#credential-writes).
+- For model selection see [catalogue](#catalogue-and-model-resolution), [slots](#model-preset-slots) and
+  [Connections](#settings-pages). For keys, `/proxy2` and redaction see [credentials](llm-credentials.md).
+- Trace [routing](#request-routing), [interception](#request-interception) and [response checks](#response-checks) for
+  dispatch, retries and streaming.
+- See [assembly](chat-pipeline.md), [tokenizers](tokenizers.md), [plugins](plugin-sandbox.md#hook-entry-points),
+  [MCP](mcp.md), [transport](network-jobs.md) and [credential writes](resource-sync.md#credential-writes).
 
 ## Files
 
 ### Catalogue and model resolution
 
-- `shared/llm.ts` defines `LLMModel`, `LLMParameter` and the [persisted codes](#invariants). `shared/llm/types.ts`
-  re-exports the codes and model type alongside `ProviderNames`, `OpenAIParameters` and `ClaudeParameters`.
-- `shared/llm/models.ts` resolves `BASE_LLM_MODELS` (including `shared/llm/providers/`) and discovery IDs through
-  `resolveModelInfo` and `dynamicModelOf`. `isUnresolvedModelId` detects the final as-is OpenAI-compatible fallback for
-  the editor's `modelProfiles.unresolvedModelNotice`.
-- `shared/llm/thinkingResolver.ts` supplies `resolveClaudeThinkingType` and `resolveReasoningEffort`. Adapters enforce a
-  model's minimum effort without changing the saved preset.
+- `shared/llm.ts` defines `LLMModel`, `LLMParameter` and [persisted codes](#invariants). `shared/llm/types.ts`
+  re-exports codes and model types alongside `ProviderNames`, `OpenAIParameters` and `ClaudeParameters`.
+- `shared/llm/models.ts` resolves `BASE_LLM_MODELS` (`shared/llm/providers/`) and discovered IDs via `resolveModelInfo`
+  and `dynamicModelOf`. `isUnresolvedModelId` flags the final OpenAI-compatible fallback for
+  `modelProfiles.unresolvedModelNotice`.
+- `shared/llm/thinkingResolver.ts` supplies `resolveClaudeThinkingType` and `resolveReasoningEffort`. Adapters enforce
+  minimum effort without editing presets.
 - `shared/llm/interception.ts` owns `RequestInterception`, `MAX_REQUEST_INTERCEPTIONS`, `normalizeRequestInterceptions`
   and [insertion](#request-interception).
 - `shared/llm/responseChecks.ts` owns `responseRejection`, `MIN_RESPONSE_LENGTH_FIELDS`, `normalizeBannedScripts`,
@@ -59,20 +57,19 @@
 
 ### Server request layer
 
-- `server/src/llm/request.ts` resolves a request-local profile (`resolveRequestModel`, `resolveJobRequestModel`).
-  `requestChatDataMain` selects the key, reformats the prompt and dispatches by `LLMFormat`. Jobs use the outer loop
-  `requestChatDataOuter` in `server/src/llm/outer.ts`.
-- Follow the format switch to local functions, `server/src/llm/anthropic.ts`, `server/src/llm/google.ts` or
-  `server/src/llm/openAI/`. Chat and legacy Instruct live in `server/src/llm/openAI/requests.ts`. Responses has its own
-  adapter and parser in `server/src/llm/openAI/responses.ts`. Chat, Claude and Gemini use `server/src/llm/sseLines.ts`
-  `SseLines`. See also `server/src/llm/nai.ts` and `server/src/llm/openrouter.ts`.
+- `server/src/llm/request.ts` resolves profiles (`resolveRequestModel`, `resolveJobRequestModel`). `requestChatDataMain`
+  selects keys, reformats and dispatches by `LLMFormat`. Jobs loop in `server/src/llm/outer.ts`
+  (`requestChatDataOuter`).
+- Trace the switch to local adapters or `server/src/llm/{anthropic,google,nai,openrouter}.ts`. In
+  `server/src/llm/openAI/`, `requests.ts` handles Chat and legacy Instruct, `responses.ts` dispatches and parses
+  Responses. Chat, Claude and Gemini share `SseLines` (`server/src/llm/sseLines.ts`).
 - `server/src/llm/openAI/shared.ts` defines `getOpenAIRequestKey` and `getLocalNetworkRequestOptions`.
-  `server/src/llm/shared.ts` owns provider parameters and mirrors the tab's additional parameter syntax.
-- `server/src/llm/claudeObserver.ts` runs one server-wide cache warmer (`createClaudeObserver`) outside generation logs.
-  `truncateWarmPayload` stops at the last marker when valid. See `cacheSlots`, `getClaudeCacheControls` and
-  `limitCacheControls` for marker order and limits. A [withdrawal](server-resources.md#coupling) that may concern the
-  registered request ends it (`withdraw`), and `registerClaudeObserver` in `server/src/llm/requests.ts` skips a request
-  whose settings were read before one.
+  `server/src/llm/shared.ts` applies parameters with the tab's override syntax.
+- `server/src/llm/claudeObserver.ts` runs one warmer outside generation logs (`createClaudeObserver`).
+  `truncateWarmPayload` trims at the last marker when valid, preserving paired tool results. See `cacheSlots`,
+  `getClaudeCacheControls` and `limitCacheControls` for marker rules. [Withdrawal](server-resources.md#coupling) ends
+  matching requests (`withdraw`). `registerClaudeObserver` in `server/src/llm/requests.ts` skips requests using
+  pre-withdrawal settings.
 - `server/src/llm/transport.ts` `createTransport` handles HTTP, body interception and exchange capture. Buffered calls
   format once for tab logs and history, skipping summary-only jobs. `server/src/llm/providerFetch.ts` `providerFetch`
   serves the transport (including local and cloud Ollama and Horde). `PROVIDER_RESPONSE_TIMEOUT_MS` sets header and body
@@ -94,16 +91,15 @@
 ### Settings pages
 
 - `src/lib/Setting/Pages/Advanced/CustomModelsSettings.svelte` edits keyless `db.customModels` (`CustomModel`).
-- `src/lib/Setting/Pages/ModelProfilesSettings.svelte` (`MODEL_PROFILES_SETTINGS_MENU`, Connections) selects, reorders,
-  copies and deletes profiles. `src/lib/Setting/Pages/Model/ModelProfileEditor.svelte` edits by ID and shares Response
-  Streaming and Half Streaming controls with `src/lib/Setting/Pages/ModelSettings.svelte`.
-- `src/lib/UI/ModelList.svelte`, `src/lib/UI/ModelGrid.svelte`, `src/lib/UI/OpenrouterProviderList.svelte` and
-  `src/lib/UI/NanoGPTProviderPicker.svelte` bind `value`. `src/lib/Setting/Pages/Model/ProfileSlotSelect.svelte` and
-  `FallbackSlotSelect.svelte` write primary and fallback slots ([coupling](#coupling)).
-- `src/lib/UI/NanoGPTDashboard.svelte` checks the edited account. Active or grace subscriptions enable opt-in. The
-  editor fetches only the selected endpoint's list and allows opt-out even after an inactive or failed read.
-- `ModelGrid.loadError` shows save timeouts from `getOpenRouterModels`. See that function and `getOpenRouterProviders`
-  for empty-list failures.
+- The Connections page (`src/lib/Setting/Pages/ModelProfilesSettings.svelte`, `MODEL_PROFILES_SETTINGS_MENU`) manages
+  profiles. `src/lib/Setting/Pages/Model/ModelProfileEditor.svelte` edits by ID and shares Response and Half Streaming
+  controls with `src/lib/Setting/Pages/ModelSettings.svelte`.
+- `src/lib/UI/{ModelList,ModelGrid,OpenrouterProviderList,NanoGPTProviderPicker}.svelte` bind `value`. See
+  [slot writers](#coupling) under `src/lib/Setting/Pages/Model/`.
+- `src/lib/UI/NanoGPTDashboard.svelte` allows opt-in for active or grace accounts. The editor fetches the chosen
+  endpoint only and permits opt-out after inactive or failed reads.
+- `ModelGrid.loadError` shows save timeouts from `getOpenRouterModels`. Check it and `getOpenRouterProviders` for empty
+  lists.
 
 ## Flows
 
@@ -218,8 +214,8 @@
   `seperateModels` are derived IDs.
 - `modelProfiles` holds `modelId`, `credentialId?`, provider and capacity options, NanoGPT and Ollama model fields,
   `customTokenizer`, `localNetworkMode`, `localNetworkTimeoutSec`, `assumedCacheMinutes?`,
-  [`dynamicCompaction?`](structured-memory/read.md#dynamic-section-compaction), and the optional Custom API
-  (`reverse_proxy`) token price fields (`inputPricePerMillion?`, `outputPricePerMillion?`, `cacheReadPricePerMillion?`,
+  [`dynamicCompaction?`](dynamic-prompt.md#dynamic-section-compaction), and the optional Custom API (`reverse_proxy`)
+  token price fields (`inputPricePerMillion?`, `outputPricePerMillion?`, `cacheReadPricePerMillion?`,
   `cacheWritePricePerMillion?`). Root options come from the main profile.
 - `customModels` holds definitions. `getAdditionalParameters` selects `providers.additionalParams` or a custom model's
   `params`. A connection with a bound key does not get the shared headers that carry another key (`withoutOtherKeys`).
@@ -234,17 +230,17 @@
 
 ## Coupling
 
-- Follow [settings views](persistence.md), [fetch logging and discovery](global-api.md), [MCP](mcp.md),
-  [plugin hooks](plugin-sandbox.md#where-plugin-hooks-apply) and
-  [job callbacks](server-generation.md#generation-channels). The tab resolves plugin descriptors from
-  `customV3ProviderMetaStore` in `src/ts/plugins/apiV3/providerMeta.ts`.
-- `ProfileSlotSelect.svelte` calls `setMainModelSlot`, `setSubModelSlot` or `setAuxModelSlot`, and
-  `FallbackSlotSelect.svelte` calls `setSubFallbackSlot` or `setAuxFallbackSlot`. `ModelProfileEditor.svelte` uses
-  `profileForSlot`. Connections copies via `copyModelProfile`, renames via `updateModelProfile` and reorders via
-  `moveModelProfile` in `collectionStore.svelte.ts`.
-- Before deletion, Connections lists affected model and translator presets, [input hooks](chat-pipeline.md#input-hooks),
-  memory chat count and HypaV3 presets with matching Structured Memory stages. Check `presetsUsingModelProfile`,
-  `translatorPresetsUsingModelProfile` and `deleteModelProfile` for preset lookup and last-profile protection.
+- The tab reads `customV3ProviderMetaStore` in `src/ts/plugins/apiV3/providerMeta.ts`. See [settings](persistence.md),
+  [fetch logs](global-api.md), [hooks](plugin-sandbox.md#where-plugin-hooks-apply) and
+  [callbacks](server-generation.md#generation-channels).
+- `ProfileSlotSelect.svelte` calls `setMainModelSlot`, `setSubModelSlot` or `setAuxModelSlot`.
+  `FallbackSlotSelect.svelte` uses `setSubFallbackSlot` or `setAuxFallbackSlot`. `ModelProfileEditor.svelte` reads
+  `profileForSlot`.
+- The Connections page uses `copyModelProfile`, `updateModelProfile` and `moveModelProfile` in
+  `collectionStore.svelte.ts`. Before deletion list affected model and translator presets,
+  [input hooks](chat-pipeline.md#input-hooks), memory chat count and HypaV3 stage matches. See
+  `presetsUsingModelProfile`, `translatorPresetsUsingModelProfile` and `deleteModelProfile` for dependencies and
+  last-profile protection.
 
 ## Invariants
 
@@ -307,32 +303,16 @@
 - `limitCacheControls` allows four `cache_control` breakpoints including any top-level one on Anthropic, Bedrock and
   OpenAI Chat sends, including continuations. It keeps the earliest marker and newest ones, after those named to give
   way. Remembered tool replay carries the entry's `cachePoint` only on its last message.
-- [Assembly](chat-pipeline.md#invariants) and the [Structured Memory writer](structured-memory/writer.md#a-writer-run)
-  supply `cachePoint`. The writer marks only its default prompts' leading system message.
+- [Assembly](dynamic-prompt.md#cache-markers) and the
+  [Structured Memory writer](structured-memory/writer.md#a-writer-run) supply `cachePoint`. The writer marks only its
+  default prompts' leading system message.
 - Claude replays remembered assistant calls only if tools remain declared after parameter overrides. A tab tool's own
   failure becomes a redacted error result. Protocol and cancellation failures stop the request. Native Bedrock omits
   generated tool descriptors and intercepts the job body before signing. Previews skip interception.
 - A Claude tool loop with an initial marker moves one continuation marker to the newest `tool_result` each round. The
   adapter keeps a text block per prompt entry and drops blank appended text so moving a marker preserves the prefix.
-- The [dynamic section](structured-memory/read.md#dynamic-section-placement)'s end marker moves by one entry an update,
-  so the next request repeats every byte in front of it. In front of the chat, a route sends the section's entries so:
-
-  | Route                                                 | Section entries                                | Marker                                                             |
-  | ----------------------------------------------------- | ---------------------------------------------- | ------------------------------------------------------------------ |
-  | Claude Messages: Anthropic, Bedrock, NanoGPT Messages | one `system` block each                        | `cache_control` on the block, read from up to 20 blocks further on |
-  | OpenRouter Chat                                       | one `system` message each, a one-block array   | `cache_control` on that block                                      |
-  | OpenAI-compatible Chat, Responses                     | one `system` message each                      | none sent                                                          |
-  | Gemini                                                | joined by blank lines into `systemInstruction` | none sent                                                          |
-
-- With the section's end marked, assembly sets two hints that no provider request or plugin provider prompt carries.
-  `cacheBlock` on the section's entries keeps an OpenRouter message a block array once its marker moved on; other
-  unmarked messages stay strings.
-- `cacheYield` names the markers `limitCacheControls` drops first, last one first (`yieldingCacheControl`): history in
-  front of the card, then the leading static text where a `longTerm` or `lorebook` marker covers it. So beside a
-  request-wide `cache_control` or a tool continuation, the `longTerm`, `lorebook` and section markers stay.
-- Behind the first chat message, a Claude request sends a section entry as a `user` text block of its own, and Gemini
-  joins it to the user turn in front by a line break. No provider's cache read is measured in the tests: they check the
-  request bodies.
+- See [dynamic prompt markers](dynamic-prompt.md#cache-markers) for per-route wire formats, `cacheBlock` and
+  `cacheYield` priority when tools or request-wide markers compete for space.
 - `assumedCacheTtlMs` (`server/src/llm/request.ts`) is how long the app assumes the main connection's provider cache
   lives, counted from a request's start. It reads `assumedCacheMinutes` (0: time never expires it). Empty or negative
   means 5 minutes, or 60 when `usesClaudeMessages` holds and `claude1HourCaching` is on. Only the app's
@@ -355,59 +335,47 @@ selection. The edited view uses the tab selection. Use explicit profile and slot
 
 ## Recipes
 
-- For [interception](#request-interception), update `shared/llm/interception.ts`, both dispatchers and
-  `server/src/prompt/runner.ts`. Check payload, history count and preview token budget separately.
-- Add a static `LLMModel` in `shared/llm/providers/<p>.ts` with stable `id`, wire `internalID`, flags, parameters and
-  tokenizer. Verify `getModelInfo(id)`, `getModelList` and a request preview. For a custom endpoint create an
-  `xcustom:::` model in `CustomModelsSettings`.
-- To reuse a format, add the provider name, model records and endpoint and route to the existing adapter. Follow the
-  [named-key recipe](llm-credentials.md#recipes).
-- Add a parameter to `LLMParameter` and the model's `parameters` or a `shared/llm/types.ts` preset. Update `Database`
-  and `botPreset` in `shared/database.ts`, `PRESET_DEFAULTS` in `shared/presets.ts` and `allBasicParameterItems` in
-  `src/ts/setting/botSettingsParamsData.ts`, gated by `modelInfo.parameters`.
-- Extend server `applyParameters`, adapter lists and `rename` maps. Only Plugin and WebLLM sampling
-  (`transformersParams`) use the tab copy. Both omit `-1000` and ignore legacy `seperateParameters`. Check reasoning
-  exclusions in `normalizeGPT5Sampling` and `normalizeThinkingSampling`.
-- For a new wire format append codes in `shared/llm.ts`, update catalogue and `CustomModelsSettings` options, and
-  dispatch from `requestChatDataMain`. Apply parameters and additional overrides and return `requestDataResponse`. Check
-  streaming, tools, reasoning, images and tokenizer mapping with `llmProviderAdaptersHarness.ts`.
-  `llmResponsesApi.test.ts` covers Responses helpers.
+- Change [interception](#request-interception) in `shared/llm/interception.ts`, both dispatchers and
+  `server/src/prompt/runner.ts`. Check payload, history count and preview budget separately.
+- Add static `LLMModel` entries to `shared/llm/providers/<p>.ts` with stable `id`, wire `internalID`, flags, parameters
+  and tokenizer. Verify `getModelInfo(id)`, `getModelList` and preview. Custom endpoints use `xcustom:::` in
+  `CustomModelsSettings`.
+- Reusing a format requires provider name, models, endpoint, adapter routing and
+  [key setup](llm-credentials.md#recipes).
+- Extend `LLMParameter` and model `parameters` or a `shared/llm/types.ts` preset. Update `Database` and `botPreset`
+  (`shared/database.ts`), `PRESET_DEFAULTS` (`shared/presets.ts`) and `allBasicParameterItems` in
+  `src/ts/setting/botSettingsParamsData.ts` gated by `modelInfo.parameters`.
+- Extend server `applyParameters`, adapter lists and `rename` maps. Only Plugin and WebLLM (`transformersParams`) use
+  tab sampling. Both omit `-1000` and ignore `seperateParameters`. Check `normalizeGPT5Sampling` and
+  `normalizeThinkingSampling`.
+- Append format codes in `shared/llm.ts`. Update the catalogue and `CustomModelsSettings`, dispatch in
+  `requestChatDataMain`, apply parameters and overrides, and return `requestDataResponse`. Test streaming, tools,
+  reasoning, images and tokenizers via `llmProviderAdaptersHarness.ts`. See `llmResponsesApi.test.ts` for Responses.
 
 ## Tests
 
-- Focused: `pnpm --silent test:agent shared/llm src/ts/model src/ts/process/request src/lib/UI/NanoGPTDashboard.test.ts`
-  for the tab and shared code;
-  `pnpm --silent test:agent server/src/tests/{llm*,toolSchemas,sseLines,providerFetch,providerModels}.test.ts` for the
-  server.
-- Interception coverage crosses `shared/llm/tests/interception.test.ts`, `requestPresetScope.test.ts`,
-  `llmRequests*.test.ts`, and `server/src/tests/promptRunner*.test.ts`.
-- Response-check coverage crosses `shared/llm/tests/responseChecks.test.ts`, `llmCharsetRetries.test.ts`,
-  `src/ts/process/request/tests/responseRetries.test.ts`, `promptRunner*.test.ts`, and
+- Focused tab/shared:
+  `pnpm --silent test:agent shared/llm src/ts/model src/ts/process/request src/lib/UI/NanoGPTDashboard.test.ts`. Server:
+  `pnpm --silent test:agent server/src/tests/{llm*,toolSchemas,sseLines,providerFetch,providerModels}.test.ts`.
+- Interception tests include `shared/llm/tests/interception.test.ts`, `requestPresetScope.test.ts`,
+  `llmRequests*.test.ts`, `server/src/tests/promptRunner*.test.ts`. Response tests include
+  `shared/llm/tests/responseChecks.test.ts`, `llmCharsetRetries.test.ts`,
+  `src/ts/process/request/tests/responseRetries.test.ts`, `promptRunner*.test.ts`,
   `src/ts/network/generationJobs.test.ts`.
 - `slow`: `pnpm --silent test:agent --tags-filter=slow server/src/tests/llmCharsetRetries.test.ts`
-  ([test-harness](test-harness.md) `Slow-test table`).
-- `e2e`: `e2e/chatBinding.spec.ts` (two bound chats reach a mock provider with their own model and `max_tokens`).
-- `server/src/tests/dynamicSectionCacheSends.ts` sends one chat five times through assembly with automatic cache points
-  on: a section composed, updated twice, sent unchanged, then compacted. `assemble.dynamicSectionCache.test.ts` reads
-  its markers, and `llmDynamicSectionCache.test.ts` each route's request bodies and the warmer's.
-- Adapter oracle: `server/src/tests/llmProviderAdapters*.test.ts`, `llmOpenAiAdapters.test.ts` and
-  `llmGoogleTools.test.ts` record upstream calls over `llmProviderAdaptersHarness.ts`. The core file freezes time and
-  ids, and its reference values come from recorded browser output. Fake timers drive the tool-call retry waits.
-- `server/src/tests/llmStreamParsing.test.ts` runs the adapters over the real transport with explicit upstream reads and
-  checks the SSE and delta contract.
-- `server/src/tests/llmRequestsHarness.ts` `fakeStore` stands in for the `ResourceStore` under `createLlmRequests`, over
-  records the test sets (`makeRecords`).
-- `src/ts/process/request/tests/transport.test.ts` `controlledResponse` stands in for the `POST /api/llm/request` body:
-  the test pushes its frames and closes it. The file runs in happy-dom, since the record views need client `$state`.
-- `createRequestMock` (`src/ts/process/request/tests/requestMock.ts`) stands in for the request module, for callers that
-  test routing into requests rather than providers.
-- `server/src/tests/llmCharsetRetries.test.ts` drives `requestChatDataOuter` with finite attempt scripts. Its `slow`
-  cases run a single-character Echo send in a child process with a kill deadline.
-- Browser check outside the gate: `util/playwright/checkLlmTransport.mjs`. Credential traffic:
-  [LLM credentials](llm-credentials.md#tests).
-- Fail-closed `pluginmodel:::`/`xcustom:::` dispatch and `customURL` adapter routing: `llmLegacyFormats.test.ts`,
-  `llmRequests.test.ts`, and `requestPresetScope.test.ts` (client tab refusal).
-- For transport routing coverage and gaps see [network jobs](network-jobs.md#tests).
+  ([slow tests](test-harness.md#slow-test-table)). `e2e/chatBinding.spec.ts` checks two bound chats against a mock
+  provider with separate models and `max_tokens`.
+- [Dynamic prompt fixtures](dynamic-prompt.md#tests) check marker placement, route bodies and the warmer.
+- `llmProviderAdaptersHarness.ts` records calls and freezes time and IDs for `llmProviderAdapters*.test.ts`,
+  `llmOpenAiAdapters.test.ts` and `llmGoogleTools.test.ts`. Fake timers drive retries. `llmStreamParsing.test.ts` covers
+  real transport reads, SSE and deltas.
+- `llmRequestsHarness.ts` supplies `fakeStore` and `makeRecords` for `createLlmRequests`. Tab `transport.test.ts` uses
+  `controlledResponse` for POST SSE in happy-dom (`$state`). `requestMock.ts` isolates callers via `createRequestMock`.
+- `llmCharsetRetries.test.ts` bounds `requestChatDataOuter` attempts. Slow cases use a child process with a kill
+  deadline. See [browser transport](network-jobs.md#tests), `util/playwright/checkLlmTransport.mjs` outside the gate and
+  [credential traffic](llm-credentials.md#tests).
+- Check `pluginmodel:::` and `xcustom:::` refusals and `customURL` routing in `llmLegacyFormats.test.ts`,
+  `llmRequests.test.ts` and tab `requestPresetScope.test.ts`.
 
 ## Known Hazards
 

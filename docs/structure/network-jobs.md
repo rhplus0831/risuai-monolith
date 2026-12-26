@@ -6,9 +6,9 @@ Use this guide for tab fetch routing and logs, auxiliary credentials, job socket
 and upgrade notices. A handoff transfers browser callbacks on an existing job. A remote send asks another browser to
 start the send and handle its callbacks.
 
-- [Live updates](live-updates.md) owns feed progress in observing tabs, [chat store](chat-store.md#callback-hydration)
-  hydration in `src/ts/network/jobChannel.ts` and [LLM requests](llm-requests.md) provider calls and prompt
-  interception.
+- See [live updates](live-updates.md) for progress in observing tabs,
+  [job hydration](job-hydration.md#callback-hydration) for the callback barrier in `src/ts/network/jobChannel.ts`, and
+  [LLM requests](llm-requests.md) for provider calls and prompt interception.
 - [Self-host server](self-host-server.md) owns the proxy and relay routes, [assets](assets.md) asset transport and
   [global API](global-api.md) the notice UI.
 
@@ -128,14 +128,9 @@ start the send and handle its callbacks.
 
 - Boot runs `resumeServerJobs` in `src/ts/process/serverCommands.ts`. See `followJobToEnd` for roles, recovery and
   warnings. Control-response 412s reach `epochMismatch` and halt saving.
-- `loadJobTarget` loads a window unless a plugin could run. In `followOnce`, `jobChatView` and `attachChatRevision`
-  sample view and revision together. `chatView=full` covers complete mirrors and plugin-capable tabs. `chatView=tail`
-  names omitted metadata and, only for a live tail, the first row and revision (socket flags in `shared/jobs.ts`).
-- `attachChat` can skip the frame for a matching revision with no extra generated rows. A tail must also have a valid
-  first row. Otherwise expect a patch or snapshot, whole or `chatWindow`
-  ([server rules](server-generation.md#job-chat-and-barriers)). A window `"mismatch"` requests `resync` with the current
-  view. `"busy"` waits for local work via `resyncAfterLocalWork` in `generationJobs.ts`
-  ([job hydration](chat-store.md#job-hydration)). A missing chunk base requires only `resyncReply`.
+- [Job hydration](job-hydration.md#attach-and-delivery) covers `loadJobTarget`, view and revision negotiation on attach,
+  and [resyncs](job-hydration.md#resync). A missing chunk base requests only `resyncReply`. A chat mismatch requests
+  `resync` with the current view.
 - `readChatGeneration` treats 200 `null` and legacy 404 as idle. With acceptance off, a matching foreign
   [feed entry](live-updates.md#feed-connection) rules out an untargeted absent offer. Otherwise, claiming an unsaved job
   checks the slot's `owned` bit because offers can precede create acknowledgement. `stopChatGeneration` requires the
@@ -231,7 +226,7 @@ start the send and handle its callbacks.
   [transform continuations](cbs-rendering/transforms.md#display-transform).
 - With `records=receipt`, `barrier` flushes before checking revisions. It batches missing records other than the job
   chat in `readRefs`, bounded by `BARRIER_READ_DEADLINE_MS` and fenced by epoch. See
-  [callback hydration](chat-store.md#callback-hydration) for window recovery. `runCallback` flushes scoped edits even
+  [callback hydration](job-hydration.md#callback-hydration) for window recovery. `runCallback` flushes scoped edits even
   after a hook throws. Both waits use `waitForResourceFlush` with the callback signal. Timeouts fail the barrier while
   writes continue.
 - `endJobChannel` drops terminal or gone jobs' answers and stream snapshots. Detach retains bounded replay state. For a

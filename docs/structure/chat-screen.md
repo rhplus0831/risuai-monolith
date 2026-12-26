@@ -3,7 +3,7 @@
 ## Scope
 
 This guide covers chat layout, the mounted transcript window, composers, Stop and busy states, the context meter,
-message jumps, navigation, greeting controls and screenshot export.
+message jumps, navigation, greeting controls, automatic suggestions and screenshot export.
 
 - For row rendering, scrolling and message editors see [chat transcript](chat-transcript.md#scope).
 - For the sidebar, dialogs, editor drafts and themes see [UI components and theming](ui-theming.md#scope).
@@ -45,6 +45,8 @@ message jumps, navigation, greeting controls and screenshot export.
 - `src/lib/ChatScreens/HandoffControls.svelte` renders handoff and take-back beside Stop from the screen's followed job
   ids; presence, target selection, and requests belong to [network jobs](network-jobs.md#generation-job-client). See
   [Other UI](ui-theming.md#other-ui) for the app-mounted generation progress window.
+
+- `src/lib/ChatScreens/Suggestion.svelte` owns [automatic suggestions](#automatic-suggestions).
 
 ### Context meter
 
@@ -169,6 +171,44 @@ message jumps, navigation, greeting controls and screenshot export.
   only makes a Draft does not claim. Its X (`dropFiles`) stops the uploads and ends the send, so a hanging upload never
   blocks the composer. A waiting send holds the [page-close warning](resource-sync.md#unload).
 
+### Composer restoration
+
+`createComposer` in `src/ts/process/composerDrafts.svelte.ts` reconciles the mounted screen with the
+[journal rows](draft-recovery.md#composer-api). The module header covers hand-off timing and remounts.
+
+- If typing starts before `restore` displays a stored draft, `putComposer` with `unseen` moves that draft to recovery
+  and shows a notice. Restoring a failed send, a closed screen or the text beside a landed send also preserves another
+  tab's newer draft. Otherwise the latest edit wins.
+- On return from Settings, the composer adopts the other window's saved text or clears if that window sent or cleared
+  it. `fileTyped` first preserves local edits in recovery unless they came from that window (`theirs`), it continued
+  editing them, a listed draft already contains them, or a new user message starts with or equals the text
+  (`isSentText`).
+- When another window takes the row while the box still shows the text, drop it only on an exact match to a message sent
+  elsewhere (`sentElsewhere`).
+- If a failed send actually landed, `besideSent` keeps only unsent content. An editable row's `state` identifies a
+  whole, unchanged restoration so the original stays cleared.
+
+### Automatic suggestions
+
+- On a `localSends` reservation, `Suggestion.svelte` snapshots `suggestionInputs` across remounts when possible. These
+  are the last ten rows, the effective character and persona names, binding IDs, prompt and submodel. Without a snapshot
+  it clears stored suggestions on load or at the start. At the end, changed or unreadable inputs or a stale chat clear
+  the list. An unchanged, nonempty list costs no write or request.
+- The [server runner](server-generation.md#prompt-job-execution) clears stored suggestions in the same write that
+  appends the input or reply, even if the sending tab closes. A tab observing the job through the
+  [generation badge](chat-pipeline.md#state) waits for completion and any pending chat refresh before requesting
+  suggestions. A request interrupted by that job or a chat switch queues once for the same owner across remounts.
+- `requestSuggestions` pins the chat through the answer. When `heldTail` lacks rows, it tries a
+  [detached read](chat-store.md#selection) before a full load. A translation or memory save can advance the revision
+  without invalidating the inputs or stored list. Verifying an answer after a revision change re-reads a detached tail
+  and never forces a full load.
+- A token cutoff prevents storage. The strip names the setting to raise until another device stores a list. The page
+  remembers that request (`cutOffRequests`), and a mount or a reservation without a reply does not send it again.
+  Changed inputs, a changed prompt preset and the refresh button do.
+- Both prompt formats omit paired `<Thoughts>` blocks, comments and hidden keys while retaining the original rows for
+  comparison. `suggestionBatch` numbers short, single-line options for one translation. If numbering or line boundaries
+  change, the strip translates options separately. The send button uses the original text.
+
 ### Message jumps
 
 - `DefaultChatScreen.svelte` claims requested jumps once the target chat is loaded, shown, and has a transcript. Search,
@@ -185,7 +225,7 @@ message jumps, navigation, greeting controls and screenshot export.
 The meter's dynamic block mounts `DynamicCompactionPanel.svelte` under the report's rows, keyed by the newest report.
 `src/ts/process/dynamicCompaction.ts` calls `server/src/routes/dynamicSection.ts` (`DYNAMIC_COMPACTION_PATH`,
 `shared/dynamicCompaction.ts`). No route calls a model or writes a chat, record, lorebook or memory. Each changes only
-the in-memory [section store](structured-memory/read.md#dynamic-section-placement).
+the in-memory [section store](dynamic-prompt.md#dynamic-section-placement).
 
 - The preview (`GET`) shows what the last send committed: now, updates, outdated text, inactive lore, and the candidate
   base of that send's latest valid items (`DynamicSectionPlan.compacted`) with the space freed (now minus candidate,
@@ -283,6 +323,9 @@ the in-memory [section store](structured-memory/read.md#dynamic-section-placemen
   [Dialogs, popovers, and portals](ui-theming.md#dialogs-popovers-and-portals).
 
 ## Tests
+
+- `Suggestion.svelte.test.ts` covers suggestion requests and refusals. `e2e/perChatSends.spec.ts` checks concurrent
+  chats.
 
 - Focused: `pnpm --silent test:agent src/lib/ChatScreens`, plus
   `src/ts/{messageSearch,chatLoadPages,screenshotCaptureCache}.test.ts` for the logic outside that folder.

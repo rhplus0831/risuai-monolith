@@ -33,37 +33,25 @@ logging and the traffic meter. Choose the data source by what you need.
 - When total `record.bytes` reaches `REQUEST_HISTORY_STREAM_BYTES` and the row has exchanges, `detailResponse` streams
   one exchange per turn from one SQLite snapshot. UTF-8 bodies and responses are decoded as each exchange drains. A
   large prompt alone still uses `compressedJson`.
-- `server/src/data/promptSnapshots.ts` `createPromptSnapshots` keeps the redacted wire body, usage and cost of chat
-  sends for `src/lib/Others/PromptCacheInspectorModal.svelte`, even with history content capture off. See its header for
-  limits. Store whole character and chat ids, since the per-chat list, delete and prune match them exactly.
-  `orderChatSnapshotItems` in `server/src/routes/promptSnapshots.ts` lists replies in transcript order and places
-  detached snapshots among them by time.
-- `extractPromptSnapshotCachePlacement` (`shared/promptSnapshots.ts`) projects each reply's stored report, so a row
-  shows the values its send had. Its `dynamic` field is `dynamicSlotFigures`, the context meter's own figures, which the
-  inspector renders with `DynamicSectionDetails.svelte` and marks in the overview when the section was compacted.
-- In the inspector, long-term memory, lorebook mode, provider cache reads and writes, and the first break carry tooltips
-  saying what each means. A row without usage says so instead of showing a cache figure, and the overview shows its sums
-  as unknown without any usage, with their coverage when only some replies had it.
-- Costs come from `calculateGenerationCost` in `shared/llm/pricing.ts`. `createLlmRequests` adds up the price of each
-  exchange, because some models charge more for a long prompt. It prices Custom API (`reverse_proxy`) requests by
-  `profileId` via `reverseProxyProfilePrices` over `modelProfiles`; valid input+output rates record
-  `pricingSource: "custom"` over `providerCostUsd`, while unpriced ones skip catalog estimation. The snapshot chat list
-  keeps stored `cost` and prices uncosted `reverse_proxy` rows via `matchReverseProxyProfileRates`, leaving ambiguous
-  multi-rate matches uncosted.
-- A row of that list shows its own request's figures. The totals take each reply's sum over its requests, its other
-  versions and its [discarded replies](chat-metadata.md#messages).
-- `shared/promptCacheDiff.ts` `analyzePromptCacheDiff` finds where a request's body first differs from the last one's.
-  It reports `context_trimmed` only if the segments at the first difference are both turns. If a model, tools or system
-  segment differs first, that is the cause even when turns were dropped too.
-- The diff compares kind, role and text, so a moved `cache_control` marker ends no shared prefix. `matched` rows and
-  `cacheablePrefixTokens` are estimates from the bodies. Only the provider's usage is a hit: `cache_hit` needs a
-  reported cache read, `prefix_matched` is the same match without usage, and `cache_breakpoint_changed` means no target
-  marker stands at or behind the baseline's first.
-- Every parser in `shared/llm/usage.ts` sets `cacheReadReported`: `false` when OpenAI or Anthropic usage has no cache
-  read count, `true` otherwise and always for Gemini, which omits a 0. `mergeTokenUsages` is `true` only when every
-  exchange is. `reportsCacheRead` gates every cache figure and reads usage stored before the mark as counted only with
-  reads above 0. Without a count `cacheHitRate` is null, the diff calls a match `prefix_matched`, totals skip its reads
-  (`turnsWithCacheReport`) but keep its writes, and the UI shows it as unknown.
+- `createPromptSnapshots` in `server/src/data/promptSnapshots.ts` stores redacted chat-send wire bodies, usage and cost
+  even with history content capture off. Preserve whole character and chat ids for list, delete and prune.
+  `orderChatSnapshotItems` in `server/src/routes/promptSnapshots.ts` uses transcript order, interleaving detached
+  snapshots by time.
+- `extractPromptSnapshotCachePlacement` in `shared/promptSnapshots.ts` reads each reply's report.
+  `src/lib/Others/PromptCacheInspectorModal.svelte` shares `dynamicSlotFigures` with the meter and shows compactions via
+  `DynamicSectionDetails.svelte`. Rows show individual request costs. Totals include all requests, versions and
+  [discarded replies](chat-metadata.md#messages), with usage coverage or unknown when absent.
+- `createLlmRequests` sums `calculateGenerationCost` per exchange for long-prompt rates (`shared/llm/pricing.ts`).
+  Custom API uses `reverseProxyProfilePrices` by `profileId` in `modelProfiles`. Valid input and output rates take
+  priority over `providerCostUsd` (`pricingSource: "custom"`). Unpriced requests skip catalog estimates. Keep stored
+  costs and backfill missing `reverse_proxy` prices only on unambiguous `matchReverseProxyProfileRates`.
+- `analyzePromptCacheDiff` in `shared/promptCacheDiff.ts` compares kind, role and text. Moving `cache_control` preserves
+  the shared prefix. `context_trimmed` requires turns on both sides of the first difference. Earlier model, tool or
+  system changes win. `matched` and `cacheablePrefixTokens` are estimates. See the module for `cache_hit`,
+  `prefix_matched` and `cache_breakpoint_changed`.
+- `shared/llm/usage.ts` sets `cacheReadReported` for explicit counts and Gemini's implicit zero. `mergeTokenUsages`
+  requires all exchanges to report. `reportsCacheRead` accepts older usage only with positive reads. Otherwise
+  `cacheHitRate` is null, matches show `prefix_matched` and totals skip reads (`turnsWithCacheReport`) but keep writes.
 - Job timings: `server/src/jobs/jobTiming.ts` `createJobTiming` and `meteredDeps`. See `timings` in
   `server/src/jobs/generationJobs.ts` for registry integration and `shared/requestHistory.ts` for `RequestHistoryJob`,
   `RequestHistoryJobTiming`, `parseJobTiming`, and `REQUEST_HISTORY_JOB_METERS`.

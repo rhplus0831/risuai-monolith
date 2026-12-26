@@ -2,11 +2,10 @@
 
 ## Scope
 
-- Owns journal durability and eligibility, composer-row storage, boot recovery, and recovery drafts.
-- Not here: save cycle and conflicts → [resource sync](resource-sync.md); chat module → [chat store](chat-store.md);
-  composer timing, hand-off, and guarded restore → [chat pipeline](chat-pipeline.md#composer-and-drafts); the dialog →
-  [UI and theming](ui-theming.md); `sync` events → [diagnostics](diagnostics.md).
-- A `Decision:` plan name resolves through [the archive](../archived-plan/README.md).
+Use this guide for journal eligibility, durability, composer storage, boot replay and recovery drafts. See
+[save conflicts](resource-sync.md), [chat writes](chat-store.md), [send timing](chat-pipeline.md#composer-and-drafts),
+[dialog layers](ui-theming.md) and [sync events](diagnostics.md). Decision references use
+[the archive](../archived-plan/README.md).
 
 ## Files
 
@@ -25,20 +24,17 @@
 - `src/ts/storage/recoveryDrafts.svelte.ts`: reactive draft view; `recoveryDrafts`, `exportDrafts`.
 - `src/ts/storage/editorDraftGuard.svelte.ts`: close warning and journal copies of
   [editor drafts](ui-theming.md#editor-drafts); `guardEditorDrafts`, `storeEditorDrafts`.
-- `src/lib/Others/ReloadNotice.svelte`: draft notice and Review entrypoint; `recoveryDrafts.open`. Owned by
-  [global API](global-api.md#terminal-and-reload-notices).
-- `src/lib/Others/RecoveryDrafts.svelte`: review dialog; `recoveryDraftDetails`, `applyRecoveryDraft`. Owned by
-  [UI and theming](ui-theming.md).
-- `src/ts/process/composerDrafts.svelte.ts`: composer timing and journal-row lifecycle; `createComposer`,
-  `restoreComposerDraft`. Owned by [chat pipeline](chat-pipeline.md#composer-and-drafts).
+- `src/lib/Others/ReloadNotice.svelte` opens [Review](global-api.md#terminal-and-reload-notices) in
+  `src/lib/Others/RecoveryDrafts.svelte`.
+- `src/ts/process/composerDrafts.svelte.ts` owns `createComposer` and `restoreComposerDraft`
+  ([timing](chat-pipeline.md#composer-and-drafts)).
 
 ## Flows
 
 ### Journal store
 
-- `createDraftJournal` and `DraftJournal` own the store contract: keys, layers, version fences, reservations, budgets,
-  expiry, owner locks, and transaction failure behavior. Read the module header and the `checkJournalRow` comment in
-  `src/ts/storage/draftJournal.ts`; `pageDraftJournal` owns the page's shared instance.
+Read the `draftJournal.ts` header and `checkJournalRow` for keys, version fences, reservations, budgets, expiry,
+ownership and failed transactions. `pageDraftJournal` holds the page's shared instance.
 
 ### Eligibility
 
@@ -48,43 +44,27 @@
 
 ### Composer API
 
-- `composerDrafts.svelte.ts` keeps separate browser-wide rows for editable text and a send hand-off. Clear and send
-  match the observed writer id and version, or the entire legacy value (`ComposerMatch`). `beginSend` reschedules edits
-  made while the captured snapshot waited for history. See [chat pipeline](chat-pipeline.md#composer-and-drafts) for
-  timing and guarded restore. `checkComposerValue` checks the `sent: "draft"` marker against its `userMessageId`.
-- A row stores the link between its boxes (`pair`, without `language` while the translation is missing) and whether the
-  Draft is still as its hook wrote it (`hookDraft`). `linkBoxes` puts both back with the text after a reload, another
-  window's write or Apply. That translates nothing by itself.
-- A new hand-off carries the sending page's `tabId`. `readComposerSend` hides another tab's hand-off while that tab
-  holds its owner lock. Reclaiming the id clears the prior page's ownership before writes start. Older rows remain
-  readable.
-- When a different send displaces an unlanded hand-off, `putComposerSend` moves the snapshot to a recovery draft in the
-  same transaction, preserving its expiry. The chat and message id identify it. Without storage it stays on the page.
-  `settleSend` reaches displaced rows too. Success removes the hand-off and recovery row, while failure updates matching
-  request identities and releases ownership even if the request id stays the same.
-- Text typed before `restore` has shown the stored draft moves that draft to a recovery draft too (`putComposer` with
-  `unseen`), and the notice offers it. The app's own writes (a failed send put back, a closed screen's text, the rest of
-  a landed send) do the same to another tab's newer draft. Otherwise the later write of two open tabs wins.
-- Back from Settings, the box takes what another window wrote over its stored text, or empties if that window sent or
-  cleared it. Text typed or put back here becomes a recovery draft first (`fileTyped`), unless it was that window's own
-  (`theirs`), that window went on with it, the list has it already, or a user message added since the screen closed is
-  this text or begins with it (`isSentText`). If that window took the row while the box still showed the text, the box
-  drops it only when a new message sent elsewhere is this very text (`sentElsewhere`).
-- When `restore` finds a failed send landed, only what it sent goes (`besideSent`). `state` on an editable row marks a
-  send put back whole and unchanged since, so an unchanged original does not come back.
-- `putComposer` with `takeOver` clears the page's own copies of that hand-off (`handoffs`, a displaced one in
-  `memoryDrafts`) only after the draft was written. A skipped, failed or stale write leaves them as the send's remaining
-  copy. Without a journal (`off`) only the hand-off the call found is dropped.
-- Apply restores the snapshot into the original chat's empty composer. Dropping a deleted attachment removes both ids.
-  With no message id, `restoreRecovered` clears the chat's earlier retry. Discard removes the snapshot. The dialog
-  checks `composerDraftLanded` to disable Apply when the mirror holds the user message.
-- For automatic cleanup of a listed snapshot, mirror evidence starts `retireConfirmedComposerDraft`. A detached
-  `chatRows` read must confirm the user row at the requested revision in the current epoch. The pass retries a moved
-  revision once, shares a 15 s deadline and aborts on rerun. A failed read or delete keeps the snapshot and its inlay
-  claim for a later attempt.
-- The composer's module-level `onChatRemoved` listener clears browser rows even without a mounted screen. It receives
-  permanent deletions, including a retained last-chat placeholder, and character removal (`chatId: null`). Moving to
-  [Chat Trash](chat-checkpoints.md#chat-trash) keeps the chat and its drafts. Unloading also keeps them.
+- `composerDrafts.svelte.ts` separates browser-wide editable text from send hand-offs. Clear and send require the
+  observed writer id and version or the whole legacy value (`ComposerMatch`). `beginSend` reschedules edits made while
+  waiting for history. `checkComposerValue` checks `sent: "draft"` against `userMessageId`.
+- `linkBoxes` restores `pair` (no `language` while translation is missing) and the hook's unchanged `hookDraft` on
+  reload, remote write or Apply without translating. See [composer restoration](chat-screen.md#composer-restoration) for
+  races and landed sends.
+- New hand-offs carry `tabId`. `readComposerSend` hides other tabs' locked hand-offs. Reclaiming an id clears prior
+  ownership before writes. Legacy rows remain readable.
+- `putComposerSend` atomically moves a displaced, unlanded send into recovery by chat and message id, preserving expiry.
+  Without storage it stays in memory. `settleSend` removes both copies on success. Failure updates matching identities
+  and releases ownership even for an unchanged request id.
+- `putComposer` with `takeOver` clears local `handoffs` and displaced `memoryDrafts` only after a successful write.
+  Stale, skipped or failed writes retain them. With journaling `off`, drop only the hand-off found.
+- Apply needs the original chat's empty composer and no mirrored user message (`composerDraftLanded`). Dropping a
+  deleted attachment removes both ids. Without a message id, `restoreRecovered` clears the prior retry. Discard removes
+  the snapshot.
+- Mirror evidence starts `retireConfirmedComposerDraft`. A detached `chatRows` read must confirm the user row at the
+  requested revision and current epoch. Retry one moved revision within a shared 15 s deadline. Reruns abort the pass.
+  Failed reads or deletes retain the snapshot and inlay claim.
+- Even unmounted, `onChatRemoved` clears rows on permanent deletion (including a retained last-chat placeholder) and
+  character removal (`chatId: null`). [Trash](chat-checkpoints.md#chat-trash) and unload keep drafts.
 
 ### Journal writes
 
@@ -311,28 +291,25 @@
 
 ## State
 
-- `draftJournal` keeps a page-local version counter, removal fences, and reservations. The adapter's `journalRecords`,
-  `journalChatViews`, and pending-key sets are described under [Journal writes](#journal-writes); the chat module's
-  `journalChats`, `journalOrders`, `createSnapshots`, and `beforeValues` under [Chat journal](#chat-journal).
-- `conflictDrafts` holds detached captures with stable ids until [their commit](#conflict-capture).
-- `recoveryDrafts` is the reactive view, tagging rows from another epoch as `otherEpoch`. The notice of refused changes
-  and the reminder of other drafts are dismissed each for itself, page-locally and for the rows they spoke for: one
-  filed later brings them back. Discard and confirmed Apply remove rows from the view, the journal and that notice.
+- `draftJournal` keeps page-local versions, removal fences and reservations. See [adapter projections](#journal-writes)
+  and [chat and order snapshots](#chat-journal).
+- `conflictDrafts` keeps detached captures by stable id [until commit](#conflict-capture). `recoveryDrafts` marks prior
+  epochs `otherEpoch`.
+- Dismiss refused-change and draft reminders separately, per page and per set of rows. New filings restore the reminder.
+  Discard and confirmed Apply clear rows from the view, journal and notice.
 
 ## Coupling
 
-- `startResourceSync` connects the chat module (`chatJournal.setListener`, `setConflictListener`).
-- The adapter alone writes mutation rows; `journalRecovery.ts` moves and releases them.
-- `composerDrafts.svelte.ts` journals composer text with its [input translation](translation.md#input-translation) pair.
-  That text (`kept`), the pairs (`reverseDrafts`) and [message editor drafts](chat-store.md#message-editor-drafts)
-  survive a remount in tab memory. Composer text that was stored when the screen closed then follows its row
-  (`recheckComposer`): another window may have changed, sent or cleared it.
-- A remote send ([network jobs](network-jobs.md#remote-send)) ends with the local send's shapes, so a hand-off row's
-  restore and its retained request id follow the same rules; the relay command id is that request id.
-- Characters hold no TTS key ([character creation](characters-modules.md#character-creation)), so they need no journal
-  exclusion. A change that lets a character carry a key must exclude it in `journalEligibility.ts`.
-- [Inlay claims](assets.md#inlay-claims) renew attachments from the unexpired rows `DraftJournal.listComposerValues`
-  returns, including active hand-offs and displaced sends. Removing a row ends its renewal.
+- `startResourceSync` installs `chatJournal.setListener` and `setConflictListener`. Only the adapter writes mutation
+  rows. `journalRecovery.ts` moves and releases them.
+- `kept`, [input translation](translation.md#input-translation) pairs (`reverseDrafts`) and
+  [message drafts](chat-store.md#message-editor-drafts) survive remounts. Stored composer text follows its row on return
+  (`recheckComposer`).
+- A [remote send](network-jobs.md#remote-send) uses the same hand-off and restore rules with the relay command id as
+  request id.
+- If [characters](characters-modules.md#character-creation) gain TTS keys, exclude them in `journalEligibility.ts`.
+- [Inlay claims](assets.md#inlay-claims) renew attachments from unexpired `DraftJournal.listComposerValues` rows
+  including active and displaced sends. Removal ends renewal.
 
 ## Invariants
 
@@ -358,21 +335,20 @@
   No cases are tagged `slow`.
 - `e2e/multiClient.spec.ts` checks recovery drafts for edits to a chat another tab deleted and for overlapping edits to
   one message.
-- `src/ts/storage/tests/fakeLockManager.ts` models callback turns, `ifAvailable` and waiting-request signals.
-  `src/ts/storage/tests/draftJournal.test.ts` and `draftJournal.durability.test.ts` use it with `fake-indexeddb`, an
-  injected clock and fake timers. Include `src/ts/process/composerDrafts*.test.ts` for hand-offs, inlay claims and
-  closed chat screens, and `src/lib/ChatScreens/DefaultChatScreen.unsentText.test.ts` for unsent text on the mounted
-  chat screen.
-- `src/ts/storage/tests/resourceSyncJournal.test.ts` uses `src/ts/storage/tests/mutationStoresHarness.ts`,
-  `fake-indexeddb`, the lock fake, fake timers, captured lifecycle listeners, and a transaction-completion barrier for
-  adapter journal writes.
-- `src/ts/storage/tests/recoveryBootServer.ts` adds the real boot route to [`StoreBackedServer`](resource-sync.md#tests)
-  and can force a fallback read.
-- `src/ts/tests/bootstrapPage.ts` supplies a browser per case. Closing a page stops sync, closes the journal and removes
-  listeners. The caller resets modules for a reload while keeping IndexedDB, the lock manager and simulated time.
-- `src/ts/tests/bootstrapJournalRecoveryHarness.ts` checks the same tab ID and durable rows on reopen in
-  `src/ts/bootstrap.journalRecovery.test.ts` and `src/ts/bootstrap.journalRecovery.chats.test.ts`.
-  `src/ts/bootstrap.restoreSnapshot.test.ts` switches servers and checks that old-epoch work becomes export-only drafts.
+- `src/ts/storage/tests/fakeLockManager.ts` models callback turns, `ifAvailable` and waiting signals.
+  `draftJournal.test.ts` and `draftJournal.durability.test.ts` use it with `fake-indexeddb`, an injected clock and fake
+  timers.
+- `src/ts/process/composerDrafts*.test.ts` covers hand-offs, inlay claims and closed screens.
+  `src/lib/ChatScreens/DefaultChatScreen.unsentText.test.ts` checks mounted text.
+- `resourceSyncJournal.test.ts` combines `mutationStoresHarness.ts`, fake IndexedDB, locks, timers, lifecycle listeners
+  and a transaction-completion barrier.
+- `src/ts/storage/tests/recoveryBootServer.ts` adds the boot route to [`StoreBackedServer`](resource-sync.md#tests) and
+  can force a fallback read.
+- `src/ts/tests/bootstrapPage.ts` stops sync, closes the journal and removes listeners on close. Reset modules for
+  reload, keeping IndexedDB, locks and simulated time.
+- `src/ts/tests/bootstrapJournalRecoveryHarness.ts` checks tab ID and durable rows across reopens
+  (`bootstrap.journalRecovery.test.ts`, `bootstrap.journalRecovery.chats.test.ts`). `bootstrap.restoreSnapshot.test.ts`
+  switches servers to check export-only drafts from prior epochs.
 - Manual crash coverage: `util/playwright/checkDurableDrafts.mjs` uses a persistent Chrome profile to exercise a kill
   before dispatch, after server commit with the answer held, and during an uncommitted journal transaction.
 - Not tested in a browser: pending writes across a back/forward cache return. `runBfcache` navigates after a flush.

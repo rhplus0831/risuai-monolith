@@ -140,11 +140,12 @@ The code-owned frame takes preset instructions and the language resolved by `wri
 count uses each event's latest source. See `threadRows`, `threadReviewSlots`, and `assembleThreadReviewPrompt` for
 references, bounds, and the answer shape.
 
-`readReviews` considers only the first response row for each sent id, even if its verdict is invalid. The job puts
-`StructuredMemoryThreadReviewResult` in `done.result`. The tab's `memoryThreadReviewView` validates the payload as a
-whole. When eligible threads remain, the server attempts one settled `threadReview` append with trigger `manual`, stage
-usage, and counts of accepted verdicts or a bounded, redacted error. The append leaves an existing memory revision
-unchanged, so the review preserves the revision for accepting a proposal. Writer health and pause use
+A missing or non-array `reviews` field can trigger one [fallback attempt](writer.md#a-writer-run). An empty list is
+valid. Within a list, `tryReadReviews` considers only the first row for each sent id, even if its verdict is invalid.
+The job puts `StructuredMemoryThreadReviewResult` in `done.result`. The tab's `memoryThreadReviewView` validates the
+payload as a whole. When eligible threads remain, the server attempts one settled `threadReview` append with trigger
+`manual`, stage usage, and counts of accepted verdicts or a bounded, redacted error. The append leaves an existing
+memory revision unchanged, so the review preserves the revision for accepting a proposal. Writer health and pause use
 [writer runs](records.md#run-fields).
 
 Only Done and Cancel proposals surface in the tab. Accept uses the ordinary state edit and Dismiss drops that row.
@@ -194,7 +195,7 @@ them.
 ## Tests
 
 - Focused server and shared checks
-  `pnpm --silent test:agent quietThreads threadReview retrieve prompts assemble promptRunner memoryJobs generations shared/contextReport.test.ts`.
+  `pnpm --silent test:agent quietThreads threadReview memory/structured/fallback retrieve prompts assemble promptRunner memoryJobs generations shared/contextReport.test.ts`.
 - Focused tab checks
   `pnpm --silent test:agent chatStatus StructuredMemoryPanel MemoryThreadReminder DefaultChatScreen.controls ContextMeter`.
 - `quietThreads.test.ts` supplies explicit transcript positions, event records, and recorded ids to the pure counter.

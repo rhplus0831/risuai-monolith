@@ -78,8 +78,8 @@ back to a read. Other field and id-keyed changes use `patch`. See [tab admission
 - A server writer that passes `changes: true` with its `committed` hook to `applyChanges` gets
   `committed(applied, written)`: `written.chats` holds each by-id chat group's change as stored (`ChatWriteChange`),
   aligned with `applied.chats`, uncapped, `undefined` for a group without a by-id change.
-- A generation job uses the change to advance its [delivery baseline](server-generation.md#job-chat-and-barriers) and
-  refresh the job's chat through `refreshChatAfterWrite` (`jobs/jobScope.ts`). The HypaV3 memory task
+- A generation job uses the change to advance its [delivery baseline](job-hydration.md#attach-and-delivery) and refresh
+  the job's chat through `refreshChatAfterWrite` (`jobs/jobScope.ts`). The HypaV3 memory task
   (`prompt/memory/memoryTasks.ts`) reads the stored `meta` to count a summary only when its `hypaV3Data` survived the
   write guard.
 - The feed's capped body is taken from the same change; the [publication budget](#publication-budget) and the HTTP batch
@@ -151,7 +151,7 @@ rewrote, trashed ones included, a ref with summary and trash mark and no body; a
 
 - [Server resources](server-resources.md): the store publishes each commit to the feed, and
   [chat summaries](server-resources.md#chat-summaries) are what an entry carries.
-- [Job chat delivery](server-generation.md#job-chat-and-barriers) negotiates metadata separately. A job socket with
+- [Job chat delivery](job-hydration.md#attach-and-delivery) negotiates metadata separately. A job socket with
   `meta=fields` can receive `metaFields` in a `chatPatch`. Legacy sockets receive changed metadata as whole `meta`.
 - The client, [live updates](live-updates.md#feed-connection), reconciles on reconnect and applies the entry forms.
 

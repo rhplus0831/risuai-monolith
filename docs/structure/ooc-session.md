@@ -8,7 +8,7 @@ This guide covers per-chat OOC questions, answer paths, partial answers, pruning
 - See [server generation](server-generation.md#prompt-job-execution) for preview assembly,
   [chat store](chat-store.md#map-merges) for `oocLog` merges, [persistence](persistence.md) for validation and
   [LLM requests](llm-requests.md#request-routing) for request routing.
-- Follow [UI](ui-theming.md#dialogs-popovers-and-portals) for panel mounting, [Escape order](app-shell.md#escape-order)
+- Follow [UI](ui-theming.md#dialogs-popovers-and-portals) for dialog layers, [Escape order](app-shell.md#escape-order)
   for key handling, [settings](settings-i18n.md#prompt-editors) for the preset's `oocToggles` editor and
   [chat pipeline](chat-pipeline.md) for sends.
 
@@ -30,6 +30,11 @@ This guide covers per-chat OOC questions, answer paths, partial answers, pruning
 
 - The composer menu of `src/lib/ChatScreens/DefaultChatScreen.svelte` opens `src/lib/Others/OocPanel.svelte` through
   `src/ts/ooc/oocPanel.svelte.ts` (`openOocPanel`). The panel and `askOoc` refuse an archived group owner.
+- After loading, `App` mounts the panel on first open and retains it
+  ([screen selection](app-shell.md#screen-selection)). The wide panel leaves chat interactive. The narrow panel fills
+  the viewport. Rows use `ChatBody` with `idx={-1}` and wait for a streamed answer to settle before translating.
+- The gear opens the chat toggle switch and, when enabled, `OocToggleEditor` for `oocToggles`. Escape inside the popover
+  or an outside press with no dialog open dismisses it. The panel can offer once to force a toggle on in the preset.
 - `src/ts/ooc/oocToggleSettings.svelte.ts` resolves the chat's display preset (`presetOocToggles`, `useOwnOocToggles`)
   and the one-time offer (`oocToggleSuggestion`, `answerOocToggleOffer`, `oocToggleOfferHandled`).
   `src/lib/Setting/OocToggleEditor.svelte` edits a map. The panel merges the one key a person changes into the chat's

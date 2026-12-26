@@ -2,17 +2,15 @@
 
 ## Scope
 
-- Install, update or reload API 3.0 plugins. Change iframe RPC, permissions, UI extensions, providers or hook context.
-  See the [author guide](../plugin-api/README.md#contents),
-  [metadata](../plugin-api/getting-started.md#metadata-comments) and starter `public/plugin_start.7z`.
-- Start with [hook entry points](#hook-entry-points) for callback dispatch and
-  [hook coverage](#where-plugin-hooks-apply) for request paths.
-- Follow [chat instances](plugin-chat-instances.md) for per-chat sandboxes, job bindings and local keys,
-  [plugin storage](plugin-storage.md) for `pluginStorage`, `getLocalPluginStorage()` and `safeLocalStorage`, and
-  [data access](plugin-data-access.md) for database, character and chat reads and writes.
-- Host operations span [remote sends](network-jobs.md#remote-send),
-  [completion Web Push](server-generation.md#completion-holds) and
+API 3.0 installation, reload, permissions, iframe RPC, UI and providers. See [hook entry points](#hook-entry-points) for
+dispatch and [coverage](#where-plugin-hooks-apply) by request path.
+
+- Related guides cover [per-chat instances](plugin-chat-instances.md), [plugin storage](plugin-storage.md),
+  [data APIs](plugin-data-access.md), [remote sends](network-jobs.md#remote-send),
+  [Web Push holds](server-generation.md#completion-holds) and
   [unattended Chrome](build-test-platforms.md#headless-host).
+- See the [author guide](../plugin-api/README.md#contents),
+  [metadata](../plugin-api/getting-started.md#metadata-comments) and starter `public/plugin_start.7z`.
 
 ## Files
 
@@ -33,10 +31,9 @@ Start with the module headers and export comments under `src/ts/plugins/`.
   orphan grants.
 - `src/ts/plugins/apiV3/runtime.ts` exposes `loadV3Runtime`, `loadedV3Runtime`, `registerV3Runtime`,
   `hasRunningV3Plugins` and permission wrappers. See `apiV3/providerMeta.ts` for `customV3ProviderMetaStore`.
-- `src/ts/plugins/apiV3/permissionIdentity.ts` defines `pluginPermissions`, `permissionTimeKeys`,
-  `cleanPluginPermissionGrants` and `textInQuestion`, which a name that a plugin chose passes before a question shows it
-  in quotes. Name the plugin itself there with `pluginInQuestion`: as the list of plugins does, and with its internal
-  name where another plugin's name is like it. `src/ts/plugins/apiV3/permissionStore.ts` owns grants,
+- `src/ts/plugins/apiV3/permissionIdentity.ts` defines `pluginPermissions`, `permissionTimeKeys` and
+  `cleanPluginPermissionGrants`. Quote plugin-supplied names through `textInQuestion`. Use `pluginInQuestion` for the
+  plugin itself so similar names include the internal name. `src/ts/plugins/apiV3/permissionStore.ts` owns grants,
   `allowPluginPrivateNetwork`, `setAllowPluginPrivateNetwork` and `onPluginPrivateNetworkChange`.
 - `src/ts/plugins/pluginHooks.ts` holds live `pluginHooks`, `clearPluginHooks`, `customProviderStore` and `jobHooks`.
   `src/ts/plugins/jobChatInstances.ts` connects `src/ts/process/serverCommands.ts` to
@@ -74,29 +71,27 @@ Start with the module headers and export comments under `src/ts/plugins/`.
 
 ### Load and reset
 
-- `checkPluginUpdate` caches up to 128 version headers by name, URL and installed version. Current versions expire after
-  a minute. Failures retry on remount. Hot reload shares a poller across picks of one file.
-- After confirmation `PluginSettings.svelte` checks the row by name and `recordValueIdentity`, then passes the captured
-  name, script, URL and identity to `updatePlugin`. The update checks the row, position and source again after download
-  and permission review.
-- `importPlugin` requires `//@api` to include `3.0`. It compiles selected `.ts` files and imports marked `isTypescript`
-  before review or save, stopping on compile error. URL updates pass the downloaded text as JavaScript. For a disabled
-  installed row or plugins-off safe boot, TypeScript imports save `scriptLanguage: "typescript"` source for
-  `executePluginV3` to compile at startup. [Upstream export](backup-sync-hub.md#upstream-database-export) uses the same
-  transform.
-- After review `importPlugin` preserves the installed enabled state and compatible argument values. A failed, discarded
-  or timed-out save skips `loadPlugins`. A timeout with the script still in the mirror reports a pending save.
-- A plugin's `installPlugin` calls `handlePluginInstallViaPlugin` to return confirmed new or changed API 3.0 entries.
-  Saving requires a separate [database write](plugin-data-access.md#writes).
-- `bootstrap.ts:loadData` captures main guest startup inside `loadPluginsForBoot`'s reload chain (`captureBootGuests`).
-  `loadPlugins` alone waits only for installation. `safeBootOff("plugins")` skips loading, reporting and reload
-  listeners while allowing edits. See [safe boot](app-shell.md#safe-boot).
-- Each local load replaces all instances, superseding even a pending permission-reset reload. `applyPluginLoad` calls
-  `clearPluginHooks` before `loadV3Plugins`. Replacers rely on per-instance unload. With no requested or running plugin
-  it skips the hook reset and runtime import.
-- A failed `executePluginV3` sandbox start drains only that attempt's registrations. `onUnload` ignores non-functions
-  with a warning. `callInstanceUnloadCallbacks` logs throws and continues in order.
-- Remote host sends, late listener replay and takeover hold generation plugin work while awaiting `pluginsStarted` (main
+- `checkPluginUpdate` caches 128 headers by name, URL and version. Current versions expire after a minute. Failures
+  retry on remount. Hot reload shares a poller per file.
+- After confirmation, `PluginSettings.svelte` rechecks name and `recordValueIdentity`. `updatePlugin` rechecks the
+  captured row, position, script and URL after download and permission review.
+- `importPlugin` requires `3.0` in `//@api`. Compile selected `.ts` and `isTypescript` imports before review or save.
+  Stop on error. Disabled rows and plugins-off safe boot retain `scriptLanguage: "typescript"` source for
+  `executePluginV3` at startup. [Upstream export](backup-sync-hub.md#upstream-database-export) shares the transform. URL
+  updates treat downloads as JavaScript.
+- Preserve installed enabled state and compatible arguments. Failed, discarded or timed-out saves skip `loadPlugins`. A
+  timeout with the script still mirrored reports a pending save.
+- `installPlugin` obtains confirmed new or changed API 3.0 entries via `handlePluginInstallViaPlugin`. Saving takes a
+  separate [database write](plugin-data-access.md#writes).
+- `bootstrap.ts:loadData` captures main guest startup in `loadPluginsForBoot` (`captureBootGuests`). `loadPlugins` waits
+  only for installation. [`safeBootOff("plugins")`](app-shell.md#safe-boot) skips loads, reporting and listeners but
+  allows edits.
+- Local loads replace all instances and supersede pending reset reloads. `applyPluginLoad` calls `clearPluginHooks`
+  before `loadV3Plugins`. Replacers rely on instance unload. With no requested or running plugin, skip reset and runtime
+  import.
+- Failed startup drains only that attempt's registrations. Invalid `onUnload` values warn. `callInstanceUnloadCallbacks`
+  logs throws and continues in order.
+- Remote sends, late listener replay and takeover hold generation plugin work while awaiting `pluginsStarted` (main
   instances), preventing deferred reload.
 
 ### Off on this device
@@ -202,16 +197,16 @@ replacers, script modes, body interceptors, `chatOutput`, providers and plugin M
 
 ### Deferred reload
 
-- Remote `plugins` writes, patches and conflict reloads (`onRemoteRecordApplied`) and other tabs' device edits
-  (`onDeviceListChangedElsewhere`) trigger `queueDeferredCheck` for a changed `loadSignature` or pending local load.
-  Resetting a running plugin's permissions or requesting host reload forces replacement even for a matching signature.
-- A Yes that a plugin can use only from a new start (`restartForMore`, `makeNewFrames`) restarts plugins once no plugin
-  window is open, because a restart empties it. A No restarts them at once.
-- `onPluginWorkChange` retries the `pluginWorkIdle` check, repeated inside the reload chain. It includes chat instances
-  through termination, but no sandbox of a plugin that has left the list: a question it has open must not hold up its
-  removal. Until the runtime loads, `plugins.svelte.ts` checks `anyLocalSend` and `generationPluginWorkActive`.
-- Host plugin reload (`reloadPluginsWhenIdle`) and page reload (`bootPluginLoadOutcome`) report `applied`, `failed` or
-  `pluginsOff` independently of guest startup. See [limitations](#limitations).
+- `onRemoteRecordApplied` and `onDeviceListChangedElsewhere` queue `queueDeferredCheck` for changed `loadSignature` or a
+  pending local load. A running plugin's permission reset or host reload forces replacement even with a matching
+  signature.
+- When a grant requires new frames (`restartForMore`, `makeNewFrames`), restart after plugin windows close to preserve
+  their contents. Denial restarts immediately.
+- `onPluginWorkChange` retries `pluginWorkIdle`, checked again inside the reload chain. Include chat instances through
+  termination. Exclude removed plugins so unanswered questions cannot block removal. Before runtime load check
+  `anyLocalSend` and `generationPluginWorkActive`.
+- `reloadPluginsWhenIdle` and `bootPluginLoadOutcome` report `applied`, `failed` or `pluginsOff` independently of guest
+  startup. See [limitations](#limitations).
 
 ### Activity by plugin
 
@@ -223,33 +218,28 @@ replacers, script modes, body interceptors, `chatOutput`, providers and plugin M
 
 ### Permission list
 
-- `reviewPluginPermissions` opens `alertConfirmWithChecklist` from settings or import (except hot reload or
-  `skipPermissionReview`). The list includes the servers allowed or refused. Updates preselect prior grants. Declining
-  changes nothing and allows import, but ends older answers about a script that was not installed: the dialog says that
-  the plugin asks.
-- `setStandingPermissionGrants` writes changes, ends the plugin's kept refusals and bumps the reset count.
-  `PluginSettings.svelte` calls `loadPlugins` after a change or save error. Import reports save errors but can install
-  on an unchanged target.
-- `stillCurrent` checks replacement at confirmation. Each write attempt, including after conflict, rechecks target and
-  reset count (`StalePermissionListError`). `importPlugin` rechecks the installed script after review.
-- `executePluginV3` asks for `db` at the start of a script that names a hook registration and a database read
-  (`hookCalls`, `databaseReads`). The question holds nothing.
-- Live `pluginPermissions` changes queue `refreshPluginPermissions` with grant writes. Its 30 s read deadline begins
-  after sign-in. Timeout retains grants and frees the queue. `bootstrap.ts` retries up to three times, 5 s apart. Boot
-  migration and conflict reads are separate.
-- `setChatPanel` asks for `globalStyle` only for sanitized HTML containing HTML or SVG `style` elements. Denial strips
-  them before `DefaultChatScreen.svelte` mounts the panel. `chatPanelCalls` guards shared ids across consent or removal.
-- `closeFiles` closes files of other servers in panels and menu icons with `closeRemoteMedia`
-  (`src/ts/parser/remoteMedia.ts`), because an address can carry text. It asks beside (`askForFileServer`) and shows the
-  panel or icon again after a Yes, without a restart.
+- Settings and import open `alertConfirmWithChecklist` via `reviewPluginPermissions`, except hot reload and
+  `skipPermissionReview`. Include allowed and refused servers. Preselect prior grants on update. Declining allows
+  import. For a different incoming script, it also clears that script's older answers so it asks again.
+- `setStandingPermissionGrants` writes changes, clears refusals and bumps the reset count. `PluginSettings.svelte`
+  reloads on change or save error. Import reports errors but can install on an unchanged target.
+- `stillCurrent` checks replacement at confirmation. Each write, including conflict retries, rechecks target and reset
+  count (`StalePermissionListError`). Import checks the installed script again.
+- `executePluginV3` asks for `db` without blocking startup when a script names both `hookCalls` and `databaseReads`.
+- Live `pluginPermissions` changes queue `refreshPluginPermissions` with grant writes. The 30 s deadline starts after
+  sign-in. Timeout keeps grants and releases the queue. `bootstrap.ts` retries three times 5 s apart. Boot migration and
+  conflict reads are separate.
+- `setChatPanel` asks for `globalStyle` only for sanitized HTML containing HTML or SVG `style`. Denial strips those
+  elements before mount. `chatPanelCalls` guards shared ids across consent or removal.
+- `closeFiles` blocks remote panel and menu icon files with `closeRemoteMedia` (`src/ts/parser/remoteMedia.ts`).
+  `askForFileServer` requests consent and approval restores the panel or icon without restarting.
 
 ### Job owner presence
 
-- A worker can show another chat. Hooks keep job targets, while `getRootDocument` and device keys belong to the worker.
-  MCP excludes silent owners.
-- See [generation channels](server-generation.md#generation-channels) for ownership transfers and deadlines,
-  [handoff limits](server-generation.md#limitations) for delivery and [job callbacks](network-jobs.md#job-callbacks) for
-  `src/ts/network/jobChannel.ts` execution, viewer refusal and replay.
+A worker can show another chat. Hooks retain job targets, while `getRootDocument` and device keys belong to the worker.
+MCP excludes silent owners. See [transfer and deadlines](server-generation.md#generation-channels),
+[handoff limits](server-generation.md#limitations) and [callback replay](network-jobs.md#job-callbacks) in
+`src/ts/network/jobChannel.ts`.
 
 ## State
 
@@ -265,10 +255,9 @@ replacers, script modes, body interceptors, `chatOutput`, providers and plugin M
   - `allowLegacyUnsafeWrites` needs data-loss confirmation. `v3.svelte.ts` checks `pluginAllowsLegacyUnsafeWrites` for
     [data writes](plugin-data-access.md).
   - `neededForAuxRequests` gates [auxiliary requests](#off-on-this-device).
-- The server-owned `pluginPermissions` record is separate from settings and
-  [plugin storage](plugin-storage.md#plugin-storage). See `PluginPermissionGrants` in `shared/resources.ts` for
-  persisted keys, `permissionStore.ts` for invalidation and `getPluginPermission` for script identity, per-page answers
-  and pending checks.
+- The server stores `pluginPermissions` separately from settings and [plugin storage](plugin-storage.md#plugin-storage).
+  See `PluginPermissionGrants` in `shared/resources.ts`, `permissionStore.ts` for invalidation and `getPluginPermission`
+  for script identity, page answers and pending checks.
 - A No is kept in `PluginPermissionGrants.refused` until a new script, a reset or a saved permission list. Escape is not
   saved: `declinedQuestions` in `v3.svelte.ts` keeps it for the page load, across plugin reloads.
 - An open question holds a hook for `HOOK_QUESTION_MS` at most, and the plugin's own code and providers until the answer
@@ -303,84 +292,70 @@ replacers, script modes, body interceptors, `chatOutput`, providers and plugin M
 - Import `v3.svelte.ts` dynamically or through `runtime.ts`. Permission review/reset, imports and
   `prepareHostCompletionHold` can load it on demand. Keep provider metadata and permission names in `providerMeta.ts`
   and `permissionIdentity.ts`. Module load calls `registerV3Runtime`.
-- Run `pluginLoadsHere` entries in `SandboxHost` iframes. Only a main instance with `mainDom` can access
-  `getRootDocument` (`SafeDocument`).
-- Keep plugin code and the guest prelude (the developer-mode recorder) out of the srcdoc's markup. `SandboxHost.run`
-  writes them as escaped string literals (`inlineScriptString`). `runGuestCode` runs them from script elements it
-  creates with the CSP nonce. So `</script>` in the code or in a plugin name cannot end the script, and the policy needs
-  no `'unsafe-eval'`.
-- Every srcdoc script element gives up its nonce and leaves the document as it starts, before any plugin token runs. A
-  browser throws nothing for a script it cannot parse, so `runGuestCode` checks that the runner exists and reports the
-  failed start.
-- The nonce is no secret: a policy violation event and the text of an `EvalError` quote it, and `import()` inherits it.
-  Reading it lets a plugin run text as code, which `import()` of a `blob:` allows anyway. Code from other servers is
-  kept out by the second policy, which knows no nonce. A script must pass both, so do not merge them.
-- `SandboxHost.run` terminates when a second document has loaded in the frame, since that page would answer as the
-  plugin. `onDocumentReplaced` then unloads the plugin's main and chat instances until the next plugin load, with a
-  console warning. A page that never finishes loading, or its calls before that, are not noticed.
+- Run `pluginLoadsHere` entries in `SandboxHost` iframes. Only main instances with `mainDom` get `getRootDocument`
+  (`SafeDocument`).
+- `SandboxHost.run` escapes guest code and the recorder prelude with `inlineScriptString` so `</script>` in code or
+  names cannot close markup. `runGuestCode` uses nonce-bearing script elements without `'unsafe-eval'`. Remove nonces
+  and elements before plugin execution. Check runner creation explicitly because parse failures can be silent.
+- Keep both CSP policies in `SandboxHost`. Violations or `EvalError` can reveal the nonce, and `import()` inherits it.
+  Only the separate nonce-free code policy enforces allowed servers.
+- A second loaded document could impersonate the plugin. `SandboxHost.run` terminates it and `onDocumentReplaced` warns
+  and unloads main and chat instances until reload. Calls before load, including pages that never finish, escape this
+  check.
 - See `factory.ts` for RPC boundaries, `RELEASE_INSTANCE`, `RELEASE_CALLBACK` and teardown. Preserve an own `__proto__`
   as data. Capture `hostCallSignal` on synchronous host entry as in `nativeFetch` for call and stream cleanup.
 - `createInlay` returns `null` during read-only transforms, without periodic `inlay` consent (shared with `readInlay`),
   or on abort or unload before the write starts. It passes the signal and `unloading` check to
   [`createInlayFromData`](chat-pipeline.md#inlays), which throws without storing if interrupted before dispatch.
-- `risuFetch` and `nativeFetch` require normalized host checks (`assertPluginUrlAllowed`), HTTP(S), per-host consent
-  (silent for chat instances) and `allowPluginPrivateNetwork()` for `isRestrictedNetworkUrl` targets. `risuFetch` sets
-  `pluginFetch: true` on `globalFetch` for `/proxy2` [proxy checks](self-host-server.md#proxy-routes).
-- `risuFetch` and `nativeFetch` default to the host-call signal, so terminating the sandbox aborts them. Both call
-  `assertFetchMayStart` on entry and after each await. It refuses once the sandbox is terminated or the instance is
-  unloading, its own `onUnload` callbacks included. The guest sees only the error's message, because RPC answers carry
-  no error name.
+- Both [fetch adapters](network-jobs.md#plugin-fetch-boundary) require normalized HTTP(S) hosts
+  (`assertPluginUrlAllowed`), per-host consent (silent in chat instances) and `allowPluginPrivateNetwork()` for
+  `isRestrictedNetworkUrl`. `assertFetchMayStart` checks entry and every await, including `onUnload`. RPC carries only
+  the error message.
 - Give new UI and hooks `addPluginUnloadCallback` cleanup. Check `refuseRegistration` at entry and after consent so
   unloaded instances cannot register. Sanitize external HTML and URLs. A hook into messages or speech goes through
   `permittedHook`, which asks for `replacer` and drops a hook removed meanwhile.
 - `setDatabase`, `setDatabaseLite`, `setChar`, `setCharacter`, `setCharacterToIndex` and `setChatToIndex` require
   `dbWrite` (`periodically`). `refuseDbWrite` follows `refuseTransformWrite`, before validation, loading or install
   prompts. Refusal warns and writes nothing.
-- Before awaiting consent capture context, settings write scope, target ids, owner tokens, read baselines and hook
-  `chatPage` match. Route checks through `permission` for the
-  [chat role](plugin-chat-instances.md#what-a-chat-instance-sees).
-- During transform continuations refuse writes to character, chat, settings and asset data without throwing. **Plugin
-  storage and the plugin's own arguments stay writable.** `hasReadOnlyContext` checks every active context of the
-  instance before any await. An overlapping job callback inherits the refusal even when it supplies the innermost
-  target. See [results and exclusions](../plugin-api/hooks.md#read-only-transform-continuations) and
+- Before consent capture context, settings scope, target ids, owner tokens, read baselines and hook `chatPage` match.
+  Use `permission` for the [chat role](plugin-chat-instances.md#what-a-chat-instance-sees).
+- Before awaiting, `hasReadOnlyContext` checks all active contexts. During transforms, even overlapping job callbacks
+  must refuse character, chat, settings and asset writes without throwing. **Plugin storage and own arguments remain
+  writable.** See [exclusions](../plugin-api/hooks.md#read-only-transform-continuations) and
   [rendering limits](cbs-rendering/transforms.md#limitations).
-- Capture `targetContext` synchronously after any transform-write refusal. It adds a chat instance's fixed target to
+- After the refusal check capture `targetContext` synchronously. It adds a chat instance's fixed target to
   `currentContext`'s live hook lookup.
 - `changeColorScheme` preserves the active scheme and stored name on unknown input.
-- `SafeElement` listeners use element propagation. `SafeDocument` uses `document`. Removal by id and `loadV3Plugins`
-  teardown use the saved target, type and options. See `SafeElement.addEventListener` for shared ids and `once`.
+- `SafeElement` listeners follow element propagation. `SafeDocument` uses `document`. Use saved target, type and options
+  on removal by id or `loadV3Plugins` teardown. See `SafeElement.addEventListener` for shared ids and `once`.
   `SafeMutationObserver` registers cleanup on observation and drops it on disconnect.
-- Call a guest callback whose result the host ignores (DOM and plugin-channel listeners) through `callGuestCallback`. It
-  logs a rejection that would otherwise open the app's error dialog.
-- While `terminalNoticeShown` is latched, filter plugin key events during capture and bubble through the acknowledgement
-  key release. The notice itself stops only bubbling. Plugins get key events after a short delay, so delivery checks the
-  notice again. Waiting events (`pendingKeyDeliveries`) are cancelled when their listener is removed and when
-  `loadV3Plugins` unloads the plugins.
-- `sendChat` captures `targetContext()` or selection and owner before consent, pins through load and dispatch, rejects
-  archived, deleted or replaced targets and returns a boolean on resolution.
-- Check `isChatBusy` and `channelCallbacksRunning` before and after loading, before append. Either rejects with "A chat
-  is already in progress". A nested send needs the callback's tab lane, still held after cancellation while the hook
-  runs. Without a callback, idle B can send while A sends, subject to shared flush (`GenerationBlockedError`), binding
-  and server refusals.
-- `sendChat` rejects `pluginmodel:::` ids. `runLLMModel` requires `allowPlugins: true` for Plugin format.
-- Files of a prompt go to a provider as data only. An address (`shared/openai.ts` `isFileAddress`) would be loaded by
-  the provider, so `runLLMModel` rejects it and the server's `requestChatDataMain` leaves it out of every request.
-- Before append, `sendChat` alerts and returns false on orphaned lore overrides, an incomplete binding
-  (`checkServerJobBinding`) or `localSendRefusal`.
+- Invoke DOM and plugin-channel listeners through `callGuestCallback` to log ignored rejections without opening the
+  global error dialog.
+- `terminalNoticeShown` filters plugin keys during capture, bubbling and delayed delivery through acknowledgement key
+  release. The notice stops only bubbling. Removing listeners or unloading plugins cancels `pendingKeyDeliveries`.
+- `sendChat` captures `targetContext()` or selection and owner before consent, pins through dispatch and rejects
+  archived, deleted or replaced targets. It resolves to a boolean. Before append, orphaned lore overrides, incomplete
+  binding (`checkServerJobBinding`) or `localSendRefusal` alert and return false.
+- Check `isChatBusy` and `channelCallbacksRunning` before and after loading. Either blocks append. Nested sends need the
+  tab lane held until hook settlement even after cancellation. Outside callbacks, another idle chat can send subject to
+  shared flush (`GenerationBlockedError`), binding and server checks.
+- `sendChat` rejects `pluginmodel:::` ids. Plugin format requires `allowPlugins: true` in `runLLMModel`. Send file data
+  only. `runLLMModel` rejects addresses (`shared/openai.ts` `isFileAddress`) and server `requestChatDataMain` omits
+  them.
 
 ## Recipes
 
-- Mark visible-text credential inputs `<TextInput secret>` or `alertInput(msg, undefined, undefined, { secret: true })`
-  for `isSecretKeyEvent`. Password fields already qualify.
-- Define host wrapper methods on the class or instance. `getInstanceMethod` in `factory.ts` rejects names inherited from
-  `Object.prototype` or `Function.prototype`.
-- To add a v3 API function, implement it in `v3.svelte.ts:makeRisuaiAPIV3`. Use flat methods plus `_getAliases` for
-  nested objects and `_getPropertiesForInitialization` for constants. Follow the
-  [chat instance rules](plugin-chat-instances.md#invariants), update `risuai.d.ts:RisuaiPluginAPI` and the
-  [author guide](../plugin-api/README.md#contents), then verify callbacks and errors with a real plugin.
+- Mark visible credentials with `<TextInput secret>` or `alertInput(msg, undefined, undefined, { secret: true })`.
+  Passwords already pass `isSecretKeyEvent`.
+- Define host methods on the class or instance. `factory.ts` rejects `Object.prototype` and `Function.prototype` methods
+  via `getInstanceMethod`.
+- Implement v3 functions in `v3.svelte.ts:makeRisuaiAPIV3`. Use `_getAliases` over flat methods for nesting and
+  `_getPropertiesForInitialization` for constants. Check [chat instances](plugin-chat-instances.md#invariants), update
+  `risuai.d.ts:RisuaiPluginAPI` and the [author guide](../plugin-api/README.md#contents), then verify callbacks and
+  errors with a real plugin.
 - Change [completion waits](#activity-by-plugin) in `shared/plugins.ts`, `PluginSettings.svelte` and `pluginQuiet.ts`.
-- Add metadata in `importPlugin`, `RisuPlugin` (`shared/plugins.ts`), `PluginSettings.svelte`, `risuai.d.ts` comments
-  and [Metadata Comments](../plugin-api/getting-started.md#metadata-comments).
+- Update [metadata](../plugin-api/getting-started.md#metadata-comments) in `importPlugin`, `RisuPlugin`,
+  `PluginSettings.svelte` and `risuai.d.ts`.
 
 ## Tests
 
@@ -389,25 +364,20 @@ replacers, script modes, body interceptors, `chatOutput`, providers and plugin M
 - See [plugin storage](plugin-storage.md#tests) and [MCP](mcp.md#tests). No `slow` tests.
 - `e2e/transformGolden.spec.ts` covers edit hooks, `e2e/settingsPages.spec.ts` the page and `e2e/pluginSandbox.spec.ts`
   isolation, detached reads and panel consent (happy-dom drops SVG `style`).
-- Most `apiV3/` tests drive the API through a `SandboxHost` stub (`vi.mock` of `./factory`). `v3.declarations.test.ts`
-  checks `risuai.d.ts` against guest methods, aliases and remote wrappers.
-- `guestBridge.test.ts` evaluates srcdoc over fake windows with stub logs and can connect both real RPC peers.
-- `src/ts/plugins/apiV3/tests/guestDocument.ts` is the fake iframe document of the `guestBridge`, `sandboxActivity` and
-  `databaseAccessRecorder` tests. An appended script runs there as in a browser under the CSP: only with the srcdoc's
-  nonce, synchronously, and with its errors kept from the caller.
-- `sandboxActivity.test.ts` simulates guest messages to a real `SandboxHost`.
-- `databaseAccessRecorder.test.ts` runs the developer `getDatabase` recorder in the srcdoc guest with fake timers.
+- Most `apiV3/` tests stub `SandboxHost` through `./factory`. `v3.declarations.test.ts` checks `risuai.d.ts` against
+  methods, aliases and wrappers.
+- `guestBridge.test.ts` connects RPC peers over fake windows and logs. `src/ts/plugins/apiV3/tests/guestDocument.ts`
+  executes nonce-bearing scripts synchronously and isolates errors for bridge, activity and recorder tests.
+- `sandboxActivity.test.ts` drives a real host with guest messages. `databaseAccessRecorder.test.ts` checks the guest
+  `getDatabase` recorder with fake timers.
 - `plugins.test.ts` covers imports and updates. `pluginDeferredReload.test.ts` and `pluginSafeBoot.test.ts` control
-  loader, idle state and safe boot. The former also checks withheld notices through replacement and sibling startup.
-- `devicePlugins.test.ts` mocks `plugins.svelte` and dispatches `storage` events. Callers use `createPluginLoaderMock`
-  in `src/ts/plugins/tests/pluginsMock.ts`. `Suggestion.svelte.test.ts` covers the refusal line.
-- `pluginWorkIdle.test.ts` controls sandbox idleness with a real job channel, including `pluginBusy` and
-  `onPluginActivity`.
-- `pluginQuiet.test.ts` times `waitForPluginsQuiet` with fake timers. `shared/plugins.test.ts` checks
-  `pluginCompletionQuietMs`.
+  loader, idle state and safe boot, including withheld notices across replacement and sibling startup.
+- `devicePlugins.test.ts` mocks `plugins.svelte` and dispatches storage events. Use `createPluginLoaderMock` in
+  `src/ts/plugins/tests/pluginsMock.ts`. `Suggestion.svelte.test.ts` covers refusal.
+- `pluginWorkIdle.test.ts` controls sandbox activity with a real job channel. `pluginQuiet.test.ts` uses fake timers.
+  `shared/plugins.test.ts` checks `pluginCompletionQuietMs`.
 - `permissionStore.test.ts` uses `FakeResourceServer`. `pluginFetchSecurity.test.ts` covers host consent, restricted
-  networks, silent denial, `pluginFetch` and the servers in saved styles. `hostApiRouting.test.ts` checks `getArg` and
-  `setArg` isolation.
+  networks, silent denial, `pluginFetch` and saved styles. `hostApiRouting.test.ts` checks argument isolation.
 - [Browser probes](playwright-harness.md#check-and-measurement-scripts) outside the gate include
   `util/playwright/checkJobProtocol.mjs` (v3 provider) and `checkJobHandoff.mjs` (two tabs, newly hidden worker).
 - Not tested end to end are the `hotReloadPluginFiles` picker and polling loop, and hooks waiting on timers after
@@ -439,11 +409,9 @@ replacers, script modes, body interceptors, `chatOutput`, providers and plugin M
 - `mainDom` consent allows whole-document reads and changes through `getRootDocument`. Plugin key listeners filter
   password and `data-plugin-secret` fields. `nativeFetch` allows custom headers for providers' own API keys. Owner
   decision, 2026-11-10, known-issues review.
-- The permissions leave ways out open. A plugin can start a download from a web address, or send its own frame to one:
-  the host ends that plugin, but the request has left. In Chrome `<link rel="prerender">` sends a request that no policy
-  covers. Nor are name lookups and WebRTC covered. An allowed server receives whatever the plugin sends. A plugin with
-  `replacer` writes the provider's request (`registerBodyIntercepter`), which can name an address for it to load.
-  `language.pluginPermissionLimits` tells the person.
+- Permissions cannot prevent data leaving via downloads, frame navigation before termination, Chrome prerender links,
+  name resolution or WebRTC. Allowed servers receive whatever a plugin sends. A `replacer` can specify addresses in the
+  provider body (`registerBodyIntercepter`). See `language.pluginPermissionLimits`.
 - A plugin with `dbWrite` can fill text into addresses of servers that Custom CSS or Chat HTML name already, and of the
   font servers that are [free there](plugin-data-access.md#writes).
 - `nativeFetch` uses `fetchNative` (userscript when available, else direct fetch) with client URL checks and per-host

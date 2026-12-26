@@ -2,14 +2,12 @@
 
 ## Scope
 
-Start at `shared/chatMemory.ts` for explicit per-chat memory settings, `server/src/prompt/memory/` for HypaMemory V3 and
-background tasks, or `server/src/prompt/runner.ts` for trim and gap questions. This guide also covers the rate limiter,
-tab summaries, HypaV3 editor and progress overlay.
+For per-chat settings start at `shared/chatMemory.ts`. HypaV3 and background tasks live in `server/src/prompt/memory/`,
+trim and gap questions in `server/src/prompt/runner.ts`. This guide also covers the rate limiter, editor and progress
+overlay.
 
-See [embeddings](embeddings.md) for vector caches and local Transformers.js models,
-[structured-memory](structured-memory/README.md) for `structuredMemory`,
-[server generation](server-generation.md#prompt-job-execution) for the surrounding job and
-[settings](settings-i18n.md#pages) for UI placement.
+See [embeddings](embeddings.md), [Structured Memory](structured-memory/README.md),
+[generation](server-generation.md#prompt-job-execution) and [settings](settings-i18n.md#pages).
 
 ## Files
 
@@ -19,8 +17,8 @@ See [embeddings](embeddings.md) for vector caches and local Transformers.js mode
   `executeHypaV3Plan`, `selectHypaV3`, `forecastHypaV3`, `warmHypaV3Vectors`). `server/src/prompt/memory/host.ts` owns
   `MemoryHost`; `server/src/prompt/memory/storedAlgorithm.ts` reads `chat.memoryMode` directly via
   `storedMemoryAlgorithm`.
-- `shared/legacyHypa.ts` handles preserved legacy HypaMemory checkpoints, branch trimming and expansion for chat exports
-  and compatible database exports.
+- `shared/legacyHypa.ts` handles preserved HypaMemory checkpoints, branch trimming and expansion for chat and compatible
+  database exports.
 - `shared/memory.ts`: shared `HypaV2Data` / `HypaV3Data` shapes, `summaryMessages`, `summaryKey` and the HypaV3 job and
   task merge helpers (`mergeHypaV3Write`, `mergeHypaV3SelectionWrite`).
 - `src/ts/process/memory/hypav3.ts` exports `summarize` (`SummarizeContext`), `getCurrentHypaV3Preset` and
@@ -40,35 +38,32 @@ See [embeddings](embeddings.md) for vector caches and local Transformers.js mode
 
 ### UI
 
-- `src/lib/SideBars/ChatMemoryPanel.svelte` reads the chat-list entry, including for unloaded chats. Both
-  `OpenChatPanel.svelte` and `ChatBindingDialog.svelte` mount it. Its mode picker offers `Not set`, `HypaV3` and
-  `Structured Memory`, highlighting an unset mode when memory is enabled. Its preset and connection pickers keep deleted
-  ids visible until changed. `src/ts/storage/chatMemory.svelte.ts` supplies `chatMemorySettings`, the `setChatMemory*`
-  writers and `initialChatMemory`.
+- `src/lib/SideBars/ChatMemoryPanel.svelte` reads chat-list entries, including unloaded chats, and is mounted by
+  `OpenChatPanel.svelte` and `ChatBindingDialog.svelte`. Its mode picker offers `Not set`, `HypaV3` and
+  `Structured Memory`. The picker highlights unset mode when memory is enabled. Preset and connection pickers retain
+  deleted ids until changed. `src/ts/storage/chatMemory.svelte.ts` supplies `chatMemorySettings`, `setChatMemory*` and
+  `initialChatMemory`.
 - `src/lib/Setting/Pages/MemorySettings.svelte`: shared HypaV3 and Structured Memory preset, budget and algorithm
   controls, embedding model (`hypaModel`) and `supaMemoryKey`, plus the open chat's Plugin-model warning. See
   [settings](settings-i18n.md#state) for preset targeting.
-- `src/lib/Others/HypaV3Modal.svelte` and its `src/lib/Others/HypaV3Modal/` children edit a synced `hypaV3Data` copy.
-  The modal shares the Structured Memory panel's whole-transcript gate (`memoryTranscriptGate`,
-  [the memory panel](structured-memory/panel.md#the-memory-panel)): orphan marks, reroll, a connected message's contents
-  and translation, and the next summarization target wait for `transcriptComplete` (an expanded connected message shows
-  a loading status until then). See [memory writes](#memory-writes) and the comments on `memoryWriteFence` and
-  `resolveBulkTargets`.
-- Text typed in a summary waits in its row (`modal-summary-item.svelte`). `commitSummaryText` writes it once, 300 ms
-  after the last keystroke or earlier when the field is left, the modal is clicked or closed, another chat is selected
-  or the page is left. It goes to the chat it was typed in, never to a trashed chat or over another writer's change the
-  copy has not taken. The saving effect writes the copy's other edits.
-- Selecting another chat ends a bulk re-summary. Its request is aborted and its spinner, result and failure alert go.
-- `HypaV3Modal.svelte` still offers `HypaV2 → HypaV3` conversion (`convertHypaV2ToV3`) when stored `hypaV2Data` exists
-  and `hypaV3Data.summaries` is empty.
-- The modal shows missing data and missing or malformed `summaries` and `chatMemos` lists as empty without saving on
-  open. Search temporarily reveals a filtered match and expands connected messages for an ID match. Covered IDs use
-  [the message index](chat-store.md#by-id-ops). On an external update, `reuseRows` keeps matching rows mounted unless
-  they show a translation. The new copy still has fresh summary objects for delete confirmations and bulk actions.
-- The modal holds reroll previews by summary (`rerolls`), so a filter or an external update keeps them. Reroll status
-  text stays read-only. Only a successful preview can be edited, translated or applied to the summary. A preview ends
-  with its summary, its chat or the modal, and when another writer changes the summary's text. Edited text then moves to
-  the [unsaved editor drafts](ui-theming.md#editor-drafts).
+- `src/lib/Others/HypaV3Modal.svelte` and its `src/lib/Others/HypaV3Modal/` children edit a synced `hypaV3Data` copy. It
+  shares the Structured Memory panel's whole-transcript gate (`memoryTranscriptGate`,
+  [the memory panel](structured-memory/panel.md#the-memory-panel)): orphan marks, reroll, connected message content and
+  translation, and the next summarization target wait for `transcriptComplete`. Expanded messages show loading until
+  then. See [memory writes](#memory-writes) and the comments on `memoryWriteFence` and `resolveBulkTargets`.
+- Text typed in a summary waits in its row (`modal-summary-item.svelte`). `commitSummaryText` writes once, 300 ms after
+  the last keystroke or on blur, modal click/close, chat switch or page leave. It targets the original chat, skips trash
+  and preserves unseen remote edits. The saving effect writes other edits.
+- Chat switch aborts bulk re-summary, clearing status.
+- `HypaV3Modal.svelte` offers `HypaV2 → HypaV3` conversion (`convertHypaV2ToV3`) when `hypaV2Data` exists and
+  `hypaV3Data.summaries` is empty.
+- Missing or malformed `summaries` and `chatMemos` lists render empty without saving on open. Search reveals filtered
+  matches and expands connected messages for ID matches. Covered IDs use [the message index](chat-store.md#by-id-ops).
+  On external updates, `reuseRows` keeps untranslated rows mounted, with fresh summary objects for delete confirmations
+  and bulk actions.
+- Reroll previews are keyed by summary (`rerolls`) and survive filters and external updates. Status stays read-only.
+  Only successful previews can be edited, translated or applied. They end with the summary, chat or modal, or when a
+  writer changes the summary text. Edited text moves to [unsaved editor drafts](ui-theming.md#editor-drafts).
 - `src/lib/Others/HypaV3Modal/taskStatusLine.ts` formats task status and `memoryTaskActionNotice`. The modal calls
   `startMemoryTask` and `cancelMemoryTask` in `src/ts/process/memoryTasks.svelte.ts`; `showMemoryTaskResult` handles
   their answers. `ContextMeter.svelte` and `StructuredMemoryPanel.svelte` also call `cancelMemoryTask` for live tasks.
