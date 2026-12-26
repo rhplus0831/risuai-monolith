@@ -10,7 +10,7 @@ import {
 } from "../../../shared/chatValidation.ts";
 import { firstOverridePerId } from "../../../shared/lore/overrides.ts";
 import { dropInvalidTranslation, isMessageTranslation } from "../../../shared/translation/messageTranslation.ts";
-import { isValidResourceId, ResourceValidationError } from "./resourceStore.ts";
+import { isValidResourceId, ResourceValidationError } from "./storePrimitives.ts";
 
 /**
  * Pure normalizers for chats. Minimum shapes only, as for the plain record kinds: the client

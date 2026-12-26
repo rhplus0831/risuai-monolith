@@ -26,7 +26,6 @@ import type { Chat, Message } from "../../../shared/database.ts";
 import { MEMORY_RECORD_KINDS } from "../../../shared/structuredMemory.ts";
 import { isPlainObject } from "../../../shared/valueKinds.ts";
 import { normalizeChatMeta, normalizeMessage } from "./chats.ts";
-import { COUNT_USER_TURNS_SQL, STAGED_CHAT_SEQS } from "./chatStore.ts";
 import { cutRowPages } from "./contentPages.ts";
 import {
     checkMemoryRow,
@@ -36,6 +35,7 @@ import {
     type MemoryRowTexts,
 } from "./memoryStore.ts";
 import {
+    COUNT_USER_TURNS_SQL,
     isValidResourceId,
     nextRevision,
     ResourceConflictError,
@@ -43,7 +43,8 @@ import {
     serialize,
     snapshotRows,
     snapshotTableGroup,
-} from "./resourceStore.ts";
+    STAGED_CHAT_SEQS,
+} from "./storePrimitives.ts";
 
 /**
  * Checkpoints belong to a chat incarnation; deleting it cascades to checkpoints, refs, and policy.
@@ -399,7 +400,7 @@ export function createCheckpointTables(
          * the chat. Missing chat: null. Counts come from SQL and pages from the stored row texts; only
          * the two preview message rows are parsed, with metadata parsed once for the preview and
          * captured field pages. Other message rows are selected and hashed as stored text, and the
-         * user-turn count uses messages_role (`data/chatStore.ts` COUNT_USER_TURNS_SQL).
+         * user-turn count uses messages_role (`data/storePrimitives.ts` COUNT_USER_TURNS_SQL).
          * A memory chunk encodes its rows' texts as JSON strings, so
          * its size counts the escaping too.
          */

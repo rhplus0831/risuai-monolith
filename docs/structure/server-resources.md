@@ -11,6 +11,10 @@ versions and their routes. For record shapes see [persistence](persistence.md), 
 
 ### Store and chats
 
+- `server/src/data/storePrimitives.ts` holds shared store errors (`ResourceValidationError`, `ResourceConflictError`),
+  validators (`isValidResourceId`, `nextRevision`), JSON serialization (`serialize`, `MAX_JSON_DEPTH`), snapshot-walk
+  helpers (`snapshotRows`, `snapshotTableGroup`) and chat SQL constants (`MESSAGE_ROLE_SQL`, `COUNT_USER_TURNS_SQL`,
+  `STAGED_CHAT_SEQS`), re-exported by `resourceStore.ts` and `chatStore.ts`.
 - `server/src/data/resourceStore.ts` opens SQLite (`createResourceStore`, `normalizationStamp`). `ResourceStore` owns
   reads (`readRefs`, `readRefsWithinBudget`, `listRevisions`), writes (`applyChanges`, `deletePluginAndOwnedStorage`,
   `dataHealth`), invalidation (`onChatInvalidated`) and install (`replaceAll`). Snapshots use `walkSnapshotFile`,
@@ -399,7 +403,7 @@ default. `RISU_SQLITE_SYNCHRONOUS=normal` changes only this connection on slow l
 ### Focused checks
 
 - Store, chats and checkpoints
-  `pnpm --silent test:agent server/src/tests/{resourceStore,normalizationPass,chats,chatStore*,chatPatch,chatSourceGeneration,chatSummaries,chatCheckpoint*,sqliteSynchronous,rerollRecovery}.test.ts`.
+  `pnpm --silent test:agent server/src/tests/{storePrimitives,resourceStore,normalizationPass,chats,chatStore*,chatPatch,chatSourceGeneration,chatSummaries,chatCheckpoint*,sqliteSynchronous,rerollRecovery}.test.ts`.
 - Routes and patches
   `pnpm --silent test:agent server/src/tests/{resources*,resourceCompression,resourcePatchParts,recordPatchText,auxiliarySecrets,messageSearch,chatWindowEfficiency}.test.ts`.
   Use `--all` for the [slow](test-harness.md#slow-test-table) production cache budget in `resourcePatchParts.test.ts`.
@@ -449,7 +453,7 @@ default. `RISU_SQLITE_SYNCHRONOUS=normal` changes only this connection on slow l
 - `store.dataHealth` removes orphan chats with SQL inside `store.transaction`. Its `deletedChat` hook records the feed
   ref and invalidation and clears the chat caches. Removal skips `beforeChatLoss`
   ([chat history](chat-history.md#before-a-loss), [data health](self-host-server.md#data-health)).
-- The HTTP body cap bounds input before `resourceStore.ts` `serialize`. In-process callers can spend more work before
+- The HTTP body cap bounds input before `storePrimitives.ts` `serialize`. In-process callers can spend more work before
   depth validation refuses their data.
 - The running-server identity in the [normalization stamp](#store-open-and-normalization) comes from
   `resolveNormalizationIdentity` ([build info](build-test-platforms.md)). Injected kinds disable the scan skip in

@@ -70,14 +70,19 @@ import {
     normalizeMessageList,
 } from "./chats.ts";
 import {
+    COUNT_USER_TURNS_SQL,
     isValidResourceId,
+    MESSAGE_ROLE_SQL,
     nextRevision,
     NOT_A_RESOURCE_DATABASE,
     ResourceValidationError,
     serialize,
     snapshotRows,
     snapshotTableGroup,
-} from "./resourceStore.ts";
+    STAGED_CHAT_SEQS,
+} from "./storePrimitives.ts";
+
+export { COUNT_USER_TURNS_SQL, STAGED_CHAT_SEQS };
 
 /**
  * Chat identities and revisions (`chats`), metadata (`chatMetadata`), one row per message (`messages`,
@@ -416,12 +421,6 @@ const MEMORY_CHAPTERS_SQL = `
 `;
 
 /**
- * A message's role as `messages_role` indexes it. A query reaches that index only through this exact
- * expression, so every statement that counts by role builds on this text.
- */
-const MESSAGE_ROLE_SQL = "json_extract(data, '$.role')";
-
-/**
  * Lets a count by role read no message row. Created when missing (`openChatSchema`), not part of the
  * snapshot layout (`CHAT_TABLE_COLUMNS`); SQLite maintains it on every write of a message's `data`.
  */
@@ -465,9 +464,6 @@ const MEMORY_ROUND_INDEXES_SQL = `
  * writer too, so a staged file has the live schema.
  */
 export const CHAT_OPEN_SCHEMA_SQL = `${CHAT_GROUP_TABLE_SQL}${CHAT_MEMORY_WRITES_SQL}${CHAT_SUMMARY_TABLE_SQL}${MEMORY_TABLES_SQL}${MEMORY_REBUILD_TABLES_SQL}${MEMORY_EVENT_SOURCES_SQL}${MEMORY_CHAPTERS_SQL}${MESSAGE_ROLE_INDEX_SQL}${MESSAGE_CHECKPOINT_INDEX_SQL}${CHAT_TRASH_INDEXES_SQL}${MEMORY_ROUND_INDEXES_SQL}`;
-
-/** A chat's user messages, answered from `messages_role` alone: no message row is read. */
-export const COUNT_USER_TURNS_SQL = `SELECT COUNT(*) AS count FROM messages WHERE chatSeq = ? AND ${MESSAGE_ROLE_SQL} = 'user'`;
 
 const UPSERT_CHAT_SUMMARY_SQL =
     "INSERT INTO chatSummaries (chatSeq, revision, text) VALUES (?, ?, ?) " +
@@ -5638,9 +5634,6 @@ export function createChatStagingSink(db: DatabaseSync): ChatSnapshotSink {
         },
     };
 }
-
-/** A staged chat's live seq while an install runs: from `copyStagedChats` until the install drops it. */
-export const STAGED_CHAT_SEQS = "temp.stagedChatSeqs";
 
 /**
  * Copies the staged chat tables into the emptied live ones inside the caller's transaction, with the

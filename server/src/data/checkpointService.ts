@@ -161,7 +161,7 @@ export function createCheckpointService({
     return {
         /**
          * Called through `server/src/app.ts` by `server/src/jobs/generationJobs.ts` only after a final done.
-         * The policy threshold uses store.countUserTurns (`data/chatStore.ts` COUNT_USER_TURNS_SQL,
+         * The policy threshold uses store.countUserTurns (`data/storePrimitives.ts` COUNT_USER_TURNS_SQL,
          * messages_role), so a chat not due for a checkpoint reads no message row. A count below
          * lastAutoTurns resets the
          * baseline; an absent baseline saves immediately. Capture, policy update and pruning commit

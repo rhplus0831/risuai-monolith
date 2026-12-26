@@ -9,7 +9,8 @@ import {
 } from "../../../shared/dataHealth.ts";
 import { RESOURCE_KIND, SINGLETON_RESOURCE_ID } from "../../../shared/resources.ts";
 import { characterOrder, characterTrashTimes, chatOrder } from "./dataHealthOrders.ts";
-import { nextRevision, ResourceValidationError, type ResourceStore } from "./resourceStore.ts";
+import type { ResourceStore } from "./resourceStore.ts";
+import { nextRevision, ResourceValidationError } from "./storePrimitives.ts";
 import { MaintenanceError, type MaintenanceGate, type SnapshotManager } from "./snapshots.ts";
 
 type ChatRow = { seq: number; characterId: string; id: string };

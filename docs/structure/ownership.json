@@ -375,7 +375,7 @@
     { "match": "server/src/tests/{translate{,.?*}.test,translateHarness}.ts", "guide": "translation" },
     { "match": "server/src/tests/chatHistory{*.test,Fixtures}.ts", "guide": "chat-history" },
     {
-      "match": "server/src/tests/{{auxiliarySecrets,characterTrash,characterTrashPurge,characterVersions,chatCheckpoint*,chatPatch,chats,chatSourceGeneration,chatStore{,.?*},chatSummaries,chatTrash,chatTrashPurge,chatWindowEfficiency,kinds,messageSearch,normalizationPass,normalizeCharacters,normalizeCollections,normalizeModules,normalizeSections,recordPatchText,rerollRecovery,resource*,sqliteSynchronous}.test,chatStoreHarness,chatDeletion}.ts",
+      "match": "server/src/tests/{{auxiliarySecrets,characterTrash,characterTrashPurge,characterVersions,chatCheckpoint*,chatPatch,chats,chatSourceGeneration,chatStore{,.?*},chatSummaries,chatTrash,chatTrashPurge,chatWindowEfficiency,kinds,messageSearch,normalizationPass,normalizeCharacters,normalizeCollections,normalizeModules,normalizeSections,recordPatchText,rerollRecovery,resource*,sqliteSynchronous,storePrimitives}.test,chatStoreHarness,chatDeletion}.ts",
       "guide": "server-resources"
     },
     {
@@ -1044,7 +1044,7 @@
       "guide": "chat-history"
     },
     {
-      "match": "server/src/data/{chats,kinds,checkpointStore,checkpointService,contentPages,normalize/characterVersions}.ts",
+      "match": "server/src/data/{storePrimitives,chats,kinds,checkpointStore,checkpointService,contentPages,normalize/characterVersions}.ts",
       "guide": "server-resources"
     },
     {

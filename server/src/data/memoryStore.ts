@@ -57,7 +57,6 @@ import type {
     StructuredMemoryTrashPruneAnswer,
 } from "../../../shared/structuredMemory.ts";
 import { isPlainObject } from "../../../shared/valueKinds.ts";
-import { STAGED_CHAT_SEQS } from "./chatStore.ts";
 import {
     isValidResourceId,
     nextRevision,
@@ -66,7 +65,8 @@ import {
     serialize,
     snapshotRows,
     snapshotTableGroup,
-} from "./resourceStore.ts";
+    STAGED_CHAT_SEQS,
+} from "./storePrimitives.ts";
 
 /**
  * Structured memory's tables in the resource database (`MEMORY_TABLES_SQL` in

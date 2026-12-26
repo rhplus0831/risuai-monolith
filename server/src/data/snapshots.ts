@@ -7,7 +7,8 @@ import path from "node:path";
 import type { BackupSnapshotInfo } from "../../../shared/resources.ts";
 import { mkdirDurableSync, syncDir, syncDirSync, syncFile, writeFileDurable } from "./durableWrite.ts";
 import { ensureFreeSpace, InsufficientStorageError, liveDatabaseBytes, type DiskStatfs } from "../http/diskSpace.ts";
-import { ResourceValidationError, type ResourceStore } from "./resourceStore.ts";
+import type { ResourceStore } from "./resourceStore.ts";
+import { ResourceValidationError } from "./storePrimitives.ts";
 
 const DEFAULT_INTERVAL_MS = 10 * 60 * 1000;
 const DEFAULT_KEEP = 20;
