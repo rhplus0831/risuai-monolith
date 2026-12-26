@@ -5,17 +5,12 @@ import type { Message } from "../../../shared/database.ts";
 import type { SerializableHypaV3Data } from "../../../shared/memory.ts";
 import { MAX_READ_RESPONSE_BYTES } from "../../../shared/resources.ts";
 import {
-    MEMORY_EVENT_STATUSES,
-    MEMORY_FACT_VISIBILITIES,
     MEMORY_HEALTH_ROUND_BYTES,
-    MEMORY_PAGE_TYPES,
     MEMORY_RECORD_KINDS,
-    MEMORY_RUN_RESULTS,
     MEMORY_RUN_KINDS,
     MEMORY_USAGE_STAGES,
     MEMORY_CHARACTER_IDENTITY_BUDGET,
     MEMORY_SECTION_BUDGETS,
-    MEMORY_THREAD_STATES,
     STRUCTURED_MEMORY_LIMITS,
     isMemoryChapter,
     isWriterRun,
@@ -58,6 +53,23 @@ import type {
 } from "../../../shared/structuredMemory.ts";
 import { isPlainObject } from "../../../shared/valueKinds.ts";
 import {
+    insertRecordSql,
+    listedColumns,
+    MEMORY_RECORD_TABLES,
+    MEMORY_STAGED_TABLES,
+    MEMORY_STATE_COLUMNS_BEFORE_DECLINE,
+    MEMORY_STATE_COLUMNS_BEFORE_HELD,
+    MEMORY_TABLE_COLUMNS,
+    MEMORY_TABLES,
+    type MemoryTable,
+    openMemoryRollups,
+    quoteIdentifier,
+    RUN_PROMPT_FIELDS,
+    runIndexSchema,
+    snapshotRunIndexesSql,
+    writtenColumns,
+} from "./memory/schema.ts";
+import {
     isValidResourceId,
     nextRevision,
     ResourceConflictError,
@@ -68,9 +80,11 @@ import {
     STAGED_CHAT_SEQS,
 } from "./storePrimitives.ts";
 
+export { MEMORY_RECORD_TABLES, openMemoryRollups, snapshotRunIndexesSql };
+
 /**
  * Structured memory's tables in the resource database (`MEMORY_TABLES_SQL` in
- * `server/src/data/chatStore.ts`): a chat's pages, events, threads, and writer runs, and `memory_state` with
+ * `server/src/data/memory/schema.ts`): a chat's pages, events, threads, and writer runs, and `memory_state` with
  * the memory revision and whether a person declined adopting the chat's HypaV3 summaries. Appending an
  * auxiliary run preserves an existing revision because it changes no projected memory.
  * Every row belongs to a chat's incarnation and goes with it by cascade. `data` holds the whole record, so a
@@ -178,98 +192,6 @@ export type MemorySnapshotSink = {
 /** One `memory_events` row of a snapshot, as `readSnapshotFile` collects it. */
 export type MemoryEventRow = { readonly chatSeq: number; readonly data: string };
 
-/** What sets one record table apart from the others; everything else is one code path. */
-type MemoryTable = {
-    table: string;
-    /** The derived message-to-event relation, for event tables only. */
-    sourcesTable?: string;
-    /** Whether the kind has a `title` column. */
-    titled: boolean;
-    /** The column holding the kind's closed value, named as the record's own field. */
-    statusColumn: string;
-    /** The shared list of what that column allows, so a value added there follows. */
-    statusValues: readonly string[];
-    /** Whether the store stamps `createdRevision` on the record. */
-    stamped: boolean;
-};
-
-const MEMORY_TABLES: Record<MemoryRecordKind, MemoryTable> = {
-    facts: {
-        table: "memory_facts",
-        titled: false,
-        statusColumn: "visibility",
-        statusValues: MEMORY_FACT_VISIBILITIES,
-        stamped: false,
-    },
-    pages: {
-        table: "memory_pages",
-        titled: true,
-        statusColumn: "type",
-        statusValues: MEMORY_PAGE_TYPES,
-        stamped: false,
-    },
-    events: {
-        table: "memory_events",
-        sourcesTable: "memory_event_sources",
-        titled: true,
-        statusColumn: "status",
-        statusValues: MEMORY_EVENT_STATUSES,
-        stamped: true,
-    },
-    threads: {
-        table: "memory_threads",
-        titled: true,
-        statusColumn: "state",
-        statusValues: MEMORY_THREAD_STATES,
-        stamped: false,
-    },
-    runs: {
-        table: "memory_runs",
-        titled: false,
-        statusColumn: "result",
-        statusValues: MEMORY_RUN_RESULTS,
-        stamped: false,
-    },
-};
-
-/**
- * Each record kind's live table name, for a reader on a connection of its own (the chat history store's
- * read of a chat), taken from the descriptions above so the names cannot drift. Read-only.
- */
-export const MEMORY_RECORD_TABLES: Readonly<Record<MemoryRecordKind, string>> = Object.freeze({
-    pages: MEMORY_TABLES.pages.table,
-    events: MEMORY_TABLES.events.table,
-    threads: MEMORY_TABLES.threads.table,
-    runs: MEMORY_TABLES.runs.table,
-    facts: MEMORY_TABLES.facts.table,
-});
-
-/** The tables a rebuild stages its records in, which differ from the live ones in their names alone. */
-const MEMORY_STAGED_TABLES: Record<MemoryRecordKind, MemoryTable> = {
-    pages: { ...MEMORY_TABLES.pages, table: "memory_staged_pages" },
-    events: {
-        ...MEMORY_TABLES.events,
-        table: "memory_staged_events",
-        sourcesTable: "memory_staged_event_sources",
-    },
-    threads: { ...MEMORY_TABLES.threads, table: "memory_staged_threads" },
-    runs: { ...MEMORY_TABLES.runs, table: "memory_staged_runs" },
-    facts: { ...MEMORY_TABLES.facts, table: "memory_staged_facts" },
-};
-
-/** Column names of the memory tables, in `PRAGMA table_xinfo` order (snapshot layout check). */
-const MEMORY_TABLE_COLUMNS: Record<string, readonly string[]> = {
-    memory_state: ["chatSeq", "revision", "adoptionDeclined", "heldCandidates"],
-    memory_pages: ["seq", "chatSeq", "id", "type", "title", "data"],
-    memory_events: ["seq", "chatSeq", "id", "title", "status", "createdRevision", "data"],
-    memory_threads: ["seq", "chatSeq", "id", "title", "state", "data"],
-    memory_runs: ["seq", "chatSeq", "id", "result", "data"],
-};
-
-/** `memory_state` in a snapshot from before `adoptionDeclined`, whose chats read as not declined. */
-const MEMORY_STATE_COLUMNS_BEFORE_DECLINE: readonly string[] = ["chatSeq", "revision"];
-const MEMORY_STATE_COLUMNS_BEFORE_HELD: readonly string[] = ["chatSeq", "revision", "adoptionDeclined"];
-
 function checkedHeldText(text: unknown, where: string): string {
     if (typeof text !== "string" || Buffer.byteLength(text, "utf8") > MAX_READ_RESPONSE_BYTES) {
         throw new ResourceValidationError(`${where}: invalid heldCandidates text or size`);
@@ -298,22 +220,6 @@ function heldListing(text: string): { heldCandidates?: MemoryHeldCandidate[] } {
     if (text === "[]") return {};
     const heldCandidates = normalizeHeldCandidates(JSON.parse(text));
     return heldCandidates.length ? { heldCandidates } : {};
-}
-
-/** The columns a table of contents lists. */
-function listedColumns({ titled, statusColumn }: MemoryTable): string[] {
-    return ["id", ...(titled ? ["title"] : []), statusColumn];
-}
-
-/** The columns a write binds after `chatSeq`, in that order. */
-function writtenColumns(description: MemoryTable): string[] {
-    return [...listedColumns(description), ...(description.stamped ? ["createdRevision"] : []), "data"];
-}
-
-/** The insert of one record's row, which takes `seq` from the table. */
-function insertRecordSql(description: MemoryTable): string {
-    const written = writtenColumns(description);
-    return `INSERT INTO ${description.table} (chatSeq, ${written.join(", ")}) VALUES (?${", ?".repeat(written.length)})`;
 }
 
 /** One record table's statements, built from its description. */
@@ -511,9 +417,6 @@ function changedKinds(changes: Pick<MemoryChanges, MemoryRecordKind | "remove">)
 const namesNothing = (kinds: readonly ChangedKind[]) =>
     kinds.every(({ records, removed }) => records.length === 0 && removed.length === 0);
 
-/** Prompt fields stripped from runs selected by `pruneRunPrompts`. */
-const RUN_PROMPT_FIELDS = ["input", "patchInput"] as const;
-
 /** Listings preserve the older writer-row shape for absent, explicit record, or unrecognized kinds. */
 function listedRunKind(kind: unknown): Exclude<MemoryRunKind, "record"> | undefined {
     for (const known of MEMORY_RUN_KINDS) {
@@ -569,11 +472,6 @@ function prepareRunSummary(db: DatabaseSync, filter = "") {
     `);
 }
 
-/** Fixed-size aggregate groups survive receipt eviction and database restores. */
-export function openMemoryRollups(db: DatabaseSync): void {
-    db.exec(`CREATE TABLE IF NOT EXISTS memory_run_rollups (
-        chatSeq INTEGER PRIMARY KEY REFERENCES chats(seq) ON DELETE CASCADE, data TEXT NOT NULL)`);
-}
 type RunAggregate = Record<string, string | number> & { category: string; name: string; runs: number };
 function mergeRunAggregates(rows: RunAggregate[]): RunAggregate[] {
     const merged = new Map<string, RunAggregate>();
@@ -619,49 +517,6 @@ export function keptPromptRunIds(rows: readonly Pick<MemoryRun, "id" | "result" 
         }
     }
     return kept;
-}
-
-const quoteIdentifier = (name: string) => `"${name.replaceAll('"', '""')}"`;
-
-/** Frozen unversioned indexes predate the compact kind. Only the import reference uses those definitions. */
-function runIndexSchema(runTable: string, legacy = false) {
-    // Derived indexes only: snapshot/native restore table layouts remain unchanged. Unknown kinds
-    // have the same writer semantics as listedRunKind; malformed JSON never evaluates json_extract.
-    const auxiliaryKinds = legacy
-        ? ["flush", "chapter", "threadReview"]
-        : MEMORY_RUN_KINDS.filter((kind) => kind !== "record");
-    const writer = `COALESCE(CASE WHEN json_valid(data) THEN json_extract(data, '$.kind') END, '')
-        NOT IN (${auxiliaryKinds.map((kind) => `'${kind}'`).join(",")})`;
-    // Names version the kind predicate; SQLite normalizes SQL text, so comparing it is not stable.
-    const suffix = legacy ? "" : "_" + createHash("sha256").update(auxiliaryKinds.join(",")).digest("hex").slice(0, 8);
-    const writerIndexes = {
-        status: `${runTable}_writer_status${suffix}`,
-        retry: `${runTable}_writer_retry${suffix}`,
-        unrecorded: `${runTable}_writer_unrecorded${suffix}`,
-    };
-    const prompts = `CASE WHEN json_valid(data) THEN (${RUN_PROMPT_FIELDS.map((field) => `json_type(data, '$.${field}') IS NOT NULL`).join(" OR ")}) ELSE 0 END`;
-    const protectedRun =
-        "CASE WHEN json_valid(data) THEN (json_extract(data, '$.retryable') = 1 OR json_extract(data, '$.active') = 1) ELSE 0 END";
-    const identifier = legacy ? (name: string) => name : quoteIdentifier;
-    const sql = `
-        CREATE INDEX IF NOT EXISTS ${runTable}_settled ON ${runTable}(chatSeq, seq) WHERE result != 'pending';
-        CREATE INDEX IF NOT EXISTS ${runTable}_protected ON ${runTable}(chatSeq, seq) WHERE ${protectedRun};
-        CREATE INDEX IF NOT EXISTS ${runTable}_prompts ON ${runTable}(chatSeq, seq) WHERE ${prompts};
-        CREATE INDEX IF NOT EXISTS ${identifier(writerIndexes.status)} ON ${runTable}(chatSeq, seq)
-            WHERE ${writer} AND result IN ('recorded', 'failed');
-        CREATE INDEX IF NOT EXISTS ${identifier(writerIndexes.retry)} ON ${runTable}(chatSeq, seq)
-            WHERE ${writer} AND result IN ('failed', 'skipped');
-        CREATE INDEX IF NOT EXISTS ${identifier(writerIndexes.unrecorded)} ON ${runTable}(chatSeq, seq)
-            WHERE ${writer} AND result != 'recorded';
-    `;
-    return { writer, writerIndexes, prompts, protectedRun, sql };
-}
-
-/** The live and previously shipped partial indexes a snapshot may carry on either run table. */
-export function snapshotRunIndexesSql(): string {
-    return [MEMORY_TABLES.runs.table, MEMORY_STAGED_TABLES.runs.table]
-        .flatMap((table) => [runIndexSchema(table).sql, runIndexSchema(table, true).sql])
-        .join("\n");
 }
 
 /**

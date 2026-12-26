@@ -20,7 +20,8 @@
   defines `historyChats`, `historyCaptures`, `historyPages`, `historyPageRefs` and `historyMeta`. `readReferenceChunk`
   scans page texts, previews and field maps in rowid windows for the [asset mark](#coupling).
 - `server/src/data/contentPages.ts` shares `cutRowPages`, `contentPageHash`, `MAX_PAGE_ROWS` and `MAX_PAGE_BYTES` with
-  `checkpointStore.ts`. `server/src/data/memoryStore.ts` maps live tables through `MEMORY_RECORD_TABLES`.
+  `checkpointStore.ts`. `server/src/data/memory/schema.ts` maps live tables through `MEMORY_RECORD_TABLES` (re-exported
+  by `memoryStore.ts`).
 - `server/src/data/chatHistoryPass.ts` runs the timer and manual passes (`createChatHistoryPass`, `run`,
   `ChatHistoryRunAnswer`) and deferred cleanup. `server/src/data/chatHistoryFile/examineRunner.ts` and
   `examineWorker.ts` handle examination and worker shutdown.

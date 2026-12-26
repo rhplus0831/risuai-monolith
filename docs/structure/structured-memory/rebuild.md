@@ -16,10 +16,12 @@
   it.
 - `server/src/prompt/memory/memoryTasks.ts`: rebuild task execution and chaining; `createMemoryTasks`' rebuild comments,
   `rebuildWork`, `rebuildOpen`, `commitOfRebuild`, `commitRebuildFlush`, `swapRebuild`, `noteRebuildStop`.
-- `server/src/data/memoryStore.ts`: `MEMORY_STAGED_TABLES`, the shared `createRecordSet` write path, and the
-  `createMemoryTables` rebuild contract; `chapters.planRemap` for the swap's chapter members. Other surfaces:
-  [store](store.md).
-- `server/src/data/chatStore.ts`: rebuild schema; `MEMORY_REBUILD_TABLES_SQL`, `CHAT_OPEN_SCHEMA_SQL`.
+- `server/src/data/memory/schema.ts`: rebuild schema and table descriptors (`MEMORY_REBUILD_TABLES_SQL`,
+  `MEMORY_STAGED_TABLES`).
+- `server/src/data/memoryStore.ts`: the shared `createRecordSet` write path and the `createMemoryTables` rebuild
+  contract; `chapters.planRemap` for the swap's chapter members. Other surfaces: [store](store.md).
+- `server/src/data/chatStore.ts`: open-time schema installation and migrations (`CHAT_OPEN_SCHEMA_SQL`,
+  `openChatSchema`).
 - `server/src/data/resourceStore.ts`: rebuild transaction boundary and staged writer access; `store.memory.rebuild`,
   `staged`, `rebuilding` and `versionChangeHeld`. Owner: [server resources](../server-resources.md).
 - `shared/structuredMemory.ts`: rebuild and cost contracts; `STRUCTURED_MEMORY_REBUILD_MODES`,

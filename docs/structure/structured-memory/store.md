@@ -10,11 +10,15 @@
 
 ## Files
 
-- `server/src/data/memoryStore.ts` owns `createMemoryTables`, `checkMemoryRow`, `readKindPage`, `appendRun`,
-  `summarizeRuns`, `pruneRunReceipts`, `openMemoryRollups`, `createChapterTables`, `walkMemorySnapshot`, and the source
-  hashes. `server/src/data/chatStore.ts` declares `MEMORY_TABLES_SQL`, `MEMORY_CHAPTERS_SQL`, and
-  `MEMORY_ROUND_INDEXES_SQL`. `server/src/data/resourceStore.ts` supplies the `store.memory` transaction and epoch
-  boundary.
+- `server/src/data/memory/schema.ts` owns the shared memory table, column, chapter, event-source, rebuild/staging,
+  rollup, and index SQL definitions (`MEMORY_TABLES_SQL`, `MEMORY_REBUILD_TABLES_SQL`, `MEMORY_EVENT_SOURCES_SQL`,
+  `MEMORY_CHAPTERS_SQL`, `MEMORY_ROUND_INDEXES_SQL`, `MEMORY_TABLES`, `MEMORY_RECORD_TABLES`, `MEMORY_STAGED_TABLES`,
+  `MEMORY_TABLE_COLUMNS`, `openMemoryRollups`, `snapshotRunIndexesSql`).
+- `server/src/data/memoryStore.ts` re-exports `MEMORY_RECORD_TABLES`, `openMemoryRollups`, and `snapshotRunIndexesSql`
+  and owns `createMemoryTables`, `checkMemoryRow`, `readKindPage`, `appendRun`, `summarizeRuns`, `pruneRunReceipts`,
+  `createChapterTables`, `walkMemorySnapshot`, and the source hashes.
+- `server/src/data/chatStore.ts` embeds the schema SQL in `CHAT_OPEN_SCHEMA_SQL` and runs the open-time migrations in
+  `openChatSchema`. `server/src/data/resourceStore.ts` supplies the `store.memory` transaction and epoch boundary.
 
 ## Flows
 
@@ -165,12 +169,13 @@ JSON).
 
 ## Tests
 
-- Focused command: `pnpm --silent test:agent memoryStore restoreStage backups storageGc`. No dedicated `e2e` cases. The
-  archive record cap case in `backups.test.ts` is tagged `slow`.
-- `server/src/tests/memoryStore.test.ts` checks real writes, rollback, auxiliary append, writer isolation, and run
-  summaries. `memoryStore.history.test.ts` covers chapters, citations, staged rebuilds, and historical rows.
-  `storageGc.test.ts` "Structured Memory bounds..." covers the receipt cap and rollups, orphan chapter removal, and Page
-  Trash accounting.
+- Focused command: `pnpm --silent test:agent memorySchema memoryStore restoreStage backups storageGc`. No dedicated
+  `e2e` cases. The archive record cap case in `backups.test.ts` is tagged `slow`.
+- `server/src/tests/memorySchema.test.ts` checks memory schema DDL, descriptor/column parity, re-export identity,
+  citation triggers, partial run indexes, and open-time upgrades. `server/src/tests/memoryStore.test.ts` checks real
+  writes, rollback, auxiliary append, writer isolation, and run summaries. `memoryStore.history.test.ts` covers
+  chapters, citations, staged rebuilds, and historical rows. `storageGc.test.ts` "Structured Memory bounds..." covers
+  the receipt cap and rollups, orphan chapter removal, and Page Trash accounting.
 - `server/src/tests/restoreStage.test.ts` drives a crafted source through the real staging and install.
   `backups.chats.test.ts` drives the snapshot and archive routes. Both take their records from `memoryFixtures.ts`.
 - `memoryStoreHarness.ts` gives the two `memoryStore` test files file-backed stores, a read-only reader, feed events and

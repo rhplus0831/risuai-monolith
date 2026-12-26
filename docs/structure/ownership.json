@@ -153,7 +153,7 @@
       "match": "server/src/data/chatStore.ts",
       "guide": "structured-memory/store",
       "shared": true,
-      "part": "memory record, chapter, event-source, and staged schemas and open-time migrations"
+      "part": "open-time memory schema installation and migrations in CHAT_OPEN_SCHEMA_SQL and openChatSchema"
     },
     { "match": "src/ts/plugins/apiV3/v3.svelte.ts", "guide": "plugin-sandbox", "shared": true, "part": "the rest" },
     {
@@ -382,7 +382,7 @@
       "match": "server/src/tests/{{backups{,.?*},importCharx,importModule,importRealm,restoreWorker,snapshots}.test,backupsHarness,exportRunnerMock,fileImportHarness,stagedRestore}.ts",
       "guide": "server-backups"
     },
-    { "match": "server/src/tests/memoryStoreHarness.ts", "guide": "structured-memory/store" },
+    { "match": "server/src/tests/{memorySchema.test,memoryStoreHarness}.ts", "guide": "structured-memory/store" },
     {
       "match": "server/src/tests/{{memoryStore{,.?*},restoreStage,structuredMemoryRoutes{,.?*}}.test,structuredMemoryRoutesHarness}.ts",
       "guide": "structured-memory"
@@ -597,6 +597,7 @@
     },
     { "match": "server/src/prompt/memory/structured/**", "guide": "structured-memory" },
     { "match": "shared/structuredMemory.ts", "guide": "structured-memory" },
+    { "match": "server/src/data/memory/schema.ts", "guide": "structured-memory/store" },
     { "match": "server/src/{data/memoryStore.ts,routes/structuredMemory.ts}", "guide": "structured-memory" },
     { "match": "src/ts/process/structuredMemory.svelte.ts", "guide": "structured-memory" },
     { "match": "src/ts/process/chatMemoryInherit.{svelte,test}.ts", "guide": "structured-memory/lifecycle" },

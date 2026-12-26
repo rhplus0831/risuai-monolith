@@ -130,6 +130,7 @@ import {
 } from "./chatStore.ts";
 import type { MessageGuard } from "../jobs/generationLock.ts";
 import type { ResourceKind, ResourceKindRegistry } from "./kinds.ts";
+import { snapshotRunIndexesSql } from "./memory/schema.ts";
 import {
     copyStagedMemory,
     createMemoryStagingSink,
@@ -141,7 +142,6 @@ import {
     type MemorySnapshotSink,
     memoryStateLayout,
     projectChatMemory,
-    snapshotRunIndexesSql,
     walkMemorySnapshot,
 } from "./memoryStore.ts";
 import {

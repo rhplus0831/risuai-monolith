@@ -70,6 +70,17 @@ import {
     normalizeMessageList,
 } from "./chats.ts";
 import {
+    MEMORY_CHAPTERS_SQL,
+    MEMORY_DECLINE_COLUMN_SQL,
+    MEMORY_EVENT_SOURCE_TABLES,
+    MEMORY_EVENT_SOURCES_SQL,
+    MEMORY_HELD_COLUMN_SQL,
+    MEMORY_REBUILD_RUN_ID_COLUMN_SQL,
+    MEMORY_REBUILD_TABLES_SQL,
+    MEMORY_ROUND_INDEXES_SQL,
+    MEMORY_TABLES_SQL,
+} from "./memory/schema.ts";
+import {
     COUNT_USER_TURNS_SQL,
     isValidResourceId,
     MESSAGE_ROLE_SQL,
@@ -216,211 +227,6 @@ const CHAT_SUMMARY_TABLE_SQL = `
 `;
 
 /**
- * `memory_state`'s column for a person's decline of adopting the chat's HypaV3 summaries, in the table's
- * `CREATE` and in what `openChatSchema` adds to a table from before it, so the two cannot differ.
- */
-const MEMORY_DECLINE_COLUMN_SQL = "adoptionDeclined INTEGER NOT NULL DEFAULT 0";
-const MEMORY_HELD_COLUMN_SQL = "heldCandidates TEXT NOT NULL DEFAULT '[]'";
-
-/**
- * Each chat's structured memory (`memoryStore.ts`): a table each for pages, events, threads, facts and
- * writer runs, one row per record with the whole record as stored JSON in `data`, and `memory_state`, the one
- * revision over all of them and the chat's decline of adoption, which a chat has no row in until its
- * first memory write. `seq` is storage order, not message order. `data` is the last column, so a
- * table-of-contents read stops before it.
- * Keyed by the chat's incarnation (`chats.seq`): deleting the chat drops its rows by cascade, and the
- * prefix of `UNIQUE (chatSeq, id)` keeps that cascade from scanning a table. `memory_pages_scene` holds
- * a chat to one `scene` page. `memoryStore.ts` refuses a second one before it reaches this index.
- * Created when missing. `walkMemorySnapshot` checks state, pages, events, threads and runs as one
- * optional snapshot group. `walkMemoryFacts` checks `memory_facts` separately, so older snapshots can
- * restore without facts. Event citations are derived separately by `MEMORY_EVENT_SOURCES_SQL`.
- */
-const MEMORY_TABLES_SQL = `
-    CREATE TABLE IF NOT EXISTS memory_state (
-        chatSeq INTEGER PRIMARY KEY REFERENCES chats (seq) ON DELETE CASCADE,
-        revision INTEGER NOT NULL,
-        ${MEMORY_DECLINE_COLUMN_SQL},
-        ${MEMORY_HELD_COLUMN_SQL}
-    ) STRICT;
-    CREATE TABLE IF NOT EXISTS memory_pages (
-        seq INTEGER PRIMARY KEY AUTOINCREMENT,
-        chatSeq INTEGER NOT NULL REFERENCES chats (seq) ON DELETE CASCADE,
-        id TEXT NOT NULL,
-        type TEXT NOT NULL,
-        title TEXT NOT NULL,
-        data TEXT NOT NULL,
-        UNIQUE (chatSeq, id)
-    ) STRICT;
-    CREATE UNIQUE INDEX IF NOT EXISTS memory_pages_scene ON memory_pages (chatSeq) WHERE type = 'scene';
-    CREATE TABLE IF NOT EXISTS memory_events (
-        seq INTEGER PRIMARY KEY AUTOINCREMENT,
-        chatSeq INTEGER NOT NULL REFERENCES chats (seq) ON DELETE CASCADE,
-        id TEXT NOT NULL,
-        title TEXT NOT NULL,
-        status TEXT NOT NULL,
-        createdRevision INTEGER NOT NULL,
-        data TEXT NOT NULL,
-        UNIQUE (chatSeq, id)
-    ) STRICT;
-    CREATE TABLE IF NOT EXISTS memory_threads (
-        seq INTEGER PRIMARY KEY AUTOINCREMENT,
-        chatSeq INTEGER NOT NULL REFERENCES chats (seq) ON DELETE CASCADE,
-        id TEXT NOT NULL,
-        title TEXT NOT NULL,
-        state TEXT NOT NULL,
-        data TEXT NOT NULL,
-        UNIQUE (chatSeq, id)
-    ) STRICT;
-    CREATE TABLE IF NOT EXISTS memory_facts (
-        seq INTEGER PRIMARY KEY AUTOINCREMENT,
-        chatSeq INTEGER NOT NULL REFERENCES chats (seq) ON DELETE CASCADE,
-        id TEXT NOT NULL,
-        visibility TEXT NOT NULL,
-        data TEXT NOT NULL,
-        UNIQUE (chatSeq, id)
-    ) STRICT;
-    CREATE TABLE IF NOT EXISTS memory_runs (
-        seq INTEGER PRIMARY KEY AUTOINCREMENT,
-        chatSeq INTEGER NOT NULL REFERENCES chats (seq) ON DELETE CASCADE,
-        id TEXT NOT NULL,
-        result TEXT NOT NULL,
-        data TEXT NOT NULL,
-        UNIQUE (chatSeq, id)
-    ) STRICT;
-`;
-
-/**
- * A chat's rebuild (`memoryStore.ts`): `memory_rebuilds`, the run itself, and the staged tables holding what
- * it records until its swap: the same columns, uniqueness, and scene index as the record tables above, each
- * row going with its chat by cascade. `plan` is a JSON list of message-id arrays or `{ ids, greeting }`
- * windows with their stored greeting source, written once;
- * `cursor` counts the windows done and `revision` the staged set's writes, which is its own counter.
- * `sourceReplaced` is set in the commit of a whole-chat replace: the store's source generations live in
- * memory and start over with a process, and a run outlives one.
- * None of these is a record: they are in no snapshot walk, checkpoint, chat file, or inherit, and the
- * snapshot layout names none of them, so a restore leaves them behind with the chats it deletes.
- */
-const MEMORY_REBUILD_TABLES_SQL = `
-    CREATE TABLE IF NOT EXISTS memory_rebuilds (
-        chatSeq INTEGER PRIMARY KEY REFERENCES chats (seq) ON DELETE CASCADE,
-        mode TEXT NOT NULL,
-        runId TEXT NOT NULL DEFAULT '',
-        revision INTEGER NOT NULL,
-        sourceReplaced INTEGER NOT NULL DEFAULT 0,
-        cursor INTEGER NOT NULL,
-        total INTEGER NOT NULL,
-        plan TEXT NOT NULL,
-        reason TEXT,
-        error TEXT,
-        ${MEMORY_HELD_COLUMN_SQL}
-    ) STRICT;
-    CREATE TABLE IF NOT EXISTS memory_staged_pages (
-        seq INTEGER PRIMARY KEY AUTOINCREMENT,
-        chatSeq INTEGER NOT NULL REFERENCES chats (seq) ON DELETE CASCADE,
-        id TEXT NOT NULL,
-        type TEXT NOT NULL,
-        title TEXT NOT NULL,
-        data TEXT NOT NULL,
-        UNIQUE (chatSeq, id)
-    ) STRICT;
-    CREATE UNIQUE INDEX IF NOT EXISTS memory_staged_pages_scene ON memory_staged_pages (chatSeq) WHERE type = 'scene';
-    CREATE TABLE IF NOT EXISTS memory_staged_events (
-        seq INTEGER PRIMARY KEY AUTOINCREMENT,
-        chatSeq INTEGER NOT NULL REFERENCES chats (seq) ON DELETE CASCADE,
-        id TEXT NOT NULL,
-        title TEXT NOT NULL,
-        status TEXT NOT NULL,
-        createdRevision INTEGER NOT NULL,
-        data TEXT NOT NULL,
-        UNIQUE (chatSeq, id)
-    ) STRICT;
-    CREATE TABLE IF NOT EXISTS memory_staged_threads (
-        seq INTEGER PRIMARY KEY AUTOINCREMENT,
-        chatSeq INTEGER NOT NULL REFERENCES chats (seq) ON DELETE CASCADE,
-        id TEXT NOT NULL,
-        title TEXT NOT NULL,
-        state TEXT NOT NULL,
-        data TEXT NOT NULL,
-        UNIQUE (chatSeq, id)
-    ) STRICT;
-    CREATE TABLE IF NOT EXISTS memory_staged_facts (
-        seq INTEGER PRIMARY KEY AUTOINCREMENT,
-        chatSeq INTEGER NOT NULL REFERENCES chats (seq) ON DELETE CASCADE,
-        id TEXT NOT NULL,
-        visibility TEXT NOT NULL,
-        data TEXT NOT NULL,
-        UNIQUE (chatSeq, id)
-    ) STRICT;
-    CREATE TABLE IF NOT EXISTS memory_staged_runs (
-        seq INTEGER PRIMARY KEY AUTOINCREMENT,
-        chatSeq INTEGER NOT NULL REFERENCES chats (seq) ON DELETE CASCADE,
-        id TEXT NOT NULL,
-        result TEXT NOT NULL,
-        data TEXT NOT NULL,
-        UNIQUE (chatSeq, id)
-    ) STRICT;
-`;
-
-const MEMORY_EVENT_SOURCE_TABLES = [
-    { events: "memory_events", sources: "memory_event_sources" },
-    { events: "memory_staged_events", sources: "memory_staged_event_sources" },
-];
-
-/**
- * Message-to-event citations for live and staged records, keyed by chat incarnation. Created at open,
- * outside the snapshot and checkpoint layouts: triggers derive them on every insert, update, and
- * delete, including restore copies and writes by an older build. The event index bounds replacement
- * and deletion; the primary key finds events citing a changed message without reading their bodies.
- * Guards leave text SQLite cannot parse untouched and unindexed. Object sources with a string
- * `messageId` count whether anchored or not, matching `storedMemorySources` for ordinary JSON.stringify
- * output; crafted duplicate or NUL-containing keys can make SQLite's paths differ from JSON.parse.
- */
-const MEMORY_EVENT_SOURCES_SQL = MEMORY_EVENT_SOURCE_TABLES.map(({ events, sources }) => {
-    // An outer upsert's DO UPDATE can override OR IGNORE, so duplicate citations are removed first.
-    const insert = `
-        INSERT OR IGNORE INTO ${sources} (chatSeq, messageId, eventId)
-            SELECT DISTINCT NEW.chatSeq, json_extract(source.value, '$.messageId'), NEW.id
-                FROM json_each(CASE WHEN json_valid(NEW.data) THEN NEW.data END, '$.sources') source
-                WHERE json_type(CASE WHEN json_valid(NEW.data) THEN NEW.data END, '$.sources') = 'array'
-                    AND source.type = 'object' AND json_type(source.value, '$.messageId') = 'text';`;
-    const remove = `DELETE FROM ${sources} WHERE chatSeq = OLD.chatSeq AND eventId = OLD.id;`;
-    return `
-        CREATE TABLE IF NOT EXISTS ${sources} (
-            chatSeq INTEGER NOT NULL REFERENCES chats (seq) ON DELETE CASCADE,
-            messageId TEXT NOT NULL,
-            eventId TEXT NOT NULL,
-            PRIMARY KEY (chatSeq, messageId, eventId)
-        ) STRICT, WITHOUT ROWID;
-        CREATE INDEX IF NOT EXISTS ${sources}_event ON ${sources} (chatSeq, eventId);
-        CREATE TRIGGER IF NOT EXISTS ${sources}_insert AFTER INSERT ON ${events}
-        BEGIN
-            ${insert}
-        END;
-        CREATE TRIGGER IF NOT EXISTS ${sources}_update AFTER UPDATE ON ${events}
-        BEGIN
-            ${remove}
-            ${insert}
-        END;
-        CREATE TRIGGER IF NOT EXISTS ${sources}_delete AFTER DELETE ON ${events}
-        BEGIN
-            ${remove}
-        END;
-    `;
-}).join("");
-
-/** Timeline chapters' table is created at every open. Chapters cascade with their chat, and
- * `walkMemorySnapshot` restores them in `seq` order ahead of memory state and record rows. */
-const MEMORY_CHAPTERS_SQL = `
-    CREATE TABLE IF NOT EXISTS memory_chapters (
-        seq INTEGER PRIMARY KEY AUTOINCREMENT,
-        chatSeq INTEGER NOT NULL REFERENCES chats (seq) ON DELETE CASCADE,
-        id TEXT NOT NULL,
-        data TEXT NOT NULL,
-        UNIQUE (chatSeq, id)
-    ) STRICT;
-`;
-
-/**
  * Lets a count by role read no message row. Created when missing (`openChatSchema`), not part of the
  * snapshot layout (`CHAT_TABLE_COLUMNS`); SQLite maintains it on every write of a message's `data`.
  */
@@ -446,18 +252,6 @@ const MESSAGE_CHECKPOINT_INDEX_SQL = `CREATE INDEX IF NOT EXISTS messages_checkp
 /** Seek active chats in descending seq order and expired trash in retention order. */
 const CHAT_TRASH_INDEXES_SQL = `CREATE INDEX IF NOT EXISTS chats_active_character_seq ON chats (characterId, seq) WHERE trashedAt IS NULL;
     CREATE INDEX IF NOT EXISTS chats_trashed ON chats (trashedAt, seq) WHERE trashedAt IS NOT NULL;`;
-
-/**
- * Lets reads of live memory pages, events, threads, and runs seek within a chat in storage order
- * without sorting. Created when missing at open, including staged restores, and outside the snapshot layout.
- */
-const MEMORY_ROUND_INDEXES_SQL = `
-    CREATE INDEX IF NOT EXISTS memory_pages_chat_seq ON memory_pages (chatSeq, seq);
-    CREATE INDEX IF NOT EXISTS memory_events_chat_seq ON memory_events (chatSeq, seq);
-    CREATE INDEX IF NOT EXISTS memory_runs_chat_seq ON memory_runs (chatSeq, seq);
-    CREATE INDEX IF NOT EXISTS memory_threads_chat_seq ON memory_threads (chatSeq, seq);
-    CREATE INDEX IF NOT EXISTS memory_facts_chat_seq ON memory_facts (chatSeq, seq);
-`;
 
 /**
  * What `openChatSchema` adds to `CHAT_TABLES_SQL`, each created when missing, and a staged store's
@@ -1723,7 +1517,7 @@ export function openChatSchema(db: DatabaseSync, schemaVersion: number): void {
         db.exec(`ALTER TABLE memory_rebuilds ADD COLUMN ${MEMORY_HELD_COLUMN_SQL}`);
     }
     if (!rebuildColumns.some(({ name }) => name === "runId")) {
-        db.exec("ALTER TABLE memory_rebuilds ADD COLUMN runId TEXT NOT NULL DEFAULT ''");
+        db.exec(`ALTER TABLE memory_rebuilds ADD COLUMN ${MEMORY_REBUILD_RUN_ID_COLUMN_SQL}`);
     }
     // Give existing runs a durable identity without changing their plan or staged progress.
     db.exec("UPDATE memory_rebuilds SET runId = lower(hex(randomblob(16))) WHERE runId = ''");

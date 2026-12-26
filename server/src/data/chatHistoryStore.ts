@@ -29,7 +29,7 @@ import { COUNT_USER_TURNS_SQL } from "./chatStore.ts";
 import { isAssetStorageKey } from "../routes/storage.ts";
 import { collectUpstreamAssetReferences } from "./upstream/assetReferences.ts";
 import { contentPageHash, cutRowPages } from "./contentPages.ts";
-import { MEMORY_RECORD_TABLES } from "./memoryStore.ts";
+import { MEMORY_RECORD_TABLES } from "./memory/schema.ts";
 import { BUSY_TIMEOUT_MS } from "./resourceStore.ts";
 
 /**
