@@ -3,8 +3,10 @@ import path from "node:path";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 
+const jsonOutput = process.argv.includes("--json");
 const measure =
     process.argv.includes("--measure") ||
+    jsonOutput ||
     existsSync("server/src/prompt/memory/limits.ts") ||
     existsSync("src/ts/hash.ts");
 const files = execFileSync(
@@ -44,7 +46,7 @@ for (const file of files) {
             spec = n.arguments[0];
             kind = "dynamic";
         } else if (ts.isImportTypeNode(n)) {
-            spec = n.argument.literal;
+            spec = n.argument?.literal;
             kind = "type";
         }
         if (spec && !ts.isStringLiteralLike(spec)) skipped.push(file);
@@ -111,43 +113,163 @@ function scc(g) {
         }
     }
     for (const a of g.keys()) if (!num.has(a)) visit(a);
-    return out.sort((a, b) => b.length - a.length);
+    return out.sort((a, b) => b.length - a.length || a[0].localeCompare(b[0]));
 }
-function route(g, a, b) {
+function routePath(g, a, b) {
+    if (!g.has(a) || !g.has(b)) return "missing";
     const q = [[a]],
         seen = new Set([a]);
     for (const p of q)
         for (const next of g.get(p.at(-1))) {
-            if (next === b) return [...p, next].join(" → ");
+            if (next === b) return [...p, next];
             if (!seen.has(next)) {
                 seen.add(next);
                 q.push([...p, next]);
             }
         }
-    return "none";
+    return null;
+}
+function route(g, a, b) {
+    const p = routePath(g, a, b);
+    if (p === "missing") return "missing";
+    return p ? p.join(" → ") : "none";
+}
+function countLines(source) {
+    const text = source.toString("utf8");
+    if (!text.length) return 0;
+    return text.endsWith("\n") ? text.split("\n").length - 1 : text.split("\n").length;
 }
 // Measure the actual tree, including new modules before staging. No simulated edges.
 if (measure) {
     if (parseErrors.length) throw Error(parseErrors.join(", "));
-    const g = graph("static");
-    const sizes = (mode) => scc(graph(mode)).map((group) => group.length);
-    const reachable = (start) => {
+    const modeAllows = {
+        static: new Set(["static"]),
+        value: new Set(["static", "dynamic"]),
+        all: new Set(["static", "dynamic", "type"]),
+    };
+    const kindOrder = ["static", "dynamic", "type"];
+    const prodEdgeKinds = new Map();
+    const edgesByKind = { static: new Set(), dynamic: new Set(), type: new Set() };
+    for (const [a, b, k] of edges) {
+        if (!production.has(a) || !production.has(b)) continue;
+        const key = `${a}\0${b}`;
+        if (!prodEdgeKinds.has(key)) prodEdgeKinds.set(key, new Set());
+        prodEdgeKinds.get(key).add(k);
+        edgesByKind[k].add(key);
+    }
+    const graphs = {
+        static: graph("static"),
+        value: graph("value"),
+        all: graph("all"),
+    };
+    const sccs = {
+        static: scc(graphs.static),
+        value: scc(graphs.value),
+        all: scc(graphs.all),
+    };
+    const nonliteralProd = [...new Set(skipped.filter((f) => production.has(f)))].sort();
+    const unresolvedList = [...unresolved].sort();
+    const edgeTotal = (g) => [...g.values()].reduce((sum, set) => sum + set.size, 0);
+    const activeKinds = (a, b, mode) => {
+        const set = prodEdgeKinds.get(`${a}\0${b}`);
+        return kindOrder.filter((k) => modeAllows[mode].has(k) && set?.has(k));
+    };
+    const formatRoute = (mode, a, b) => {
+        const p = routePath(graphs[mode], a, b);
+        if (p === "missing") return "missing";
+        if (!p) return "none";
+        let out = p[0];
+        for (let i = 0; i < p.length - 1; i++) {
+            const kinds = activeKinds(p[i], p[i + 1], mode);
+            const arrow = kinds.includes("static")
+                ? " → "
+                : kinds.includes("dynamic")
+                  ? " -[dynamic]-> "
+                  : " -[type]-> ";
+            out += arrow + p[i + 1];
+        }
+        return out;
+    };
+    const internalEdgeBreakdown = (group, mode) => {
+        const set = new Set(group);
+        const counts = { static: 0, dynamic: 0, type: 0 };
+        const pairs = { static: 0, dynamic: 0, type: 0 };
+        for (const a of group) {
+            for (const b of graphs[mode].get(a)) {
+                if (!set.has(b)) continue;
+                const kinds = activeKinds(a, b, mode);
+                for (const k of kinds) counts[k]++;
+                if (kinds.includes("static")) pairs.static++;
+                else if (kinds.includes("dynamic")) pairs.dynamic++;
+                else if (kinds.includes("type")) pairs.type++;
+            }
+        }
+        return { counts, primaryPairs: pairs };
+    };
+    const reachable = (g, start) => {
         const seen = new Set([start]);
         for (const file of seen) for (const next of g.get(file)) seen.add(next);
         return seen.size;
     };
-    console.log(
-        "Production modules",
-        g.size,
-        "static groups",
-        sizes("static").join(","),
-        "with dynamic",
-        sizes("value").join(","),
-    );
+    const incomingCount = (g, file) => [...g.values()].filter((set) => set.has(file)).length;
     const prefix = "server/src/prompt/";
     const memory = prefix + "memory/";
+    const structured = memory + "structured/";
+    const data = "server/src/data/";
+    const llm = "server/src/llm/";
     const storage = "src/ts/storage/";
-    for (const file of [
+    const targetAreas = {
+        prompt: [
+            prefix + "assemble.ts",
+            prefix + "runner.ts",
+            memory + "memoryTasks.ts",
+            memory + "limits.ts",
+            memory + "jobHost.ts",
+            structured + "chapters.ts",
+            structured + "compactPreview.ts",
+            structured + "flushJob.ts",
+            structured + "rebuild.ts",
+            structured + "recordJob.ts",
+            structured + "testRun.ts",
+            structured + "threadReview.ts",
+        ],
+        data: [
+            data + "resourceStore.ts",
+            data + "chatStore.ts",
+            data + "memoryStore.ts",
+            data + "checkpointStore.ts",
+            data + "chats.ts",
+            data + "dataHealth.ts",
+            data + "snapshots.ts",
+            data + "storePrimitives.ts",
+            data + "memory/schema.ts",
+        ],
+        llm: [llm + "request.ts", llm + "shared.ts", llm + "openAI/requests.ts", llm + "openAI/responses.ts"],
+    };
+    const targetAreaHits = Object.fromEntries(
+        Object.entries(targetAreas).map(([area, areaFiles]) => {
+            const areaSet = new Set(areaFiles);
+            return [
+                area,
+                Object.fromEntries(
+                    ["static", "value", "all"].map((mode) => [
+                        mode,
+                        sccs[mode]
+                            .map((group, index) => ({
+                                index: index + 1,
+                                size: group.length,
+                                members: group,
+                                intersecting: group.filter((f) => areaSet.has(f)),
+                                internalEdges: internalEdgeBreakdown(group, mode),
+                            }))
+                            .filter((entry) => entry.intersecting.length > 0),
+                    ]),
+                ),
+            ];
+        }),
+    );
+    const trackedFiles = [
+        // Pilots
         memory + "memoryTasks.ts",
         memory + "limits.ts",
         "src/ts/parser/parser.svelte.ts",
@@ -156,29 +278,225 @@ if (measure) {
         storage + "resourceSync.svelte.ts",
         storage + "recoveryDecisions.ts",
         storage + "sameJson.ts",
-    ]) {
-        if (!g.has(file)) continue;
+        // Plan 1 - Prompt
+        prefix + "assemble.ts",
+        prefix + "runner.ts",
+        memory + "jobHost.ts",
+        memory + "host.ts",
+        memory + "memoryTaskHost.ts",
+        structured + "chapters.ts",
+        structured + "compactPreview.ts",
+        structured + "flushJob.ts",
+        structured + "rebuild.ts",
+        structured + "recordJob.ts",
+        structured + "testRun.ts",
+        structured + "threadReview.ts",
+        "server/src/routes/structuredMemory.ts",
+        "shared/prompt/chatTokens.ts",
+        // Plan 1 - Data
+        data + "resourceStore.ts",
+        data + "chatStore.ts",
+        data + "memoryStore.ts",
+        data + "checkpointStore.ts",
+        data + "checkpointService.ts",
+        data + "chats.ts",
+        data + "dataHealth.ts",
+        data + "snapshots.ts",
+        data + "chatHistoryStore.ts",
+        data + "storePrimitives.ts",
+        data + "memory/schema.ts",
+        // Plan 1 - LLM
+        llm + "request.ts",
+        llm + "shared.ts",
+        llm + "openAI/requests.ts",
+        llm + "openAI/responses.ts",
+    ];
+    const fileMetrics = [];
+    for (const file of trackedFiles) {
+        if (!graphs.static.has(file)) continue;
         const source = readFileSync(file);
-        const incoming = [...g.values()].filter((set) => set.has(file)).length;
-        console.log(
+        fileMetrics.push({
             file,
-            "lines",
-            source.toString().split("\n").length - 1,
-            "bytes",
-            source.length,
-            "in",
-            incoming,
-            "out",
-            g.get(file).size,
-            "reachable including self",
-            reachable(file),
+            lines: countLines(source),
+            bytes: source.length,
+            staticIn: incomingCount(graphs.static, file),
+            staticOut: graphs.static.get(file).size,
+            valueIn: incomingCount(graphs.value, file),
+            valueOut: graphs.value.get(file).size,
+            allIn: incomingCount(graphs.all, file),
+            allOut: graphs.all.get(file).size,
+            staticReachable: reachable(graphs.static, file),
+        });
+    }
+    const routeChecks = [
+        // Pilot routes
+        ["pilot", prefix + "assemble.ts", memory + "memoryTasks.ts"],
+        ["pilot", structured + "recordJob.ts", memory + "memoryTasks.ts"],
+        ["pilot", structured + "rebuild.ts", memory + "memoryTasks.ts"],
+        ["pilot", "src/ts/characterCards.ts", "src/ts/parser/parser.svelte.ts"],
+        ["pilot", "src/ts/globalApi.svelte.ts", "src/ts/parser/parser.svelte.ts"],
+        // Prompt cycle routes
+        ["prompt", prefix + "runner.ts", structured + "recordJob.ts"],
+        ["prompt", structured + "recordJob.ts", prefix + "runner.ts"],
+        ["prompt", prefix + "runner.ts", prefix + "assemble.ts"],
+        ["prompt", prefix + "assemble.ts", prefix + "runner.ts"],
+        ["prompt", memory + "memoryTasks.ts", prefix + "assemble.ts"],
+        ["prompt", structured + "chapters.ts", prefix + "runner.ts"],
+        ["prompt", structured + "rebuild.ts", prefix + "runner.ts"],
+        ["prompt", structured + "testRun.ts", prefix + "runner.ts"],
+        ["prompt", structured + "flushJob.ts", prefix + "runner.ts"],
+        ["prompt", structured + "compactPreview.ts", prefix + "runner.ts"],
+        ["prompt", structured + "threadReview.ts", prefix + "runner.ts"],
+        ["prompt", "server/src/routes/structuredMemory.ts", prefix + "runner.ts"],
+        ["prompt", memory + "jobHost.ts", prefix + "runner.ts"],
+        ["prompt", memory + "jobHost.ts", prefix + "assemble.ts"],
+        ["prompt", memory + "jobHost.ts", memory + "memoryTasks.ts"],
+        ["prompt", memory + "limits.ts", memory + "memoryTasks.ts"],
+        // Data cycle routes
+        ["data", data + "resourceStore.ts", data + "chatStore.ts"],
+        ["data", data + "chatStore.ts", data + "resourceStore.ts"],
+        ["data", data + "resourceStore.ts", data + "memoryStore.ts"],
+        ["data", data + "memoryStore.ts", data + "resourceStore.ts"],
+        ["data", data + "resourceStore.ts", data + "checkpointStore.ts"],
+        ["data", data + "checkpointStore.ts", data + "resourceStore.ts"],
+        ["data", data + "chatStore.ts", data + "memoryStore.ts"],
+        ["data", data + "memoryStore.ts", data + "chatStore.ts"],
+        ["data", data + "checkpointStore.ts", data + "chatStore.ts"],
+        ["data", data + "checkpointStore.ts", data + "memoryStore.ts"],
+        ["data", data + "chats.ts", data + "resourceStore.ts"],
+        ["data", data + "dataHealth.ts", data + "resourceStore.ts"],
+        ["data", data + "snapshots.ts", data + "resourceStore.ts"],
+        ["data", data + "storePrimitives.ts", data + "resourceStore.ts"],
+        ["data", data + "storePrimitives.ts", data + "chatStore.ts"],
+        ["data", data + "memory/schema.ts", data + "chatStore.ts"],
+        ["data", data + "memory/schema.ts", data + "memoryStore.ts"],
+        // LLM cycle routes
+        ["llm", llm + "request.ts", llm + "openAI/responses.ts"],
+        ["llm", llm + "openAI/responses.ts", llm + "request.ts"],
+        ["llm", llm + "request.ts", llm + "openAI/requests.ts"],
+        ["llm", llm + "openAI/requests.ts", llm + "request.ts"],
+        ["llm", llm + "openAI/requests.ts", llm + "openAI/responses.ts"],
+        ["llm", llm + "openAI/responses.ts", llm + "openAI/requests.ts"],
+        ["llm", llm + "shared.ts", llm + "request.ts"],
+        ["llm", llm + "shared.ts", llm + "openAI/requests.ts"],
+        ["llm", llm + "shared.ts", llm + "openAI/responses.ts"],
+        // Residual non-targeted server routes
+        ["residual", llm + "requests.ts", "server/src/jobs/generationJobs.ts"],
+        ["residual", "server/src/jobs/generationJobs.ts", llm + "requests.ts"],
+        ["residual", "server/src/routes/structuredMemory.ts", structured + "writer.ts"],
+        ["residual", structured + "writer.ts", "server/src/routes/structuredMemory.ts"],
+        ["residual", data + "chatHistoryStore.ts", "server/src/routes/storage.ts"],
+        ["residual", data + "kinds.ts", "server/src/routes/storage.ts"],
+        ["residual", data + "kinds.ts", data + "resourceStore.ts"],
+        ["residual", structured + "dynamicItems.ts", structured + "retrieve.ts"],
+        ["residual", structured + "retrieve.ts", structured + "dynamicItems.ts"],
+    ].map(([group, from, to]) => ({
+        group,
+        from,
+        to,
+        static: formatRoute("static", from, to),
+        value: formatRoute("value", from, to),
+        all: formatRoute("all", from, to),
+    }));
+    const report = {
+        scannedFiles: files.length,
+        productionModules: graphs.static.size,
+        parseErrors,
+        nonliteralProduction: nonliteralProd,
+        unresolved: unresolvedList,
+        directedEdges: {
+            byKind: {
+                static: edgesByKind.static.size,
+                dynamic: edgesByKind.dynamic.size,
+                type: edgesByKind.type.size,
+            },
+            byMode: {
+                static: edgeTotal(graphs.static),
+                value: edgeTotal(graphs.value),
+                all: edgeTotal(graphs.all),
+            },
+        },
+        sccs: Object.fromEntries(
+            ["static", "value", "all"].map((mode) => [
+                mode,
+                sccs[mode].map((group, index) => ({
+                    index: index + 1,
+                    size: group.length,
+                    members: group,
+                    internalEdges: internalEdgeBreakdown(group, mode),
+                })),
+            ]),
+        ),
+        targetAreas: targetAreaHits,
+        fileMetrics,
+        routes: routeChecks,
+    };
+    if (jsonOutput) {
+        console.log(JSON.stringify(report, null, 2));
+        process.exit(0);
+    }
+    const fmtSizes = (mode) => `${sccs[mode].length} [${sccs[mode].map((g) => g.length).join(",")}]`;
+    console.log(
+        `Scanned files ${report.scannedFiles} | Production modules ${report.productionModules} | ` +
+            `Parse errors ${parseErrors.length} | Nonliteral production ${nonliteralProd.length} | ` +
+            `Unresolved ${unresolvedList.length}`,
+    );
+    console.log(
+        `Production directed edges: static ${report.directedEdges.byKind.static}, ` +
+            `dynamic ${report.directedEdges.byKind.dynamic}, type ${report.directedEdges.byKind.type} ` +
+            `(mode totals: static ${report.directedEdges.byMode.static}, ` +
+            `value ${report.directedEdges.byMode.value}, all ${report.directedEdges.byMode.all})`,
+    );
+    console.log(`SCCs: static ${fmtSizes("static")} | value ${fmtSizes("value")} | all ${fmtSizes("all")}`);
+    if (nonliteralProd.length) console.log(`Nonliteral production: ${nonliteralProd.join(", ")}`);
+    if (unresolvedList.length) console.log(`Unresolved specifiers: ${unresolvedList.join(", ")}`);
+    for (const mode of ["static", "value", "all"]) {
+        console.log(`\n=== SCC membership (${mode}: ${fmtSizes(mode)}) ===`);
+        for (const entry of report.sccs[mode]) {
+            const p = entry.internalEdges.primaryPairs;
+            const edgeNote =
+                mode === "static"
+                    ? `static=${p.static}`
+                    : mode === "value"
+                      ? `static=${p.static}, dynamic-only=${p.dynamic}`
+                      : `static=${p.static}, dynamic-only=${p.dynamic}, type-only=${p.type}`;
+            console.log(`#${entry.index} (${entry.size} files; internal edges: ${edgeNote})`);
+            console.log(`  ${entry.members.join(", ")}`);
+        }
+    }
+    console.log("\n=== Target server areas (prompt, data, llm) ===");
+    for (const [area, byMode] of Object.entries(report.targetAreas)) {
+        for (const mode of ["static", "value", "all"]) {
+            const hits = byMode[mode];
+            if (!hits.length) {
+                console.log(`${area} [${mode}]: none`);
+            } else {
+                for (const h of hits) {
+                    const p = h.internalEdges.primaryPairs;
+                    console.log(
+                        `${area} [${mode}]: SCC #${h.index} (size ${h.size}; ` +
+                            `static=${p.static}, dynamic-only=${p.dynamic}, type-only=${p.type}) -> ` +
+                            `${h.intersecting.join(", ")}`,
+                    );
+                }
+            }
+        }
+    }
+    console.log("\n=== Tracked file metrics ===");
+    for (const m of fileMetrics) {
+        console.log(
+            `${m.file} lines=${m.lines} bytes=${m.bytes} ` +
+                `static(in=${m.staticIn},out=${m.staticOut},reach=${m.staticReachable}) ` +
+                `value(in=${m.valueIn},out=${m.valueOut}) all(in=${m.allIn},out=${m.allOut})`,
         );
     }
-    for (const file of [prefix + "assemble.ts", memory + "structured/recordJob.ts", memory + "structured/rebuild.ts"])
-        console.log(file, "to task service", route(g, file, memory + "memoryTasks.ts"));
-    for (const file of ["src/ts/characterCards.ts", "src/ts/globalApi.svelte.ts"])
-        console.log(route(g, file, "src/ts/parser/parser.svelte.ts"));
-    for (const group of scc(g)) if (group.some((f) => f.startsWith(prefix))) console.log("Prompt cycle", group);
+    console.log("\n=== Directed routes (static | value | all) ===");
+    for (const r of routeChecks) {
+        console.log(`[${r.group}] ${r.from} -> ${r.to}`);
+        console.log(`  static: ${r.static}`);
+        if (r.value !== r.static) console.log(`  value : ${r.value}`);
+        if (r.all !== r.value) console.log(`  all   : ${r.all}`);
+    }
     process.exit(0);
 }
 
