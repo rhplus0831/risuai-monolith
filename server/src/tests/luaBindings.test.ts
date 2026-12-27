@@ -2333,4 +2333,43 @@ describe("requests from a device withholding plugins", () => {
             vi.useRealTimers();
         }
     });
+
+    it("returns alternate greetings from getCharacterFirstMessage and falls back to fmIndex in getCharacterLastMessage", async () => {
+        const code = button(`
+            alertNormal(id, json.encode({
+                omitted = getCharacterFirstMessage(id),
+                negOne = getCharacterFirstMessage(id, -1),
+                alt1 = getCharacterFirstMessage(id, 1),
+                outOfRange = getCharacterFirstMessage(id, 5),
+                negTwo = getCharacterFirstMessage(id, -2),
+                nonInt = getCharacterFirstMessage(id, 0.5),
+                lastChar = getCharacterLastMessage(id),
+            }))
+        `);
+        const chaId = await seedCharacter({
+            codes: [code],
+            extra: { firstMessage: "first!", alternateGreetings: ["alt 0", "alt 1"] },
+            chat: { fmIndex: 1, message: [{ chatId: "u1", role: "user", data: "hi", time: 0 }] },
+        });
+        const { events, terminal } = await runButton(chaId);
+        expect(terminal?.type).toBe("done");
+        expect(JSON.parse(notice(events, "alertNormal")!)).toEqual({
+            omitted: "first!",
+            negOne: "first!",
+            alt1: "alt 1",
+            outOfRange: "",
+            negTwo: "",
+            nonInt: "",
+            lastChar: "alt 1",
+        });
+
+        const clampedId = await seedCharacter({
+            codes: [button("alertNormal(id, getCharacterLastMessage(id))")],
+            extra: { firstMessage: "first!", alternateGreetings: ["alt 0"] },
+            chat: { fmIndex: 9, message: [{ chatId: "u1", role: "user", data: "hi", time: 0 }] },
+        });
+        const clamped = await runButton(clampedId);
+        expect(clamped.terminal?.type).toBe("done");
+        expect(notice(clamped.events, "alertNormal")).toBe("first!");
+    });
 });

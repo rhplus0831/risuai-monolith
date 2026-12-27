@@ -15,6 +15,8 @@
 - `src/lib/SideBars/LoreBook/LoreBookSetting.svelte` owns the tabs, bulk toggles and override accordion.
 - `src/lib/SideBars/LoreBook/LoreBookList.svelte` owns recursive lists. Start with `LORE_FILTER` and `filterMatches` for
   search, `LORE_SELECTION` and `deleteSelected` for bulk actions, and `removeEntry` for a single delete.
+- `src/ts/process/lorebookFolders.ts` owns `folderKey`, `shownFolderKeysWithout`, and `getLoreBookSubtree` for recursive
+  folder traversal with cycle and shared-key guards.
 - `src/lib/SideBars/LoreBook/LoreBookData.svelte` renders entries, folders and child links. See `activateLocally` for
   link creation and the header for deletion. `src/lib/SideBars/LoreBook/LoreEntryFields.svelte` shares the fields and
   token counter with override rows.
@@ -88,10 +90,12 @@
   turns read-only during the fence and editable after it, and a close after the fence saves through the lore writer.
   Every `LoreEntryFields` use passes [`onPopupUnsaved`](ui-theming.md#gui-primitives) (`lorePopupUnsaved`) for text it
   could not save ([Limitations](#limitations)).
-- `removeEntry` verifies click-time `recordValueIdentity` before deleting an entry or a folder and its direct members. A
-  folder owns members only through a nonempty string key (`folderKey`), so a keyless folder is deleted alone. So is one
-  whose entries another folder with the same key still shows (`folderShared`, a lorebook that was imported twice). The
-  question then says that they stay there, and nothing is deleted if that changed before the answer.
+- `removeEntry` revalidates `recordValueIdentity` and the confirmed `captureRemovalPlan` (outer `shared`,
+  `removedIdentities`, and `removedIds`) before deleting an entry or an unshared subtree (`getLoreBookSubtree`). Nothing
+  is deleted if sharing, descendant membership, or lost ids changed during confirmation.
+- A folder owns members only through a nonempty key (`folderKey`), so a keyless folder is deleted alone. So is one whose
+  key another folder outside it still shows (`folderShared`), while descendant keys reachable from another live folder
+  (`shownFolderKeysWithout`) are not expanded.
 - Both `LoreBookData` and `deleteSelected` cascade character lore deletions to the captured chat only when
   `chatFollowsHead(ref)`. Recheck the owner and fence after confirmation. Refuse deletion if the fenced chat links a
   target. Otherwise remove matching `child` links in one `setChatMeta`. A link stays while another entry of the list has

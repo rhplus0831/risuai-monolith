@@ -1,5 +1,10 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
+import {
+    extractThoughtsBlocks,
+    removeThoughtsBlocks,
+    stripLeadingThoughtsBlocks,
+} from "../../../shared/llm/responseChecks.ts";
 import { stripThoughtsBlock } from "../prompt/thoughts.ts";
 import { parseChatML } from "../prompt/triggers.ts";
 
@@ -98,6 +103,40 @@ describe("stripThoughtsBlock", () => {
         const result = stripThoughtsBlock(input);
         expect(result.text).toBe("<Thoughts>".repeat(99_999));
         expect(result.thoughts).toEqual(["x"]);
+    });
+});
+
+describe("balanced Thoughts helpers", () => {
+    it("extractThoughtsBlocks removes nested and empty blocks and strips trailing LF newlines only", () => {
+        expect(extractThoughtsBlocks("<Thoughts>outer<Thoughts>inner</Thoughts>tail</Thoughts>\n\nAnswer")).toEqual({
+            text: "Answer",
+            thoughts: ["outer<Thoughts>inner</Thoughts>tail"],
+        });
+        expect(extractThoughtsBlocks("A <Thoughts></Thoughts><Thoughts>plan</Thoughts>  \n\nB")).toEqual({
+            text: "A   \n\nB",
+            thoughts: ["", "plan"],
+        });
+        expect(extractThoughtsBlocks("A <Thoughts>a</Thoughts>\n<Thoughts>b</Thoughts>\n\nC")).toEqual({
+            text: "A C",
+            thoughts: ["a", "b"],
+        });
+    });
+
+    it("removeThoughtsBlocks removes nested blocks and empty blocks while preserving newlines", () => {
+        expect(removeThoughtsBlocks("<Thoughts>outer<Thoughts>inner</Thoughts>tail</Thoughts>\nOK")).toBe("\nOK");
+        expect(removeThoughtsBlocks("a<Thoughts></Thoughts>b")).toBe("ab");
+    });
+
+    it("stripLeadingThoughtsBlocks strips leading balanced blocks and preserves tags inside JSON", () => {
+        expect(
+            stripLeadingThoughtsBlocks(
+                '<Thoughts>outer<Thoughts>inner</Thoughts>tail</Thoughts>\n<Thoughts>two</Thoughts>\n{"text":"<Thoughts>quoted</Thoughts>"}',
+            ),
+        ).toBe('{"text":"<Thoughts>quoted</Thoughts>"}');
+        expect(stripLeadingThoughtsBlocks('<Thoughts>unclosed {"ok":true}')).toBe('<Thoughts>unclosed {"ok":true}');
+        expect(stripLeadingThoughtsBlocks('<Thoughts>\nMention <Thoughts> here.\n</Thoughts>\n{"text":"ok"}')).toBe(
+            '{"text":"ok"}',
+        );
     });
 });
 

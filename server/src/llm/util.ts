@@ -1,4 +1,5 @@
 // The helpers of `src/ts/util.ts` the request layer uses, copied for the server.
+import { stripLeadingThoughtsBlocks } from "../../../shared/llm/responseChecks.ts";
 
 /** `sleep`; with a signal it also ends early when the signal aborts (it never rejects). */
 export function sleep(ms: number, signal?: AbortSignal | null) {
@@ -118,12 +119,7 @@ export function base64url(source: Uint8Array | ArrayBuffer): string {
 
 export const jsonOutputTrimmer = (data: string) => {
     // Only leading reasoning blocks wrap the answer. Tags inside JSON strings are data.
-    data = data.trim();
-    while (data.startsWith("<Thoughts>")) {
-        const end = data.indexOf("</Thoughts>");
-        if (end < 0) return data;
-        data = data.slice(end + "</Thoughts>".length).trimStart();
-    }
+    data = stripLeadingThoughtsBlocks(data.trim());
     if (data.startsWith("```json") && data.endsWith("```")) {
         return data.slice(7, -3).trim();
     }

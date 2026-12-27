@@ -21,6 +21,7 @@ import {
 } from "../../../../shared/memory.ts";
 import type { OpenAIChat } from "../../../../shared/openai.ts";
 import { type TaskResult, TaskRateLimiter } from "../../../../shared/taskRateLimiter.ts";
+import { removeThoughtsBlocks } from "../../../../shared/llm/responseChecks.ts";
 import { messages as llmMessages } from "../../llm/messages.ts";
 import { MAX_REGEX_MATCHES, MAX_REGEX_OUTPUT_CHARS } from "../../scripts/worker.ts";
 import { DEFAULT_REGEX_DEADLINE_MS, MAX_REGEX_INPUT_CHARS } from "../../scripts/workerPool.ts";
@@ -2594,8 +2595,7 @@ async function summarize(
         }
 
         // Remove thoughts content for API
-        const thoughtsRegex = /<Thoughts>[\s\S]*?<\/Thoughts>/g;
-        const result = response.result.replace(thoughtsRegex, "").trim();
+        const result = removeThoughtsBlocks(response.result).trim();
 
         if (result.length === 0) {
             throw new Error("Empty summary after removing thoughts content");

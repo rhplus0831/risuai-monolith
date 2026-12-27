@@ -6,6 +6,7 @@ import type { OpenAIChat } from "../index.svelte";
 import { requestChatData } from "../request/request";
 import { chatCompletion } from "../webllm";
 import { replaceInlayTokens } from "src/ts/util/inlayTokens";
+import { removeThoughtsBlocks } from "../../../../shared/llm/responseChecks.ts";
 import { type HypaV3Preset, type HypaV3Settings, summaryMessages } from "../../../../shared/memory.ts";
 import { chatHypaV3Preset, chatMemoryProfileId, type ChatMemoryInput } from "../../../../shared/chatMemory.ts";
 import { chatEntry, currentChatRef, type ChatRef } from "src/ts/storage/chatStore.svelte";
@@ -122,8 +123,7 @@ export async function summarizeWithSettings(
         }
 
         // Remove thoughts content for API
-        const thoughtsRegex = /<Thoughts>[\s\S]*?<\/Thoughts>/g;
-        const result = response.result.replace(thoughtsRegex, "").trim();
+        const result = removeThoughtsBlocks(response.result).trim();
 
         if (result.length === 0) {
             throw new Error("Empty summary after removing thoughts content");

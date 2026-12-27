@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { toolInputJson } from "../toolHistory.ts";
 import { messages as language } from "../messages.ts";
 import { LLMFlags, LLMFormat, LLMProvider } from "../../../../shared/llm.ts";
+import { extractThoughtsBlocks } from "../../../../shared/llm/responseChecks.ts";
 import { parseOpenAIUsage } from "../../../../shared/llm/usage.ts";
 import {
     NANOGPT_LEGACY_ENDPOINT,
@@ -1401,11 +1402,12 @@ function wrapToolStream(
             let lastValue: StreamResponseChunk = { "0": "" };
 
             const extractThoughts = (text: string) => {
+                const { text: content, thoughts } = extractThoughtsBlocks(text);
                 let reasoningContent = "";
-                const content = text.replace(/<Thoughts>\n?([\s\S]*?)\n?<\/Thoughts>\n*/g, (_, p1: string) => {
-                    reasoningContent += (reasoningContent ? "\n" : "") + p1;
-                    return "";
-                });
+                for (const thought of thoughts) {
+                    const trimmed = thought.trim();
+                    if (trimmed) reasoningContent += (reasoningContent ? "\n" : "") + trimmed;
+                }
                 return {
                     content,
                     reasoningContent,

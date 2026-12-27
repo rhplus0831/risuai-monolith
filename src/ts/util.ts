@@ -1,3 +1,4 @@
+import { removeThoughtsBlocks } from "../../shared/llm/responseChecks.ts";
 import { characterList, selectedCharacter } from "./storage/characterStore.svelte";
 import { effectiveCharacter } from "./storage/characterVersions.svelte";
 import { chatEntry, currentChatRef } from "./storage/chatStore.svelte";
@@ -699,9 +700,9 @@ export function fileNamePart(value: string, fallback: string): string {
     return value.replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_").trim() || fallback;
 }
 
-/** Removes nonempty <Thoughts> blocks, unwraps one enclosing lowercase json fence and trims whitespace. */
+/** Removes balanced <Thoughts> blocks, unwraps one enclosing lowercase json fence and trims whitespace. */
 export const jsonOutputTrimmer = (data: string) => {
-    data = data.replace(/<Thoughts>(.+?)<\/Thoughts>/gms, "").trim();
+    data = removeThoughtsBlocks(data).trim();
     if (data.startsWith("```json") && data.endsWith("```")) {
         data = data.slice(7, -3).trim();
     }

@@ -279,7 +279,7 @@ const definesMathMacro = /\\(?:[egx]?def|(?:re)?newcommand|providecommand|(?:fut
  * (`customQuotes`), wrapped in `<mark risu-mark>` for styling unless `unformatQuotes`. `$$...$$` becomes KaTeX
  * MathML first and stays in the Markdown source when it exceeds the render budget or KaTeX fails.
  */
-function renderMarkdown(md: MarkdownIt, data: string, metadata?: MarkdownRenderMetadata) {
+function renderMarkdown(md: MarkdownIt, data: string, metadata?: MarkdownRenderMetadata, inline = false) {
     let quotes = ["“", "”", "‘", "’"];
     if (settings.ui.customQuotes) {
         quotes = settings.ui.customQuotesData ?? quotes;
@@ -320,7 +320,7 @@ function renderMarkdown(md: MarkdownIt, data: string, metadata?: MarkdownRenderM
             return match;
         }
     });
-    let text = risuUnescape(md.render(data.replace(/“|”/g, '"').replace(/‘|’/g, "'")));
+    let text = risuUnescape(md[inline ? "renderInline" : "render"](data.replace(/“|”/g, '"').replace(/‘|’/g, "'")));
 
     if (settings.ui.unformatQuotes) {
         text = text.replace(/\uE9b0/gu, quotes[0]).replace(/\uE9b1/gu, quotes[1]);
@@ -2374,7 +2374,7 @@ export function applyMarkdownToNode(node: Node) {
     if (node.nodeType === Node.TEXT_NODE) {
         const text = node.textContent;
         if (text) {
-            let markdown = renderMarkdown(md, text);
+            let markdown = renderMarkdown(md, text, undefined, true);
             if (markdown !== text) {
                 const span = (node.ownerDocument ?? document).createElement("span");
                 span.innerHTML = markdown;

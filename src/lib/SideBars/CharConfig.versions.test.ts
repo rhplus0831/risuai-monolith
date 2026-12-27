@@ -209,6 +209,23 @@ it("shows the restricted editor for a private head and restores Display on retur
     expect(heading()).not.toBe(language.characterDisplay);
     expect(get(CharConfigSubMenu)).toBe(1);
 
+    // Private heads show a reduced toolbar with only tabs 0 and 6; tab 6 exposes only remove.
+    const tabButtons = target.querySelectorAll("div.flex.mb-2 > button");
+    expect(tabButtons).toHaveLength(2);
+    tabButtons[1].dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    flushSync();
+    expect(get(CharConfigSubMenu)).toBe(6);
+    expect(target.textContent).toContain(language.removeCharacter);
+    expect(target.textContent).not.toContain(language.exportCharacter);
+    expect(target.textContent).not.toContain("Merge into another character…");
+    expect(target.querySelector("[data-char-config-version-history]")).toBeNull();
+
+    // Switching back to a non-allowed tab keeps tab 0 without mutating the store.
+    CharConfigSubMenu.set(1);
+    flushSync();
+    expect(target.textContent).toContain(language.customNotificationMessage);
+    expect(get(CharConfigSubMenu)).toBe(1);
+
     flushSync(() => selectCharacter(chaId));
     expect(heading()).toBe(language.characterDisplay);
 });
@@ -217,6 +234,7 @@ it("lists the servers a card asked about, a private one too, and asks again abou
     const answers = () => characterSnapshot(privateId)!.remoteMedia;
     const rows = () => [...target.querySelectorAll("li")].map((row) => row.textContent.replace(/\s+/g, " ").trim());
     const removeLast = () => flushSync(() => [...target.querySelectorAll<HTMLElement>("li button")].at(-1)!.click());
+    CharConfigSubMenu.set(0);
     selectCharacter(privateId);
     render();
     expect(rows()).toEqual([]);

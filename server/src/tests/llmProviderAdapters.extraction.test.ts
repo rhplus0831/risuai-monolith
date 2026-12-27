@@ -54,6 +54,16 @@ describe("Extract JSON", () => {
         expect(recorded.result).toEqual({ type: "success", result: response });
     });
 
+    it("strips nested leading Thoughts blocks while keeping literal tags inside JSON", async () => {
+        const response = "example <Thoughts>quoted</Thoughts> text";
+        const text =
+            "<Thoughts>outer<Thoughts>inner</Thoughts>tail</Thoughts>\n```json\n" +
+            JSON.stringify({ response }) +
+            "\n```";
+        const recorded = await run({ settings: { preset }, arg: prompt(), upstream: () => chat(text) });
+        expect(recorded.result).toEqual({ type: "success", result: response });
+    });
+
     it.each([
         { text: answer, expected: "Hello" },
         { text: '{"response":{"text":["Hello"]}}', expected: '{"text":["Hello"]}' },

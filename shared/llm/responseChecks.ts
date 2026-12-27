@@ -79,9 +79,9 @@ const INLAY_MARKER =
  * each of its two tags has a partner that explains it: one inside (a quoted block, two blocks that the model wrote
  * itself), or one farther away that ends its line too and belongs to no such block (the outer block of a quoted one).
  */
-function takeThoughtsBlocks(text: string, keepEmpty: boolean): { text: string; thoughts: string[] } {
+function pairThoughtsTags(text: string) {
     if (!text.includes(THOUGHTS_CLOSE)) {
-        return { text, thoughts: [] };
+        return null;
     }
     const tags = [...text.matchAll(THOUGHTS_TAG)].map((tag) => {
         const end = tag.index + tag[0].length;
@@ -120,6 +120,20 @@ function takeThoughtsBlocks(text: string, keepEmpty: boolean): { text: string; t
         }
         partner.set(opening, closing);
     }
+    return { tags, partner };
+}
+
+function takeThoughtsBlocks(
+    text: string,
+    keepEmpty: boolean,
+    options?: { stripTrailingNewlines?: boolean },
+): { text: string; thoughts: string[] } {
+    const paired = pairThoughtsTags(text);
+    if (!paired) {
+        return { text, thoughts: [] };
+    }
+    const { tags, partner } = paired;
+    const stripTrailingNewlines = options?.stripTrailingNewlines === true;
     const thoughts: string[] = [];
     let kept = "";
     let cursor = 0;
@@ -133,9 +147,13 @@ function takeThoughtsBlocks(text: string, keepEmpty: boolean): { text: string; t
         if (keepEmpty && !thought) {
             continue;
         }
+        let end = tags[closing].end;
+        if (stripTrailingNewlines) {
+            while (end < text.length && text.charCodeAt(end) === 10) end++;
+        }
         thoughts.push(thought);
         kept += text.slice(cursor, tag.start);
-        cursor = tags[closing].end;
+        cursor = end;
     }
     return { text: kept + text.slice(cursor), thoughts };
 }
@@ -143,6 +161,35 @@ function takeThoughtsBlocks(text: string, keepEmpty: boolean): { text: string; t
 /** `text` without its `<Thoughts>…</Thoughts>` blocks. */
 export function removeThoughtsBlocks(text: string): string {
     return takeThoughtsBlocks(text, false).text;
+}
+
+/**
+ * Removes balanced `<Thoughts>…</Thoughts>` blocks (including empty blocks) and consumes LF newlines immediately
+ * following each closing tag, returning the remaining text and each block's content.
+ */
+export function extractThoughtsBlocks(text: string): { text: string; thoughts: string[] } {
+    return takeThoughtsBlocks(text, false, { stripTrailingNewlines: true });
+}
+
+/**
+ * Strips leading balanced `<Thoughts>…</Thoughts>` blocks and whitespace after each block. Stops at the first
+ * non-thought content or unclosed leading block so literal `<Thoughts>` tags inside JSON values survive.
+ */
+export function stripLeadingThoughtsBlocks(text: string): string {
+    const trimmed = text.trimStart();
+    if (!trimmed.startsWith(THOUGHTS_OPEN)) return trimmed;
+    const paired = pairThoughtsTags(trimmed);
+    if (!paired) return trimmed;
+    let cursor = 0;
+    let tagIndex = 0;
+    while (tagIndex < paired.tags.length && paired.tags[tagIndex].start === cursor) {
+        const closing = paired.partner.get(tagIndex);
+        if (closing === undefined) break;
+        cursor = paired.tags[closing].end;
+        while (cursor < trimmed.length && /\s/.test(trimmed[cursor])) cursor++;
+        tagIndex = closing + 1;
+    }
+    return trimmed.slice(cursor);
 }
 
 /**

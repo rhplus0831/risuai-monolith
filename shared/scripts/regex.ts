@@ -139,16 +139,36 @@ function parseScripts(scripts: customscript[]): ParsedScript[] {
  * The plain replacement path (`replaceAndParse`) skips `parse` only when `replaced === data`
  * (including a match replaced with the same string) and `isCbsPlainText` in
  * `shared/cbs/evaluator.ts` finds no `{{`, `{#`, or case-insensitive `<user>`/`<char>`/`<bot>`.
- * Skipping that host parse also skips its CBS budget check. Changed plain replacements and
- * matched move results always pass through `parse`. The check sees the current text, including
- * constructs introduced by an earlier script. An unmatched `@@`/action branch does not parse
- * its result; `<cbs>` may already have parsed its pattern before matching.
+ * Skipping that host parse also skips its CBS budget check. Changed plain replacements,
+ * matched `@@inject` edits, matched move results (or unchanged move text containing CBS), and
+ * changed `@@repeat_back` edits run bounded multi-pass CBS (`parseScriptCBS`). The check sees the
+ * current text, including constructs introduced by an earlier script. Unmatched `@@`/action
+ * branches other than `@@repeat_back` do not parse their result; `<cbs>` may already have
+ * parsed its pattern before matching.
  */
+export const MAX_SCRIPT_CBS_PASSES = 5;
+
+/**
+ * Evaluates CBS up to `MAX_SCRIPT_CBS_PASSES` times, stopping early on a fixed point or once
+ * `isCbsPlainText` holds.
+ */
+export function parseScriptCBS(text: string, parse: (text: string) => string): string {
+    let current = text;
+    for (let pass = 0; pass < MAX_SCRIPT_CBS_PASSES; pass++) {
+        const next = parse(current);
+        if (next === current || isCbsPlainText(next)) {
+            return next;
+        }
+        current = next;
+    }
+    return current;
+}
+
 export function runRegexScripts(data: string, scripts: customscript[], run: RegexScriptRun): string {
     const { mode, chatID, parse } = run;
     const replaceAndParse = (reg: RegExp, outScript: string) => {
         const replaced = data.replace(reg, outScript);
-        return replaced === data && isCbsPlainText(replaced) ? replaced : parse(replaced);
+        return replaced === data && isCbsPlainText(replaced) ? replaced : parseScriptCBS(replaced, parse);
     };
 
     function executeScript(pscript: ParsedScript) {
@@ -211,13 +231,17 @@ export function runRegexScripts(data: string, scripts: customscript[], run: Rege
                         chatID !== -1
                     ) {
                         run.applyEffect({ kind: "inject", text: data });
-                        data = data.replace(reg, "");
+                        const replaced = data.replace(reg, "");
+                        if (replaced !== data) {
+                            data = parseScriptCBS(replaced, parse);
+                        }
                     } else if (
                         outScript.startsWith("@@move_top") ||
                         outScript.startsWith("@@move_bottom") ||
                         pscript.actions.includes("move_top") ||
                         pscript.actions.includes("move_bottom")
                     ) {
+                        const beforeMove = data;
                         const isGlobal = flag.includes("g");
                         const matchAll = isGlobal ? data.matchAll(reg) : [data.match(reg)];
                         data = data.replace(reg, "");
@@ -250,8 +274,10 @@ export function runRegexScripts(data: string, scripts: customscript[], run: Rege
                                 }
                             }
                         }
-                        // The moved text goes through the CBS parser like any other replacement.
-                        data = parse(data);
+                        // The moved text goes through bounded multi-pass CBS like any other replacement.
+                        if (data !== beforeMove || !isCbsPlainText(data)) {
+                            data = parseScriptCBS(data, parse);
+                        }
                     } else {
                         data = replaceAndParse(reg, outScript);
                     }
@@ -260,6 +286,7 @@ export function runRegexScripts(data: string, scripts: customscript[], run: Rege
                         (outScript.startsWith("@@repeat_back") || pscript.actions.includes("repeat_back")) &&
                         chatID !== -1
                     ) {
+                        const beforeRepeat = data;
                         const v = outScript.split(" ", 2)[1];
                         const lastChat = withoutHiddenCalls(run.repeatBackSource());
 
@@ -283,6 +310,9 @@ export function runRegexScripts(data: string, scripts: customscript[], run: Rege
                                     data = r[0] + "\n" + data;
                                     break;
                             }
+                        }
+                        if (data !== beforeRepeat) {
+                            data = parseScriptCBS(data, parse);
                         }
                     }
                 }

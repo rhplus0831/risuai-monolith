@@ -1,5 +1,6 @@
 import { auxSecretSet } from "../storage/auxSecrets";
 import { resolveNovelAIImageTarget, resolveOpenAICompatImageTarget } from "../../../shared/auxTargets.ts";
+import { removeThoughtsBlocks } from "../../../shared/llm/responseChecks.ts";
 import { debugLog } from "../diagnostics/debugLog";
 import { settings } from "../storage/settingsViews.svelte";
 import { type character } from "../storage/database.svelte";
@@ -106,7 +107,7 @@ export async function stableDiff(
             return false;
         }
 
-        const r = rq.result.replace(/<Thoughts>[\s\S]*?<\/Thoughts>/g, "").trim();
+        const r = removeThoughtsBlocks(rq.result).trim();
 
         const genPrompt = currentChar.newGenData.prompt.replaceAll("{{slot}}", r);
         const neg = currentChar.newGenData.negative;

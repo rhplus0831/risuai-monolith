@@ -12,8 +12,8 @@ import { warmScriptWorkers } from "./warmScriptWorkers.ts";
 // `repeatBack`, `effect`) answered on the main thread in script order, each effect exactly once where
 // its script matched; an abort inside a host effect ending the task with no later host call; the
 // bounds shared with Lua tasks as JSON (a CBS argument over 16 MiB failing the task with no later
-// host call, not even a later script's effect; a result over 16 MiB as JSON refused whether the raw
-// text or its escaping crosses the cap, also for a `@@repeat_back` that never reaches `parse`); and
+// host call, not even a later script's effect, including after `@@repeat_back`; an oversized input
+// refused before running scripts); and
 // the worker reused by a plain run afterwards. The engine's own semantics are pinned in
 // `regex.test.ts`; the send that runs this task in `promptRunner.test.ts`.
 
@@ -75,9 +75,16 @@ describe("the regex scripts task", () => {
             host,
         );
         // `a` -> `x` through `parse`; the emotion; the inject of the text as it is then, its match
-        // removed; `@@repeat_back` (no `z` in the text) appends the previous reply's `z`.
+        // removed and parsed; `@@repeat_back` (no `z` in the text) appends the previous reply's `z` and parses.
         expect(result).toEqual({ data: "x b z" });
-        expect(calls).toEqual(["parse:x b c", "effect:emotion", "effect:inject", "repeatBack"]);
+        expect(calls).toEqual([
+            "parse:x b c",
+            "effect:emotion",
+            "effect:inject",
+            "parse:x b ",
+            "repeatBack",
+            "parse:x b z",
+        ]);
         expect(effects).toEqual([
             { kind: "emotion", name: "happy" },
             { kind: "inject", text: "x b c" },
@@ -125,25 +132,30 @@ describe("the regex scripts task", () => {
         expect(effects).toEqual([]);
     }, 60_000);
 
-    it("refuses a result over the cap as JSON, whether by its length or by its escaping, also without a parse round trip", async () => {
-        // `@@repeat_back` appends the previous reply's match (`y` or `\\` runs, absent from the text)
-        // with no `parse`.
+    it("refuses an oversized @@repeat_back CBS input (raw or escaped) and an oversized task input", async () => {
         const appending = (previous: string) =>
             recordingHost({ parse: (text) => text, repeatBack: () => previous }).host;
-        // 9 MiB of text and 9 MiB appended: 18 MiB of text.
-        const raw = await run(
+        // 9 MiB of text and 9 MiB appended: 18 MiB enters `parse` after `@@repeat_back`.
+        const repeatRaw = await run(
             "x".repeat(9 * MIB),
             [script({ in: "y+", out: "@@repeat_back end" })],
             appending("y".repeat(9 * MIB)),
         );
-        expect(raw).toEqual({ error: "Regex scripts: the result is too large" });
+        expect(repeatRaw).toEqual({ error: "Regex scripts: a CBS input too large" });
         // 5 MiB of quotes and 5 MiB of backslashes: 10 MiB of text, over 20 MiB once escaped as JSON.
-        const escaped = await run(
+        const repeatEscaped = await run(
             '"'.repeat(5 * MIB),
             [script({ in: "\\\\+", out: "@@repeat_back end" })],
             appending("\\".repeat(5 * MIB)),
         );
-        expect(escaped).toEqual({ error: "Regex scripts: the result is too large" });
+        expect(repeatEscaped).toEqual({ error: "Regex scripts: a CBS input too large" });
+
+        // Input already over 16 MiB as JSON is rejected before the script runs.
+        const passthrough = recordingHost({ parse: (text) => text }).host;
+        expect(await run("y".repeat(18 * MIB), [script({ in: "absent", out: "z" })], passthrough)).toEqual({
+            error: "Lua input too large",
+        });
+
         // The same append on a small text is fine, on the same worker.
         expect(await run("ab", [script({ in: "y+", out: "@@repeat_back end" })], appending("yy"))).toEqual({
             data: "abyy",

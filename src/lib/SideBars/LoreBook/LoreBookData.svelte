@@ -24,10 +24,10 @@
     import TextInput from "../../UI/GUI/TextInput.svelte";
     import LoreEntryFields from "./LoreEntryFields.svelte";
     import LoreBookList, {
+        captureRemovalPlan,
         folderKey,
-        folderShared,
-        idsLostWith,
         LORE_SELECTION,
+        type LoreBookRemovalPlan,
         type LoreSelection,
         useLoreLinks,
     } from "./LoreBookList.svelte";
@@ -64,8 +64,8 @@
 
     interface Props {
         value: loreBook;
-        /** `shared`: the question said that a folder's entries stay in another folder (`folderShared`). */
-        onRemove?: (expectedIdentity: symbol | null, shared?: boolean) => boolean | void;
+        /** `plan`: confirmed sharing, removed entry identities, and lost ids revalidated before mutation. */
+        onRemove?: (expectedIdentity: symbol | null, plan?: LoreBookRemovalPlan) => boolean | void;
         onClose?: (isDetail?: boolean) => void;
         onOpen?: (isDetail?: boolean) => void;
         onFolderActive?: (active: boolean) => void;
@@ -291,12 +291,12 @@
                     if (locked) return;
                     const expectedIdentity = captureIdentity(value);
                     if (expectedIdentity === null) return;
-                    // Keep only the entry's primitives and the chat address across the dialogs.
-                    const key = folderKey(value);
+                    // Keep only the entry's primitives, identity symbols, and the chat address across the dialogs.
                     const list = externalLoreBooks ?? [];
-                    const members = key !== null ? list.filter((entry) => entry.folder === key) : [];
-                    const shared = folderShared(list, value);
-                    const removedIds = idsLostWith(list, shared ? [value] : [value, ...members]);
+                    const captured = captureRemovalPlan(list, value);
+                    if (!captured) return;
+                    const { plan, memberCount } = captured;
+                    const { shared, removedIds } = plan;
                     const isCharacterEntry = !!selectedCharacter()?.globalLore.includes(value);
                     const chatTarget = currentChatRef();
                     const chatOwner = chatTarget ? chatOwnerToken(chatTarget.chaId) : null;
@@ -316,20 +316,20 @@
                     }
                     const unpin = cascades ? pinChat(chatTarget) : undefined;
                     try {
-                        if (members.length > 0) {
+                        if (memberCount > 0) {
                             const question = shared ? language.sharedFolderRemoveConfirm : language.folderRemoveConfirm;
                             if (!(await alertConfirm(question))) return;
                         }
                         if (!(await alertConfirm(removeMessage))) return;
                         if (!cascades || !chatTarget) {
-                            onRemove(expectedIdentity, shared);
+                            onRemove(expectedIdentity, plan);
                             return;
                         }
 
                         try {
                             await ensureChatWindowLoaded(chatTarget);
                         } catch (error) {
-                            onRemove(expectedIdentity, shared);
+                            onRemove(expectedIdentity, plan);
                             alertError(error);
                             return;
                         }
@@ -344,7 +344,7 @@
                             alertError(language.chatGenerating);
                             return;
                         }
-                        if (!onRemove(expectedIdentity, shared) || !linked) return;
+                        if (!onRemove(expectedIdentity, plan) || !linked) return;
                         try {
                             setChatMeta(chatTarget, { localLore: localLore.filter((entry) => !isRemovedChild(entry)) });
                         } catch (error) {

@@ -4,7 +4,11 @@
     import { selectedChat } from "src/ts/storage/chatStore.svelte";
     import { offOverrideIds } from "../../../../shared/lore/overrides.ts";
     import { type loreBook } from "src/ts/storage/database.svelte";
+    import { folderKey, getLoreBookSubtree, shownFolderKeysWithout } from "src/ts/process/lorebookFolders";
+    import { DetachedWrapperError, recordValueIdentity } from "src/ts/storage/records.svelte";
     import { type PreparedQuery, matchesAny } from "src/ts/util/koreanSearch";
+
+    export { folderKey };
 
     // The root list and its nested rows all resolve links against the same card, including pinned versions.
     const LORE_LINKS = Symbol("loreLinks");
@@ -29,26 +33,12 @@
     }
 
     /**
-     * The key a folder's entries name in `folder`, or null when `book` is not a folder or has no key
-     * (imports and old data): such a folder owns no entries, and its empty key never means the root.
-     */
-    export function folderKey(book: loreBook): string | null {
-        return book.mode === "folder" && typeof book.key === "string" && book.key !== "" ? book.key : null;
-    }
-
-    /**
      * Whether another folder of `list` still shows the entries of `book`'s key without `book`: it has the same key
      * (a lorebook that was imported twice) and does not lie inside `book`.
      */
     export function folderShared(list: readonly loreBook[], book: loreBook): boolean {
         const key = folderKey(book);
-        const others = list.filter((other) => other !== book && folderKey(other) !== null);
-        const shown = new Set<string>();
-        for (let size = -1; size < shown.size;) {
-            size = shown.size;
-            for (const other of others) if (!other.folder || shown.has(other.folder)) shown.add(other.key);
-        }
-        return key !== null && shown.has(key);
+        return key !== null && shownFolderKeysWithout(list, book).has(key);
     }
 
     /** The ids `list` no longer has without `removed`. A doubled lorebook holds each id twice. */
@@ -57,6 +47,58 @@
         const ids = new Set([...gone].map((book) => book.id).filter((id): id is string => !!id));
         for (const book of list) if (!gone.has(book)) ids.delete(book.id);
         return ids;
+    }
+
+    /** Confirmed deletion set captured before dialogs and rechecked against the live list before mutation. */
+    export interface LoreBookRemovalPlan {
+        readonly shared: boolean;
+        readonly removedIdentities: ReadonlySet<symbol>;
+        readonly removedIds: ReadonlySet<string>;
+    }
+
+    const sameSet = <T,>(a: ReadonlySet<T>, b: ReadonlySet<T>): boolean => {
+        if (a.size !== b.size) return false;
+        for (const value of a) if (!b.has(value)) return false;
+        return true;
+    };
+
+    const computeRemoval = (
+        list: readonly loreBook[],
+        book: loreBook,
+    ): { plan: LoreBookRemovalPlan; memberCount: number; removed: Set<loreBook> } | null => {
+        const key = folderKey(book);
+        const shown = shownFolderKeysWithout(list, book);
+        const shared = key !== null && shown.has(key);
+        const subtree = getLoreBookSubtree(list, book, shared ? undefined : shown);
+        const memberCount = subtree.size - 1;
+        const removed = shared ? new Set([book]) : subtree;
+        const removedIdentities = new Set<symbol>();
+        for (const item of removed) {
+            try {
+                removedIdentities.add(recordValueIdentity(item));
+            } catch (error) {
+                if (error instanceof DetachedWrapperError) return null;
+                throw error;
+            }
+        }
+        return {
+            plan: {
+                shared,
+                removedIdentities,
+                removedIds: idsLostWith(list, removed),
+            },
+            memberCount,
+            removed,
+        };
+    };
+
+    /** Captures a folder or entry deletion plan and descendant count before confirmation dialogs. */
+    export function captureRemovalPlan(
+        list: readonly loreBook[],
+        book: loreBook,
+    ): { plan: LoreBookRemovalPlan; memberCount: number } | null {
+        const computed = computeRemoval(list, book);
+        return computed ? { plan: computed.plan, memberCount: computed.memberCount } : null;
     }
 
     /**
@@ -129,7 +171,7 @@
     import { chatFollowsHead } from "src/ts/storage/characterVersions.svelte";
     import LoreBookData from "./LoreBookData.svelte";
     import Sortable from "sortablejs/modular/sortable.core.esm.js";
-    import { DetachedWrapperError, recordValueIdentity, replaceRecordList } from "src/ts/storage/records.svelte";
+    import { replaceRecordList } from "src/ts/storage/records.svelte";
     import { onDestroy, onMount, tick, untrack } from "svelte";
     import { sleep, sortableOptions } from "src/ts/util";
     import { v4 } from "uuid";
@@ -827,10 +869,11 @@
         }
     };
     /**
-     * Removes `book` (a folder with its entries, or alone when `shared`, `folderShared` at the question) from the shown
-     * list when `expectedIdentity` matches; reports whether it was held and matched.
+     * Removes `book` (a folder with its unshared subtree, or alone when `shared`) from the shown list when
+     * `expectedIdentity` and the confirmed `plan` (outer sharing, removed identities, and lost ids) still match;
+     * reports whether the deletion ran.
      */
-    const removeEntry = (book: loreBook, expectedIdentity: symbol | null, shared = false): boolean => {
+    const removeEntry = (book: loreBook, expectedIdentity: symbol | null, plan?: LoreBookRemovalPlan): boolean => {
         if (expectedIdentity === null) return false;
         const lore = listHolding(book);
         if (!lore) return false;
@@ -840,17 +883,30 @@
             if (error instanceof DetachedWrapperError) return false;
             throw error;
         }
-        // The other folder came or went since the question, which said what happens to the entries.
-        if (folderShared(lore, book) !== shared) return false;
-        if (openedRefs.has(book)) {
-            onClose(book.mode !== "folder", book);
+        const live = computeRemoval(lore, book);
+        if (!live) return false;
+        if (plan) {
+            // Abort if outer sharing, any descendant's sharing/membership, or lost ids changed during confirmation.
+            if (
+                live.plan.shared !== plan.shared ||
+                !sameSet(live.plan.removedIdentities, plan.removedIdentities) ||
+                !sameSet(live.plan.removedIds, plan.removedIds)
+            ) {
+                return false;
+            }
+        } else if (live.plan.shared || live.removed.size !== 1) {
+            return false;
         }
-        const key = shared ? null : folderKey(book);
-        if (key !== null) {
-            // Filter out the folder and all items belonging to it, in place (one write of the list)
+        for (const item of live.removed) {
+            if (openedRefs.has(item)) {
+                onClose(item.mode !== "folder", item);
+            }
+        }
+        if (live.removed.size > 1) {
+            // Filter out the folder and its removable descendants in place (one write of the list).
             replaceRecordList(
                 lore,
-                lore.filter((item) => item !== book && item.folder !== key),
+                lore.filter((item) => !live.removed.has(item)),
             );
         } else {
             const index = lore.indexOf(book);
@@ -1020,7 +1076,7 @@
                             {ancestorHidden}
                             {openFolders}
                             isLastInContainer={book === lastVisibleItem}
-                            onRemove={(expectedIdentity, shared) => removeEntry(book, expectedIdentity, shared)}
+                            onRemove={(expectedIdentity, plan) => removeEntry(book, expectedIdentity, plan)}
                             onFolderActive={(active) => setFolderActive(book, active)}
                             onOpen={(isDetail = true) => onOpen(isDetail, book)}
                             onClose={(isDetail = true) => onClose(isDetail, book)}
@@ -1054,7 +1110,7 @@
                             {ancestorHidden}
                             {openFolders}
                             isLastInContainer={book === lastVisibleItem}
-                            onRemove={(expectedIdentity, shared) => removeEntry(book, expectedIdentity, shared)}
+                            onRemove={(expectedIdentity, plan) => removeEntry(book, expectedIdentity, plan)}
                             onFolderActive={(active) => setFolderActive(book, active)}
                             onOpen={(isDetail = true) => onOpen(isDetail, book)}
                             onClose={(isDetail = true) => onClose(isDetail, book)}
@@ -1088,7 +1144,7 @@
                             {ancestorHidden}
                             {openFolders}
                             isLastInContainer={book === lastVisibleItem}
-                            onRemove={(expectedIdentity, shared) => removeEntry(book, expectedIdentity, shared)}
+                            onRemove={(expectedIdentity, plan) => removeEntry(book, expectedIdentity, plan)}
                             onFolderActive={(active) => setFolderActive(book, active)}
                             onOpen={(isDetail = true) => onOpen(isDetail, book)}
                             onClose={(isDetail = true) => onClose(isDetail, book)}

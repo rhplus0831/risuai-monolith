@@ -88,6 +88,8 @@ describe("applyMarkdownToNode", () => {
         const span = body.querySelector("p > span");
         expect(span).not.toBeNull();
         expect(span?.querySelector("strong")?.outerHTML).toBe("<strong>bold</strong>");
+        expect(span?.querySelector("p")).toBeNull();
+        expect(body.querySelectorAll("p")).toHaveLength(1);
     });
 });
 

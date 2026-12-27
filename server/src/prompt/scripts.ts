@@ -8,6 +8,7 @@ import type { triggerscript } from "../../../shared/triggers.ts";
 import type { OpenAIChat } from "../../../shared/openai.ts";
 import {
     createScriptCache,
+    parseScriptCBS,
     regexScriptCacheKey,
     type RegexScriptEffect,
     type RegexScriptMode,
@@ -247,7 +248,7 @@ export async function runScriptTail(
     // What these two modes return is stored as the message.
     const forStorage = mode === "editinput" || mode === "editoutput";
     const parse = (text: string) => evaluator.risuChatParser(text, { chatID, cbsConditions, chatRef, forStorage });
-    let data = parse(input);
+    let data = parseScriptCBS(input, parse);
     const scripts = (scope.db.presetRegex ?? [])
         .concat(char.customscript ?? [])
         .concat(moduleRegexScripts(setup))

@@ -25,6 +25,7 @@ import {
 import { activateLore } from "../../../shared/lore/activation.ts";
 import { mergeOwnerLore } from "../../../shared/lore/overrides.ts";
 import type { MultiModal, OpenAIChat } from "../../../shared/openai.ts";
+import { greetingText } from "../../../shared/greetings.ts";
 import { pickHashRand } from "../../../shared/hashRand.ts";
 import { type InlayResource, RESOURCE_KIND, SINGLETON_RESOURCE_ID } from "../../../shared/resources.ts";
 import { itemIds } from "../../../shared/recordPatch.ts";
@@ -1967,9 +1968,19 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
             setCharacterText("desc", desc, ctx);
             return undefined;
         },
-        getCharacterFirstMessage: () => {
+        getCharacterFirstMessage: ([, index]) => {
             const target = runCharacter();
-            return target ? textReads.read("firstMessage", target.firstMessage) : "";
+            if (!target) {
+                return "";
+            }
+            // index: omitted, null, or -1 for the first message; 0.. for alternate greetings
+            if (index === undefined || index === null || index === -1) {
+                return textReads.read("firstMessage", target.firstMessage);
+            }
+            if (typeof index !== "number" || !Number.isInteger(index) || index < 0) {
+                return "";
+            }
+            return target.alternateGreetings?.[index] ?? "";
         },
         setCharacterFirstMessage: ([, data], ctx) => {
             if (!isSafe(ctx)) {
@@ -2078,8 +2089,15 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
         },
         getCharacterLastMessage: () => {
             const found = lastMessageOf("char");
-            // The client falls back to the selected character's greeting: the chat's owner here.
-            return found ?? engineCharacter()?.firstMessage ?? "";
+            if (found !== null) {
+                return found;
+            }
+            const owner = engineCharacter();
+            if (!owner || owner.type !== "character") {
+                return "";
+            }
+            // The client falls back to the active chat's selected greeting for the chat's owner.
+            return greetingText(owner, engineChat()?.fmIndex);
         },
         getUserLastMessage: () => lastMessageOf("user") ?? "",
     };

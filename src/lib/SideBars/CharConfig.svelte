@@ -471,8 +471,8 @@
     const emotionCount = $derived(currentCharacter?.emotionImages?.length ?? 0);
     const emotionIndices = $derived(Array.from({ length: Math.min(shownEmotions, emotionCount) }, (_, index) => index));
     const licensed = $derived(currentCharacter?.license);
-    // A private head shows only the local controls while retaining the last requested tab.
-    const shownTab = $derived(licensed === "private" ? 0 : $CharConfigSubMenu);
+    // A private head shows only tab 0 (local controls) and tab 6 (remove), retaining the last requested tab.
+    const shownTab = $derived(licensed === "private" && $CharConfigSubMenu !== 6 ? 0 : $CharConfigSubMenu);
 
     // Track each field's text and CBS dependencies separately. A private card still shows the local note.
     $effect.pre(() => {
@@ -755,7 +755,26 @@
             {openChatPin.gone ? versionStrings.pinnedGoneNotice : versionStrings.pinnedNotice(openChatPin.label)}
         </div>
     {/if}
-    {#if licensed !== "private"}
+    {#if licensed === "private"}
+        <div class="flex mb-2" class:gap-2={iconButtonSize === 24} class:gap-1={iconButtonSize < 24}>
+            <button
+                class={shownTab === 0 ? "text-textcolor " : "text-textcolor2"}
+                onclick={() => {
+                    $CharConfigSubMenu = 0;
+                }}
+            >
+                <UserIcon size={iconButtonSize} />
+            </button>
+            <button
+                class={shownTab === 6 ? "text-textcolor" : "text-textcolor2"}
+                onclick={() => {
+                    $CharConfigSubMenu = 6;
+                }}
+            >
+                <Share2Icon size={iconButtonSize} />
+            </button>
+        </div>
+    {:else}
         <div class="flex mb-2" class:gap-2={iconButtonSize === 24} class:gap-1={iconButtonSize < 24}>
             <button
                 class={shownTab === 0 ? "text-textcolor " : "text-textcolor2"}
@@ -1419,23 +1438,26 @@
             popupEditorContext={currentCharacter.chaId}
         />
     {:else if shownTab === 6}
-        {#if currentCharacter.license !== "CC BY-NC-SA 4.0" && currentCharacter.license !== "CC BY-SA 4.0" && currentCharacter.license !== "CC BY-ND 4.0" && currentCharacter.license !== "CC BY-NC-ND 4.0"}
+        <!-- Edit-protected characters only expose the remove button on tab 6. -->
+        {#if licensed !== "private"}
+            {#if currentCharacter.license !== "CC BY-NC-SA 4.0" && currentCharacter.license !== "CC BY-SA 4.0" && currentCharacter.license !== "CC BY-ND 4.0" && currentCharacter.license !== "CC BY-NC-ND 4.0"}
+                <Button
+                    size="sm"
+                    onclick={async () => {
+                        const res = await exportChar(currentCharacter.chaId);
+                    }}
+                    className="mt-2">{language.exportCharacter}</Button
+                >
+            {/if}
+
             <Button
-                size="sm"
-                onclick={async () => {
-                    const res = await exportChar(currentCharacter.chaId);
+                onclick={() => {
+                    mergeSourceId = currentCharacter.chaId;
                 }}
-                className="mt-2">{language.exportCharacter}</Button
+                className="mt-2"
+                size="sm">{versionStrings.merge}</Button
             >
         {/if}
-
-        <Button
-            onclick={() => {
-                mergeSourceId = currentCharacter.chaId;
-            }}
-            className="mt-2"
-            size="sm">{versionStrings.merge}</Button
-        >
 
         <Button
             onclick={async () => {
@@ -1445,7 +1467,7 @@
             size="sm">{language.removeCharacter}</Button
         >
 
-        {#if versionRows.length > 0}
+        {#if licensed !== "private" && versionRows.length > 0}
             {@const chaId = currentCharacter.chaId}
             <h2 class="mt-6 mb-2 text-xl font-bold">{versionStrings.history}</h2>
             <div class="flex flex-col gap-2" data-char-config-version-history>

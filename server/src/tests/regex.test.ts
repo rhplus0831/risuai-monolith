@@ -228,6 +228,54 @@ describe("CBS after ordinary replacements", () => {
         expect(parse).toHaveBeenNthCalledWith(1, "{{getvar::deferred}}");
         expect(parse).toHaveBeenNthCalledWith(2, deferred);
     });
+
+    it("resolves multi-pass CBS introduced by a regex replacement without relying on later scripts", () => {
+        const parse = vi.fn((v: string) =>
+            v.includes("{{outer}}") ? v.replaceAll("{{outer}}", "{{marker}}") : v.replaceAll("{{marker}}", "PARSED"),
+        );
+        const result = run("foo bar", [script({ in: "foo", out: "{{outer}}" })], { parse });
+        expect(result.data).toBe("PARSED bar");
+        expect(parse).toHaveBeenCalledTimes(2);
+    });
+
+    it("parses CBS introduced by @@inject, @@move_top, @@move_bottom, and @@repeat_back", () => {
+        const parse = vi.fn((v: string) => v.replaceAll("{{marker}}", "PARSED"));
+        const injected = run("drop{{marker}}", [script({ in: "drop", out: "@@inject" })], { chatID: 0, parse });
+        expect(injected.data).toBe("PARSED");
+        expect(parse).toHaveBeenCalledWith("{{marker}}");
+
+        const moved = run(
+            "foo bar",
+            [
+                script({ in: "foo", out: "@@move_top {{marker}} $&", ableFlag: false }),
+                script({ in: "bar", out: "{{marker}} $&", ableFlag: true, flag: "g<move_bottom>" }),
+            ],
+            { parse },
+        );
+        expect(moved.data).toBe("PARSED foo\n \nPARSED bar");
+
+        const repeated = run("now", [script({ in: "\\{\\{marker\\}\\}", out: "@@repeat_back end_nl" })], {
+            chatID: 1,
+            parse,
+            repeatBackSource: () => "prev {{marker}}",
+        });
+        expect(repeated.data).toBe("now\nPARSED");
+    });
+
+    it("caps multi-pass CBS evaluation at 5 passes and stops on fixed point for forStorage comments", () => {
+        let n = 0;
+        const loopParse = vi.fn((v: string) => (v.includes("{{loop}}") ? `{{loop}}-${++n}` : v));
+        const looped = run("foo", [script({ in: "foo", out: "{{loop}}" })], { parse: loopParse });
+        expect(looped.data).toBe("{{loop}}-5");
+        expect(loopParse).toHaveBeenCalledTimes(5);
+
+        const storageParse = vi.fn((v: string) => v.replaceAll("{{user}}", "Uma"));
+        const stored = run("seed", [script({ in: "seed", out: "{{user}} {{comment::note}}" })], {
+            parse: storageParse,
+        });
+        expect(stored.data).toBe("Uma {{comment::note}}");
+        expect(storageParse).toHaveBeenCalledTimes(2);
+    });
 });
 
 describe("the effects", () => {
