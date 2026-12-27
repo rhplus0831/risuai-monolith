@@ -367,6 +367,21 @@ export const languageEnglish = {
             "- `{{video::<asset name>}}`: video\n" +
             "- `{{audio::<asset name>}}`: audio (recommended inside Background HTML)",
         replaceGlobalNote: "If it's not blank, it replaces current global note to this.",
+        onboarding:
+            "Onboarding lets users pick options before a chat starts, like a short form. Each answer is saved to a chat variable, usable with `{{getvar::name}}` or triggers.\n\n" +
+            "Opening a new chat launches the onboarding automatically. Until the user finishes or skips it, the chat also shows a banner that opens the onboarding. It can be reopened from the chat menu.\n\n" +
+            "**Form** mode builds choices and text questions. Multiple-choice answers are saved as a JSON array.\n\n" +
+            '**HTML** mode lets you write your own layout. It is sanitized like chat messages, and `<style>` is supported. Add `risu-change-var-name="varname"` and `risu-change-var-value="value"` to any element to set the variable when it is clicked; the clicked element gets the `selected` class. On `<input>`, `<select>` and `<textarea>`, the variable follows the input\'s value.',
+        onboardingHTML:
+            "Sanitized like chat messages with `<style>` and live CBS support.\n\n" +
+            "- `risu-change-var-name` / `risu-change-var-value`: set chat variable on click (`.selected` class applied)\n" +
+            '- `risu-change-var-mode="toggle"`: toggle value in a JSON array\n' +
+            '- `risu-onboarding-action="done|skip|close"`: trigger modal actions\n' +
+            "- `<input>`, `<select>`, `<textarea>` with `risu-change-var-name`: bind input value",
+        onboardingFullCustomHTML:
+            "Removes the default popup frame and buttons so your HTML controls the entire viewport.",
+        onboardingFloatingButtonHTML:
+            "Replaces the default floating button when not blank. Supports CBS and `<style>`.",
         backgroundHTML:
             "Markdown/HTML injected into the chat background.\n\n" +
             "Supports additional assets—for example, `{{audio::<asset name>}}` for background music or `{{bg::<asset name>}}` to set a background image.",
@@ -2960,6 +2975,33 @@ export const languageEnglish = {
     nickname: "Nickname",
     useRegexLorebook: "Use Regex",
     customPromptTemplateToggle: "Custom Toggles",
+    onboarding: "Onboarding",
+    onboardingEnable: "Enable Onboarding",
+    onboardingFloatingButton: "Show Floating Button",
+    onboardingFloatingButtonHTML: "Floating Button HTML",
+    onboardingFullCustomHTML: "Custom Layout",
+    onboardingAvailable: "This character has an onboarding",
+    onboardingAvailableDesc: "Choose a few options to set up this chat.",
+    onboardingSkip: "Skip",
+    onboardingDone: "Done",
+    onboardingClose: "Close",
+    onboardingModeForm: "Form",
+    onboardingModeHTML: "HTML",
+    onboardingTitle: "Title",
+    onboardingQuestion: "Question",
+    onboardingAddQuestion: "Add Question",
+    onboardingAddOption: "Add Option",
+    onboardingVarName: "Variable Name",
+    onboardingVarNameMissing: "Set a variable name, or this question will not be shown.",
+    onboardingTypeSingle: "Single Choice",
+    onboardingTypeMultiple: "Multiple Choice",
+    onboardingTypeText: "Text",
+    onboardingOptionLabel: "Label",
+    onboardingOptionValue: "Value (defaults to label)",
+    onboardingPlaceholder: "Placeholder",
+    onboardingRequired: "Required",
+    onboardingRequiredMissing: "This question is required.",
+    onboardingSafeModeDisabled: "Custom onboarding HTML is hidden while safe mode CSS is enabled.",
     defaultVariables: "Default Variables",
     lowLevelAccess: "Low Level Access",
     normal: "Normal",

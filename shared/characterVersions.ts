@@ -51,6 +51,7 @@ export const CARD_SNAPSHOT_FIELDS = [
     "customscript",
     "triggerscript",
     "defaultVariables",
+    "onboarding",
     "scriptstate",
     "emotionImages",
     "additionalAssets",

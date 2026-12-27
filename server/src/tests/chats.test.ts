@@ -24,6 +24,13 @@ describe("normalizeChatMeta", () => {
                 "chat.firstMessageDisabled must be a boolean",
             );
         }
+        expect(normalizeChatMeta({}, "k")).not.toHaveProperty("onboardingDone");
+        for (const onboardingDone of [true, false]) {
+            expect(normalizeChatMeta({ onboardingDone }, "k").onboardingDone).toBe(onboardingDone);
+        }
+        for (const onboardingDone of ["true", 1, null]) {
+            expect(() => normalizeChatMeta({ onboardingDone }, "k")).toThrow("chat.onboardingDone must be a boolean");
+        }
     });
 
     it.each([1, 201])("keeps a valid map of %i memos", (count) => {

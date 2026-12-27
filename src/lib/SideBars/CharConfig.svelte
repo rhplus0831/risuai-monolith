@@ -91,6 +91,7 @@
     import OptionInput from "../UI/GUI/OptionInput.svelte";
     import RegexList from "./Scripts/RegexList.svelte";
     import TriggerList from "./Scripts/TriggerList.svelte";
+    import OnboardingEditor from "./OnboardingEditor.svelte";
     import CheckInput from "../UI/GUI/CheckInput.svelte";
     import { updateInlayScreen } from "src/ts/process/inlayScreen";
     import { registerOnnxModel } from "src/ts/process/transformers";
@@ -1437,6 +1438,8 @@
             lowLevelAble={currentCharacter.lowLevelAccess}
             popupEditorContext={currentCharacter.chaId}
         />
+
+        <OnboardingEditor />
     {:else if shownTab === 6}
         <!-- Edit-protected characters only expose the remove button on tab 6. -->
         {#if licensed !== "private"}

@@ -25,9 +25,16 @@ describe("upstream import report", () => {
                     {
                         chaId: "c",
                         name: "Storyteller",
+                        onboarding: "invalid",
                         chats: [
-                            { id: "legacy", name: "Legacy", message, firstMessageDisabled: null },
-                            { id: "current", name: "Current", message: [], firstMessageDisabled: true },
+                            { id: "legacy", name: "Legacy", message, firstMessageDisabled: null, onboardingDone: null },
+                            {
+                                id: "current",
+                                name: "Current",
+                                message: [],
+                                firstMessageDisabled: true,
+                                onboardingDone: true,
+                            },
                         ],
                     },
                 ],
@@ -40,7 +47,10 @@ describe("upstream import report", () => {
             chat: { id: "legacy", name: "Legacy", message },
         });
         expect(imported.chats[0].ops[0]).not.toHaveProperty("chat.firstMessageDisabled");
+        expect(imported.chats[0].ops[0]).not.toHaveProperty("chat.onboardingDone");
         expect(imported.chats[1].ops[0]).toHaveProperty("chat.firstMessageDisabled", true);
+        expect(imported.chats[1].ops[0]).toHaveProperty("chat.onboardingDone", true);
+        expect(imported.characters[0]).not.toHaveProperty("onboarding");
         expect(imported.report.excluded.map(({ code }) => code)).toContain("invalid-data");
         expect(imported.report.excluded.map(({ code }) => code)).not.toContain("invalid-chat");
     });

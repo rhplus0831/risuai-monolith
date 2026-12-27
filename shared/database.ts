@@ -1010,6 +1010,7 @@ export interface character {
         ext: string;
     }>[];
     defaultVariables?: string;
+    onboarding?: CharacterOnboarding;
     lowLevelAccess?: boolean;
     hideChatIcon?: boolean;
     /**
@@ -1093,6 +1094,7 @@ export interface groupChat {
     /** The group's `remoteMedia` (see `character`). */
     remoteMedia?: MediaAnswers;
     defaultVariables?: string;
+    onboarding?: CharacterOnboarding;
     lowLevelAccess?: boolean;
     hideChatIcon?: boolean;
     /**
@@ -1609,6 +1611,40 @@ export interface Chat {
      * `versions`. Present only while pinned: unset it to follow the owner's current card, never null.
      */
     characterVersionId?: string;
+    /** Whether the user has completed or skipped this character's onboarding for this chat. */
+    onboardingDone?: boolean;
+}
+
+export interface OnboardingOption {
+    label: string;
+    value: string;
+}
+
+export interface OnboardingQuestion {
+    id: string;
+    title: string;
+    description?: string;
+    type: "single" | "multiple" | "text";
+    varName: string;
+    required?: boolean;
+    options: OnboardingOption[];
+    placeholder?: string;
+}
+
+/** A creator-defined set of choices shown before a chat starts. Each answer is written to a chat variable. */
+export interface CharacterOnboarding {
+    enabled: boolean;
+    mode: "form" | "html";
+    title?: string;
+    description?: string;
+    questions: OnboardingQuestion[];
+    html?: string;
+    /** When true in HTML mode, renders the popup in a frameless full-viewport canvas. */
+    fullCustomHTML?: boolean;
+    /** Also shows a floating button on the chat screen that opens the onboarding. */
+    floatingButton?: boolean;
+    /** Custom HTML rendered inside the top-right floating button when floatingButton is enabled. */
+    floatingButtonHTML?: string;
 }
 
 /** A character-owned chat-list folder; `Chat.folderId` links a chat to its `id`. */

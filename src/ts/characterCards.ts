@@ -83,6 +83,7 @@ import {
 } from "./storage/realmImportClient";
 import { alertServerImportError, ServerImportRequestError, withServerImportWait } from "./storage/serverImportClient";
 import { MAX_ASSET_BATCH_NAME_BYTES, MAX_BODY_BYTES } from "../../shared/assetBatch.ts";
+import { normalizeOnboarding } from "../../shared/onboarding.ts";
 import { type CharxImportResult, INVALID_CHARX_FILE, MAX_CHARX_ENTRY_BYTES } from "../../shared/charxImport.ts";
 import {
     REALM_DOWNLOAD_FAILED,
@@ -1441,6 +1442,7 @@ async function importCharacterCardSpec<T extends boolean = false>(
     }
 
     // A detached CharX card goes straight to the module converter, bypassing character normalization.
+    const importedOnboarding = normalizeOnboarding(data?.extensions?.risuai?.onboarding);
     let char: character = {
         name: typeof data.name === "string" ? data.name : "",
         firstMessage: data.first_mes ?? "",
@@ -1513,6 +1515,7 @@ async function importCharacterCardSpec<T extends boolean = false>(
         customModuleToggle: typeof risuext?.toggles === "string" ? risuext.toggles : "",
         moduleNamespace: data?.extensions?.risuai?.moduleNamespace,
         hideChatIcon: data?.extensions?.risuai?.hideChatIcon ?? false,
+        ...(importedOnboarding ? { onboarding: importedOnboarding } : {}),
     };
 
     const depthPrompt = data.extensions?.depth_prompt;
@@ -1777,6 +1780,7 @@ function createBaseV2(char: ClientCharacter) {
                     ...(typeof char.structuredMemoryInstructions === "string"
                         ? { structuredMemoryInstructions: char.structuredMemoryInstructions }
                         : {}),
+                    ...(char.onboarding ? { onboarding: char.onboarding } : {}),
                     vits: {},
                 },
                 depth_prompt: char.depth_prompt,
@@ -2345,6 +2349,7 @@ export function createBaseV3(char: ClientCharacter) {
                     toggles: typeof char.customModuleToggle === "string" ? char.customModuleToggle : "",
                     moduleNamespace: char.moduleNamespace,
                     hideChatIcon: char.hideChatIcon ?? false,
+                    ...(char.onboarding ? { onboarding: char.onboarding } : {}),
                 },
                 depth_prompt: char.depth_prompt,
             },

@@ -337,6 +337,9 @@ export const popupStore = $state({
     mouseY: 0,
     openId: 0,
 });
+export const onboardingModalStore = $state({
+    open: false,
+});
 export const irisStore = $state({
     open: false,
 });

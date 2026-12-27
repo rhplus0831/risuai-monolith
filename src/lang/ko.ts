@@ -331,6 +331,20 @@ export const languageKorean = {
             "- `{{video::<에셋 이름>}}`: 비디오 표시\n" +
             "- `{{audio::<에셋 이름>}}`: 오디오 재생(배경 HTML에 넣는 것을 권장합니다)",
         replaceGlobalNote: "내용을 입력하면 현재 글로벌 노트 대신 이 내용을 사용합니다.",
+        onboarding:
+            "온보딩은 채팅을 시작하기 전에 사용자가 선택지를 고를 수 있게 해주는 간단한 설문입니다. 각 답변은 채팅 변수에 저장되며 `{{getvar::이름}}`이나 트리거에서 사용할 수 있습니다.\n\n" +
+            "새 채팅을 열면 온보딩이 자동으로 열립니다. 사용자가 완료하거나 건너뛰기 전까지 채팅에도 온보딩을 여는 배너가 표시됩니다. 채팅 메뉴에서 다시 열 수도 있습니다.\n\n" +
+            "**폼** 모드에서는 선택지와 텍스트 질문을 만들 수 있습니다. 다중 선택 답변은 JSON 배열로 저장됩니다.\n\n" +
+            '**HTML** 모드에서는 직접 레이아웃을 작성할 수 있습니다. 채팅 메시지와 동일하게 정화되며 `<style>`을 지원합니다. 요소에 `risu-change-var-name="변수명"`과 `risu-change-var-value="값"`을 추가하면 클릭 시 변수가 설정되고, 클릭된 요소에는 `selected` 클래스가 붙습니다. `<input>`, `<select>`, `<textarea>`에서는 입력값이 변수에 저장됩니다.',
+        onboardingHTML:
+            "채팅 메시지와 동일하게 정화되며 `<style>`과 실시간 CBS를 지원합니다.\n\n" +
+            "- `risu-change-var-name` / `risu-change-var-value`: 클릭 시 채팅 변수 설정 (`.selected` 클래스 적용)\n" +
+            '- `risu-change-var-mode="toggle"`: JSON 배열에 값 토글\n' +
+            '- `risu-onboarding-action="done|skip|close"`: 완료/건너뛰기/닫기 동작 실행\n' +
+            "- `<input>`, `<select>`, `<textarea>`에 `risu-change-var-name`: 입력값 바인딩",
+        onboardingFullCustomHTML: "기본 팝업 테두리와 버튼을 제거하여 HTML이 화면 전체를 직접 구성하도록 합니다.",
+        onboardingFloatingButtonHTML:
+            "비어 있지 않으면 기본 플로팅 버튼 대신 표시됩니다. CBS와 `<style>`을 지원합니다.",
         backgroundHTML:
             "채팅 화면 배경에 삽입할 마크다운/HTML 코드입니다.\n\n" +
             "추가 에셋도 사용할 수 있습니다. 예를 들어 `{{audio::<에셋 이름>}}`으로 배경 음악을 넣거나 `{{bg::<에셋 이름>}}`으로 배경 이미지를 지정할 수 있습니다.",
@@ -2860,6 +2874,33 @@ export const languageKorean = {
     nickname: "닉네임",
     useRegexLorebook: "정규식 키 매칭 사용",
     customPromptTemplateToggle: "커스텀 토글",
+    onboarding: "온보딩",
+    onboardingEnable: "온보딩 사용",
+    onboardingFloatingButton: "플로팅 버튼 표시",
+    onboardingFloatingButtonHTML: "플로팅 버튼 HTML",
+    onboardingFullCustomHTML: "커스텀 레이아웃",
+    onboardingAvailable: "이 캐릭터에는 온보딩이 있습니다",
+    onboardingAvailableDesc: "몇 가지 선택지를 골라 채팅을 설정하세요.",
+    onboardingSkip: "건너뛰기",
+    onboardingDone: "완료",
+    onboardingClose: "닫기",
+    onboardingModeForm: "폼",
+    onboardingModeHTML: "HTML",
+    onboardingTitle: "제목",
+    onboardingQuestion: "질문",
+    onboardingAddQuestion: "질문 추가",
+    onboardingAddOption: "선택지 추가",
+    onboardingVarName: "변수 이름",
+    onboardingVarNameMissing: "변수 이름을 설정하지 않으면 이 질문은 표시되지 않습니다.",
+    onboardingTypeSingle: "단일 선택",
+    onboardingTypeMultiple: "다중 선택",
+    onboardingTypeText: "텍스트",
+    onboardingOptionLabel: "라벨",
+    onboardingOptionValue: "값 (비우면 라벨 사용)",
+    onboardingPlaceholder: "플레이스홀더",
+    onboardingRequired: "필수",
+    onboardingRequiredMissing: "필수 질문입니다.",
+    onboardingSafeModeDisabled: "안전 모드(CSS 비활성화)가 켜져 있어 커스텀 온보딩 HTML이 숨겨졌습니다.",
     defaultVariables: "기본 변수",
     lowLevelAccess: "저수준 접근 (Low Level Access)",
     normal: "일반",

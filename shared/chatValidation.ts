@@ -28,6 +28,9 @@ export function chatMetaError(meta: unknown, checkMemos = true): string | null {
     const firstMessageDisabled = own("firstMessageDisabled");
     if (firstMessageDisabled !== undefined && typeof firstMessageDisabled !== "boolean")
         return "chat.firstMessageDisabled must be a boolean";
+    const onboardingDone = own("onboardingDone");
+    if (onboardingDone !== undefined && typeof onboardingDone !== "boolean")
+        return "chat.onboardingDone must be a boolean";
     const characterVersionId = own("characterVersionId");
     if (characterVersionId !== undefined && !isValidResourceId(characterVersionId))
         return "chat.characterVersionId must be a resource id";

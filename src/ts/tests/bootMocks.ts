@@ -218,6 +218,7 @@ const factories: BootFactories = {
             ParseMarkdown: vi.fn<BootModules["parser"]["ParseMarkdown"]>(),
             trimMarkdown: vi.fn<BootModules["parser"]["trimMarkdown"]>(),
             trimMarkdownSharingStyles: vi.fn<BootModules["parser"]["trimMarkdownSharingStyles"]>(),
+            parseOnboardingHTML: vi.fn<BootModules["parser"]["parseOnboardingHTML"]>(),
             postTranslationParse: vi.fn<BootModules["parser"]["postTranslationParse"]>(),
             parseMarkdownSafe: vi.fn<BootModules["parser"]["parseMarkdownSafe"]>(),
             hasher: vi.fn<BootModules["parser"]["hasher"]>(),

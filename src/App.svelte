@@ -17,6 +17,7 @@
     const chatBindingDialogScreen = lazyComponent(() => import("./lib/Others/ChatBindingDialog.svelte"));
     const loreBudgetStopDialogScreen = lazyComponent(() => import("./lib/Others/LoreBudgetStopDialog.svelte"));
     const popupEditorScreen = lazyComponent(() => import("./lib/Others/PopupEditor.svelte"));
+    const onboardingModalScreen = lazyComponent(() => import("./lib/Others/OnboardingModal.svelte"));
     const irisModalScreen = lazyComponent(() => import("./lib/Others/IrisModal.svelte"));
     const botpresetScreen = lazyComponent(() => import("./lib/Setting/botpreset.svelte"));
     const listedPersonaScreen = lazyComponent(() => import("./lib/Setting/listedPersona.svelte"));
@@ -48,6 +49,7 @@
         memoPanelOpen,
         popupStore,
         popUpEditorStore,
+        onboardingModalStore,
         irisStore,
         gridOpenStore,
     } from "./ts/stores.svelte";
@@ -488,6 +490,11 @@
                     <popupEditorScreen.component />
                 {/if}
             {/key}
+        {/if}
+        {#if onboardingModalStore.open}
+            {#if onboardingModalScreen.component}
+                <onboardingModalScreen.component />
+            {/if}
         {/if}
         {#if irisStore.open}
             {#if irisModalScreen.component}

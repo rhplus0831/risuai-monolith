@@ -30,6 +30,8 @@
         ArrowUp,
         ArrowUpToLine,
         ArrowDownToLine,
+        ChevronRightIcon,
+        CompassIcon,
         Hash,
     } from "@lucide/svelte";
     import {
@@ -37,6 +39,7 @@
         createSimpleCharacter,
         hypaV3ModalOpen,
         memoPanelOpen,
+        onboardingModalStore,
         ShowLatestMessageStore,
         additionalChatMenu,
         additionalFloatingActionButtons,
@@ -63,6 +66,8 @@
     import { GENERATION_STAGES } from "../../../shared/jobs.ts";
     import { chatMemoryAlgorithm } from "../../../shared/chatMemory.ts";
     import { STRUCTURED_MEMORY_ALGORITHM } from "../../../shared/structuredMemory.ts";
+    import { getActiveOnboarding, isOnboardingPending } from "src/ts/onboarding";
+    import OnboardingFloatingButton from "../Others/OnboardingFloatingButton.svelte";
     import { ChatStyleRegistry, setChatStyleRegistry } from "../../ts/parser/chatStyles";
     import { type Message } from "../../ts/storage/database.svelte";
     import {
@@ -415,6 +420,30 @@
     let chatKey = $derived.by(() => {
         const ref = currentChatRef();
         return ref === null ? null : chatKeyOf(ref);
+    });
+    const autoLaunchedOnboardingChats = new Set<string>();
+    $effect(() => {
+        const ref = currentChatRef();
+        const key = chatKey;
+        const chat = currentChat;
+        const character = currentCharacter;
+        const cardState = currentCard.state;
+        if (!chatShown || !ref || !key || !chat || !character || character.chaId === "§playground") {
+            return;
+        }
+        if (cardState !== "head" && cardState !== "ready") {
+            return;
+        }
+        if (chat.message.length > 0 || chatWindow(ref)?.hasOlder) {
+            return;
+        }
+        if (!isOnboardingPending(character, chat) || autoLaunchedOnboardingChats.has(key)) {
+            return;
+        }
+        autoLaunchedOnboardingChats.add(key);
+        untrack(() => {
+            onboardingModalStore.open = true;
+        });
     });
     $effect(() => {
         void chatKey;
@@ -3573,6 +3602,20 @@
                                 <span class="ml-2">{language.modules}</span>
                             </div>
 
+                            {#if getActiveOnboarding(currentCharacter)}
+                                <button
+                                    type="button"
+                                    class="flex items-center cursor-pointer hover:text-green-500 transition-colors bg-transparent border-0 p-0 text-left"
+                                    onclick={() => {
+                                        onboardingModalStore.open = true;
+                                        openMenu = false;
+                                    }}
+                                >
+                                    <CompassIcon />
+                                    <span class="ml-2">{language.onboarding}</span>
+                                </button>
+                            {/if}
+
                             {#if settings.ui.sideMenuRerollButton}
                                 <button
                                     type="button"
@@ -3857,6 +3900,24 @@
                         onRemove={dismissQuote}
                     />
                 {/if}
+                {#if isOnboardingPending(currentCharacter, currentChat)}
+                    <div class="chat-screen-content-width mx-4 my-2 flex justify-center">
+                        <button
+                            type="button"
+                            class="w-full max-w-xl flex items-center gap-3 px-4 py-3 rounded-md border border-darkborderc bg-darkbg text-left text-textcolor hover:bg-selected transition-colors"
+                            onclick={() => {
+                                onboardingModalStore.open = true;
+                            }}
+                        >
+                            <CompassIcon size={20} class="shrink-0 text-textcolor2" />
+                            <span class="flex flex-col min-w-0 flex-1">
+                                <span class="text-sm font-semibold">{language.onboardingAvailable}</span>
+                                <span class="text-xs text-textcolor2">{language.onboardingAvailableDesc}</span>
+                            </span>
+                            <ChevronRightIcon size={18} class="shrink-0 text-textcolor2" />
+                        </button>
+                    </div>
+                {/if}
             {/if}
 
             <!-- The rows' shared stylesheets, after the rows (and the greeting) as their own copies were. -->
@@ -3886,8 +3947,19 @@
     <InputHookPicker hooks={btwPicker.hooks} onchoose={runPickedBtwHook} onclose={() => (btwPicker = null)} />
 {/if}
 
-{#if additionalFloatingActionButtons.length > 0}
-    <div class="fixed top-4 right-4 flex flex-col gap-3 z-50">
+{#if additionalFloatingActionButtons.length > 0 || getActiveOnboarding(currentCharacter)?.floatingButton}
+    {@const activeOnboarding = getActiveOnboarding(currentCharacter)}
+    <div class="fixed top-4 right-4 flex flex-col items-end gap-3 z-50">
+        {#if activeOnboarding?.floatingButton && currentCharacter}
+            <OnboardingFloatingButton
+                char={currentCharacter}
+                onboarding={activeOnboarding}
+                chatRef={currentChatRef()}
+                onclick={() => {
+                    onboardingModalStore.open = true;
+                }}
+            />
+        {/if}
         {#each additionalFloatingActionButtons as button}
             <button
                 class="bg-blue-500 text-white px-4 py-2 rounded-full shadow-lg flex items-center gap-2 hover:bg-blue-600 transition-colors"

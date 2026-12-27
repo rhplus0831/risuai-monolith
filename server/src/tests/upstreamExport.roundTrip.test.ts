@@ -355,4 +355,45 @@ describe("buildUpstreamDatabase: round trip through the import converter", () =>
         expect(characterNamed(again.db, "Bob").trashTime).toBe(NOW);
         expect(converted(again.report, "trash-time-refreshed")).toBeUndefined();
     });
+
+    it("round trips character.onboarding and chat.onboardingDone through the bin codec", async () => {
+        const onboarding = {
+            enabled: true,
+            mode: "html",
+            title: "Setup",
+            description: "Pick options",
+            html: '<button risu-change-var-name="route" risu-change-var-value="a">A</button>',
+            fullCustomHTML: true,
+            floatingButton: true,
+            floatingButtonHTML: "<span>Open</span>",
+            questions: [
+                {
+                    id: "q-1",
+                    title: "Role",
+                    description: "",
+                    type: "single",
+                    varName: "role",
+                    required: true,
+                    placeholder: "",
+                    options: [{ label: "Mage", value: "mage" }],
+                },
+            ],
+        };
+        const snapshot = await snapshotOf((w) => {
+            w.put(RESOURCE_KIND.characters, "c-onb", { chaId: "c-onb", name: "Onboarder", onboarding });
+            w.chat("c-onb", "k-onb", { name: "Intro", onboardingDone: true });
+        });
+        const { exported, imported } = roundTrip(snapshot);
+        expect((exported.db.characters as Root[]).find((c) => c.chaId === "c-onb")?.onboarding).toEqual(onboarding);
+        const staged = await stage(imported);
+        const storedChar = staged.rows
+            .filter((row) => row.kind === RESOURCE_KIND.characters)
+            .map((row) => JSON.parse(row.text) as Root)
+            .find((c) => c.name === "Onboarder");
+        expect(storedChar?.onboarding).toEqual(onboarding);
+        const storedChat = staged.chats
+            .map((chat) => JSON.parse(chat.meta) as Root)
+            .find((meta) => meta.name === "Intro");
+        expect(storedChat?.onboardingDone).toBe(true);
+    });
 });

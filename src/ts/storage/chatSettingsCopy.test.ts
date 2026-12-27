@@ -39,6 +39,7 @@ const source = {
     folderId: "f1",
     fmIndex: 2,
     firstMessageDisabled: true,
+    onboardingDone: true,
     scriptstate: { $hp: 10 },
     hypaV3Data: { summaries: [] },
     lastMemory: "summary",
@@ -120,4 +121,5 @@ it("copies a chat's version pin into its settings-only copy without changing the
     expect(copy).toMatchObject({ id: "copy", name: "Pinned settings", message: [], characterVersionId: "version-1" });
     expect(pinned).toEqual(before);
     expect(chatSettingsCopy(source, "Head settings", "head")).not.toHaveProperty("characterVersionId");
+    expect(chatSettingsCopy(source, "Head settings", "head")).not.toHaveProperty("onboardingDone");
 });

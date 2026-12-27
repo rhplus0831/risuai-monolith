@@ -25,6 +25,7 @@ export const CHECKPOINT_CHAT_FIELDS: Record<keyof ChatMeta, "capture" | "keep" |
     lastMemory: "capture",
     fmIndex: "capture",
     firstMessageDisabled: "capture",
+    onboardingDone: "capture",
     characterVersionId: "capture",
     bookmarks: "capture",
     bookmarkNames: "capture",

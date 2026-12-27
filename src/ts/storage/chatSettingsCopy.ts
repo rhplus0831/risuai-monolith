@@ -51,6 +51,7 @@ export const SETTINGS_COPY_CHAT_FIELDS: Record<keyof ChatMeta, "copy" | "drop" |
     memos: "drop",
     lastDate: "drop",
     scriptstate: "drop",
+    onboardingDone: "drop",
     supaMemoryData: "drop",
     hypaV2Data: "drop",
     hypaV3Data: "drop",

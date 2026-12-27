@@ -753,3 +753,54 @@ describe("PNG export from a portrait with other text chunks", () => {
         },
     );
 });
+
+describe("onboarding card round trip", () => {
+    const onboarding = {
+        enabled: true,
+        mode: "html" as const,
+        title: "Welcome",
+        description: "Configure chat",
+        html: '<button risu-change-var-name="route" risu-change-var-value="a">A</button>',
+        fullCustomHTML: true,
+        floatingButton: true,
+        floatingButtonHTML: "<span>Setup</span>",
+        questions: [
+            {
+                id: "q-1",
+                title: "Role",
+                description: "",
+                type: "single" as const,
+                varName: "role",
+                required: true,
+                placeholder: "",
+                options: [{ label: "Mage", value: "mage" }],
+            },
+        ],
+    };
+
+    it.each([
+        ["v3", "json"],
+        ["v3", "png"],
+        ["v3", "charx"],
+        ["v2", "png"],
+    ] as const)("round-trips extensions.risuai.onboarding through %s %s", async (spec, type) => {
+        const app = await boot();
+        vi.spyOn(app.globalApi, "readImage").mockResolvedValue(portrait([]));
+        const download = vi.spyOn(app.globalApi, "downloadFile").mockResolvedValue(undefined);
+        const writer = new app.globalApi.VirtualWriter();
+        await app.cards.exportCharacterCard(fixtureCharacter({ name: "Onboarder", onboarding }), type, {
+            spec,
+            writer,
+        });
+        expect(alerts.error).not.toHaveBeenCalled();
+
+        const data = type === "json" ? (download.mock.calls[0][1] as Uint8Array) : writer.buf.buffer;
+        const before = app.ids();
+        const id = await app.cards.importCharacterProcess({
+            name: `onboarding.${type}`,
+            data,
+        });
+        expect(typeof id).toBe("string");
+        expect((await app.saved(before)).onboarding).toEqual(onboarding);
+    });
+});

@@ -203,6 +203,7 @@ const captured = {
     lastMemory: "past",
     fmIndex: 2,
     firstMessageDisabled: true,
+    onboardingDone: true,
     characterVersionId: "version-old",
     bookmarks: ["past"],
     bookmarkNames: { past: "The gate" },

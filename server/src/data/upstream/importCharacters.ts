@@ -6,6 +6,7 @@ import type { Chat, Message, MessageCandidate } from "../../../../shared/databas
 import type { ChatGroup } from "../../../../shared/chats.ts";
 import { chatMemosError } from "../../../../shared/chatMemos.ts";
 import { ModuleShapeError, upgradeLorebook } from "../../../../shared/modules.ts";
+import { normalizeOnboarding } from "../../../../shared/onboarding.ts";
 import {
     candidateOf,
     isScriptstateSnapshot,
@@ -358,6 +359,15 @@ function convertCharacter(source: Record<string, unknown>, label: string, contex
     if (normalized.creation_date === undefined || normalized.creation_date === null) {
         normalized.creation_date = context.now;
     }
+    if (normalized.onboarding !== undefined) {
+        const onboarding = normalizeOnboarding(normalized.onboarding);
+        if (onboarding) {
+            normalized.onboarding = onboarding;
+        } else {
+            delete normalized.onboarding;
+            notes.excluded("invalid-data", label);
+        }
+    }
     normalized.globalLore = convertLorebook(normalized.globalLore, label, notes);
 
     // Chats: a non-list is no chats; each one converted on its own, keeping its upstream position.
@@ -521,6 +531,9 @@ function convertChat(
     }
     if (chat.firstMessageDisabled !== undefined && typeof chat.firstMessageDisabled !== "boolean") {
         reset("firstMessageDisabled");
+    }
+    if (chat.onboardingDone !== undefined && typeof chat.onboardingDone !== "boolean") {
+        reset("onboardingDone");
     }
     if (chat.loreOverrides !== undefined) {
         try {

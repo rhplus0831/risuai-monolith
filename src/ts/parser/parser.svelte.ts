@@ -11,7 +11,7 @@ import { type ClosedSheets, closeRemoteMedia, type MayLoad } from "./remoteMedia
 import { loadsUnasked } from "./remoteMediaTrust.svelte";
 import { parseGuiHtml, sanitizeExportHtml } from "./safeHtml";
 import { untrack } from "svelte";
-import { type AnyClientCharacter, characterList } from "../storage/characterStore.svelte";
+import { type AnyClientCharacter, type ClientCharacter, characterList } from "../storage/characterStore.svelte";
 import {
     effectiveCharacter,
     effectiveCharacterState,
@@ -42,7 +42,7 @@ import {
 import DOMPurify from "dompurify";
 import markdownit, { type MarkdownIt } from "markdown-it";
 import { appVer, type character, type customscript } from "../storage/database.svelte";
-import { CurrentTriggerIdStore } from "../stores.svelte";
+import { CurrentTriggerIdStore, SafeModeStore } from "../stores.svelte";
 import { getDirectAssetSrc, getFileSrc } from "../globalApi.svelte";
 import {
     getChatVar,
@@ -63,6 +63,7 @@ import { findCharacterbyId, getPersonaPrompt, getUserIcon, getUserName, pickHash
 import { PluginTargetGoneError } from "../plugins/apiV3/pluginContext";
 import { getInlayMedia, getInlayObjectUrl } from "../process/files/inlays";
 import { getModuleAssets, getModuleLorebooks, getModules } from "../process/modules";
+import type { DeepReadonly } from "../../../shared/readonly.ts";
 import { language } from "src/lang";
 import { getModelInfo } from "../model/modellist";
 import {
@@ -1725,6 +1726,52 @@ const trimPurifyConfig = {
     ],
 };
 
+// Onboarding HTML can bind clicks/inputs/actions to chat variables and modal controls, so it
+// gets the regular message config plus the four onboarding binding attributes. Messages never do.
+const onboardingPurifyConfig = {
+    ...trimPurifyConfig,
+    ADD_ATTR: [
+        ...trimPurifyConfig.ADD_ATTR,
+        "risu-change-var-name",
+        "risu-change-var-value",
+        "risu-change-var-mode",
+        "risu-onboarding-action",
+    ],
+};
+
+/**
+ * Renders a character's onboarding HTML: assets and CBS are resolved, then it goes through the
+ * same DOMPurify, `<style>` scoping, `@import` filtering, and remote-media closing as chat
+ * messages. Returns an empty string while safe boot's CSS switch (`SafeModeStore`) is active.
+ * Scoped styles are prefixed with `.chattext`, so callers must render inside a `.chattext` element.
+ */
+export async function parseOnboardingHTML(
+    data: string,
+    char: DeepReadonly<character | ClientCharacter>,
+    options: { chatRef?: ChatRef | null; signal?: AbortSignal } = {},
+): Promise<string> {
+    if (!data || get(SafeModeStore)) {
+        return "";
+    }
+    const { chatRef, signal } = options;
+    let rendered = await parseAdditionalAssets(
+        data,
+        char as character | AnyClientCharacter,
+        "normal",
+        { ch: -1 },
+        signal,
+    );
+    signal?.throwIfAborted();
+    rendered = risuChatParserForDisplay(rendered, {
+        chara: char as character,
+        ...(chatRef ? { chatRef } : {}),
+    });
+    rendered = await parseInlayAssets(rendered, signal);
+    signal?.throwIfAborted();
+    rendered = encodeStyle(rendered);
+    return trimMarkdownWithConfig(rendered, onboardingPurifyConfig, undefined, false, loadsUnasked);
+}
+
 /**
  * Sanitizes rendered HTML (DOMPurify with `trimPurifyConfig` and this module's hooks), then turns each
  * `<risu-style>` element into a `<style>`, retaining sanitized attributes. Every style's CSS, including ordinary
@@ -1743,6 +1790,16 @@ export function trimMarkdown(
     literalStyles = false,
     mayLoad: MayLoad | null = literalStyles ? null : loadsUnasked,
 ) {
+    return trimMarkdownWithConfig(data, trimPurifyConfig, metadata, literalStyles, mayLoad);
+}
+
+function trimMarkdownWithConfig(
+    data: string,
+    purifyConfig: typeof trimPurifyConfig,
+    metadata?: MarkdownRenderMetadata,
+    literalStyles = false,
+    mayLoad: MayLoad | null = literalStyles ? null : loadsUnasked,
+) {
     noteRenderText(data, metadata);
     if (!data) {
         return "";
@@ -1752,7 +1809,7 @@ export function trimMarkdown(
     // parsed tree decides which elements need scoping, never the encoder's spelling.
     const mayHoldMedia = mayLoad && data.includes("<") && /src|poster|background|style|<svg/i.test(data);
     if (!mayHoldMedia && !/<(?:risu-)?style/i.test(data)) {
-        const sanitized = DOMPurify.sanitize(data, trimPurifyConfig);
+        const sanitized = DOMPurify.sanitize(data, purifyConfig);
         if (!/<(?:risu-)?style/i.test(sanitized)) {
             noteRenderText(sanitized, metadata);
             return sanitized;
@@ -1768,7 +1825,7 @@ export function trimMarkdown(
     // RETURN_DOM hands back the sanitized <body>, typed as Node. It is null only
     // for empty input, which the guard above already excludes.
     const root = DOMPurify.sanitize(data, {
-        ...trimPurifyConfig,
+        ...purifyConfig,
         RETURN_DOM: true,
     }) as HTMLElement | null;
     if (!root) {

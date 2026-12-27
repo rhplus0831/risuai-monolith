@@ -1,4 +1,5 @@
 import type { character, groupChat } from "./database.ts";
+import { normalizeCharacterOnboardingRecord } from "./onboarding.ts";
 import { normalizeMediaAnswers } from "./remoteMedia.ts";
 import type { ResourceConflict } from "./resources.ts";
 
@@ -194,6 +195,7 @@ export const CHARACTER_SHAPE_FIELDS: readonly string[] = [
     "inlayViewScreen",
     "oaiTTSConfig",
     "remoteMedia",
+    "onboarding",
 ];
 
 /**
@@ -205,6 +207,7 @@ export const CHARACTER_SHAPE_FIELDS: readonly string[] = [
  * `characterActive` are rebuilt when they are not lists as long as its `characters`.
  * A supplied `oaiTTSConfig.apiKey` is dropped; characters name write-only credentials instead.
  * A supplied `remoteMedia` is put in order (`normalizeMediaAnswers`).
+ * A supplied `onboarding` is checked and deterministically repaired (`normalizeCharacterOnboardingRecord`), or dropped when not an object.
  * Idempotent. Throws `CharacterShapeError` for a group whose `characters` is set but not a list. Reads
  * only `CHARACTER_SHAPE_FIELDS` by value; keep that list current.
  */
@@ -217,6 +220,11 @@ export function normalizeCharacter<T extends character | groupChat | Record<stri
         out.oaiTTSConfig = clean;
     }
     if (!missing(out.remoteMedia)) out.remoteMedia = normalizeMediaAnswers(out.remoteMedia);
+    if (out.onboarding !== undefined) {
+        const onboarding = normalizeCharacterOnboardingRecord(out.onboarding);
+        if (onboarding === undefined) delete out.onboarding;
+        else out.onboarding = onboarding;
+    }
     const fill = (defaults: Defaults) => {
         for (const [field, make] of defaults) {
             const catalogText = field === "name" || field === "creatorNotes";

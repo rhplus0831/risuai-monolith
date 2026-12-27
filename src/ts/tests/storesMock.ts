@@ -69,6 +69,7 @@ export function createStoresMock(overrides: StoresMockOverrides = {}): StoresMod
         openPopupEditorSession: vi.fn<StoresModule["openPopupEditorSession"]>(() => 0),
         isPopupEditorSessionCurrent: vi.fn<StoresModule["isPopupEditorSessionCurrent"]>(() => false),
         closePopupEditorSession: vi.fn<StoresModule["closePopupEditorSession"]>(() => false),
+        onboardingModalStore: { open: false },
         irisStore: { open: false },
         hotReloading: [],
     } satisfies StoresModule;
