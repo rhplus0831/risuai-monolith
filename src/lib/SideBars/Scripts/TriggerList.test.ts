@@ -131,8 +131,12 @@ it.each(changes)("cancels a V2 import after a %s while reading the file", async 
     expect(picker).toBeDefined();
     const read = deferred<string>();
     const text = vi.fn(() => read.promise);
-    Object.defineProperty(picker!, "files", { value: [{ text }] });
+    Object.defineProperty(picker!, "files", { value: [{ name: "triggers.json", text }] });
     picker!.dispatchEvent(new Event("change"));
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    await tick();
     expect(text).toHaveBeenCalledOnce();
     changeTarget(change, expected);
     read.resolve(JSON.stringify([{ comment: "imported for a", type: "manual", conditions: [], effect: [] }]));

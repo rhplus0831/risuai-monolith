@@ -155,10 +155,12 @@ it.each([
     const existing = { comment: "Existing", type: "manual", conditions: [], effect: [] } satisfies triggerscript;
     const props = openTriggerEditor(existing);
     vi.mocked(alertError).mockClear();
-    await uploadTriggers([
-        { ...existing, comment: "Valid" },
-        { ...existing, comment: "Invalid", effect: [invalid] },
-    ]);
+    await settled(() =>
+        uploadTriggers([
+            { ...existing, comment: "Valid" },
+            { ...existing, comment: "Invalid", effect: [invalid] },
+        ]),
+    );
     expect(props.value.slice(1)).toEqual([existing]);
     expect(alertError).toHaveBeenCalledWith(language.errors.noData);
 });
@@ -175,7 +177,7 @@ it("loads well-formed effects, keeps unknown names, and preserves the closing ro
             { type: "v2EndIndent", indent: 1, endOfLoop: true },
         ],
     };
-    await uploadTriggers([uploaded]);
+    await settled(() => uploadTriggers([uploaded]));
     expect(props.value[2]).toEqual(uploaded);
     click(button("Imported")!);
     const rows = document.querySelectorAll<HTMLButtonElement>("button.text-purple-500");

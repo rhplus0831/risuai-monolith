@@ -121,8 +121,10 @@ reports and prompt editing.
   - `putMeta` preserves `created` and `fromBrowser` on rewrites and conflict retries. New ids take the supplied
     timestamp or current time.
   - [Plugin](plugin-sandbox.md#invariants) `createInlay` calls `createInlayFromData` with bytes or a base64 raster data
-    URL (1 byte to 32 MiB, matching format, name ≤ 200 UTF-16 units). `writeInlayImage` redraws as PNG ≤ 1024² pixels.
-    Preserve `check` before each asset and metadata dispatch (`beforeDispatch`) and `signal` on asset requests.
+    URL (1 byte to 32 MiB, matching format, name ≤ 200 UTF-16 units). `writeInlayImage` redraws at ≤ 1024² pixels using
+    the configured `inlayImageFormat` (PNG by default; optional WebP/JPEG with safe fallbacks and `inlayImageQuality`)
+    and optional `inlayPreserveMetadata` (`inlayMetadata.ts`). Preserve `check` before each asset and metadata dispatch
+    (`beforeDispatch`) and `signal` on asset requests.
 - `src/ts/bootstrap.ts` (`loadData`) seeds metadata (`seedInlays`) and routes live changes to `noteRemoteInlay` and
   `reconcileInlays`. General remote changes (`watchRemoteRecords`) clear only missing markers
   (`clearMissingInlayCache`).

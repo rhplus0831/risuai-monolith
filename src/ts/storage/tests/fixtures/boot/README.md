@@ -75,6 +75,8 @@ Request content capture off for new installs (2026-12-02) changed the `providers
 `false` by hand.
 Auxiliary model fallbacks (2026-12-18) added the model preset default `auxFallbackSlots: {}` by hand (`subFallbackSlot`
 stays absent when unset).
+Inlay image options (2026-12-27) added the `memoryTranslateMedia` defaults `inlayImageFormat` `"png"`,
+`inlayImageQuality` `"balanced"`, and `inlayPreserveMetadata` `false` by hand.
 
 The original capture driver was removed after its flat `Database` API became obsolete. Fresh captures
 would replace random ids and change `.risup` bytes even when the decoded presets are equal; preserve the

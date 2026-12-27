@@ -176,11 +176,11 @@ function importedCharacterNotice(loreSettings: loreSettings | undefined): string
 /** The Realm hub's base path: the self-host server's same-origin `/hub-proxy` (`server/src/routes/proxy.ts`). */
 export const hubURL = "/hub-proxy";
 
-export async function importCharacter() {
+export async function importCharacter(pickedFiles?: File[]) {
     // The id of the last character this call imported (none: null), kept when a later file fails.
     let lastImported: string | null = null;
     try {
-        const files = await selectFileByDom(["*"], "multiple");
+        const files = pickedFiles ?? (await selectFileByDom(["*"], "multiple"));
         if (!files) {
             return;
         }

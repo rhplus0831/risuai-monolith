@@ -650,8 +650,7 @@ export async function importModule() {
         return;
     }
     try {
-        const fileData = new Uint8Array(await file.arrayBuffer());
-        const importData = JSON.parse(Buffer.from(fileData).toString());
+        const importData = JSON.parse(await file.text());
         if (importData.type === "risuModule") {
             stripImportedModuleMcp(importData);
             if (!importData.name || !importData.id) {

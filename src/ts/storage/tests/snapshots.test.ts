@@ -108,6 +108,8 @@ const REPORTED_CHOICES = [
     "translatorType",
     "translatorInputLanguage",
     "llmTranslationTarget",
+    "inlayImageFormat",
+    "inlayImageQuality",
     "emotionProcesser",
     "sdProvider",
     "NAIImgModel",

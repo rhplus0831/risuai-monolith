@@ -846,9 +846,10 @@ export type CallbackPayloads = {
         use_coords?: boolean;
     };
     /**
-     * An image inlay drawn by the client's canvas (`writeInlayImage`: PNG, at most 1024² pixels),
-     * written under `id`, answered `{ id }`: a stored image `asset` (Lua `getCharacterImage`/
-     * `getPersonaImage`, whose inlay id is the asset key) or a model's base64 image.
+     * An image inlay drawn by the client's canvas (`writeInlayImage`: configured format, PNG by
+     * default, at most 1024² pixels), written under `id`, answered `{ id }`: a stored image `asset`
+     * (Lua `getCharacterImage`/`getPersonaImage`, whose inlay id is the asset key) or a model's
+     * base64 image.
      */
     inlayImage: { id: string; asset: string } | { id: string; mimeType: string; data: string };
     /**

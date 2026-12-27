@@ -993,12 +993,13 @@ async function load(file: File) {
         }
         return el;
     });
-    LoadLocalBackup();
+    const running = LoadLocalBackup();
     created.mockRestore();
     expect(input).not.toBeNull();
     expect(input!.accept).toBe(".bin");
     Object.defineProperty(input, "files", { value: [file], configurable: true });
-    await input!.onchange!(new Event("change"));
+    input!.dispatchEvent(new Event("change"));
+    await running;
 }
 
 describe("readFirstRecordName", () => {

@@ -64,6 +64,7 @@ vi.mock("../storage/resourceSync.svelte", async () =>
 // The refused-change labels' readers: the rune stores do not load in the node environment, and
 // these backups have no refused changes to name.
 vi.mock("../storage/characterStore.svelte", () => ({ findCharacter: () => undefined }));
+vi.mock("../util", () => ({ selectSingleFileHandle: vi.fn(async () => null) }));
 vi.mock("../storage/chatStore.svelte", async () =>
     (await import("../storage/tests/chatStoreMock")).createChatStoreMock(),
 );

@@ -2308,7 +2308,8 @@ interface RisuaiPluginAPI {
 
     /**
      * Creates an image inlay for use in chat text as `{{inlay::<id>}}`. The host
-     * decodes and stores a PNG of at most 1024 × 1024 total pixels.
+     * decodes and stores it using the configured inlay image format (PNG by default)
+     * at most 1024 × 1024 total pixels.
      *
      * The server deletes an inlay that nothing names, by default after seven days. Keep the marker in
      * text saved on the server, such as a message, or the id in `pluginStorage`,

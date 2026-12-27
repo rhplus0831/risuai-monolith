@@ -467,6 +467,27 @@ describe("convertUpstreamDatabase: cold storage", () => {
         });
     });
 
+    it("propagates cold skeleton trashTime onto restored character copy without mutating the cached payload", () => {
+        const trashedDb = fixture();
+        const stub = (trashedDb.characters as (Dict | null)[]).find((c) => c?.chaId === "b")!;
+        stub.trashTime = 1_700_000_000_000;
+        const payloads = cold();
+        const originalPayload = (payloads.get(K.character) as { ok: true; value: { character: Dict } }).value.character;
+        const outTrashed = convert(trashedDb, { cold: payloads });
+        expect(characterNamed(outTrashed, "B").data.trashTime).toBe(1_700_000_000_000);
+        expect(originalPayload.trashTime).toBeUndefined();
+
+        const liveDb = fixture();
+        const stalePayloads = cold();
+        const stalePayload = (stalePayloads.get(K.character) as { ok: true; value: { character: Dict } }).value
+            .character;
+        stalePayload.trashTime = 1_600_000_000_000;
+        const outLive = convert(liveDb, { cold: stalePayloads });
+        expect(characterNamed(outLive, "B").data.trashTime).toBeUndefined();
+        expect(Object.hasOwn(characterNamed(outLive, "B").data, "trashTime")).toBe(false);
+        expect(stalePayload.trashTime).toBe(1_600_000_000_000);
+    });
+
     it("restores a cold chat from a list payload and from an object payload, unsetting fields the object lacks", () => {
         const db = fixture();
         const chats = (db.characters as Dict[])[2].chats as Dict[];

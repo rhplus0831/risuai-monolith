@@ -85,6 +85,8 @@ export interface alertData {
     chaId?: string;
     /** `chatOptions`: the chat captured when the dialog was requested. */
     chatRef?: ChatRef;
+    /** `addchar`: records files picked synchronously inside the dialog click so WebKit opens the picker. */
+    onPickedFiles?: (files: File[]) => void;
     /** `none` between two dialogs: the next one is queued and shows after the gap (`alertQueue.ts`). */
     dialogPending?: boolean;
 }
@@ -317,12 +319,20 @@ export async function alertNormalWait(msg: string) {
     });
 }
 
-/** Resolves with the add-character action token, "cancel" from its button, or "" on Escape. */
-export async function alertAddCharacter() {
-    return await openDialog({
+/**
+ * Resolves with the add-character action token (`"cancel"` from its button, `""` on Escape) and
+ * any files picked synchronously from the dialog's Import button click.
+ */
+export async function alertAddCharacter(): Promise<{ choice: string; files?: File[] }> {
+    let files: File[] | undefined;
+    const choice = await openDialog({
         type: "addchar",
         msg: language.addCharacter,
+        onPickedFiles: (picked) => {
+            files = picked;
+        },
     });
+    return { choice, files };
 }
 
 /** Resolves with the chosen option's numeric index, or NaN on cancellation. */

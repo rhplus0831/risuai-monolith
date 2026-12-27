@@ -123,6 +123,28 @@ describe("selectFileByDom", () => {
             expect(document.body.contains(input)).toBe(false);
         }
     });
+
+    it("normalizes extensions, rejects extensionless and dotfile names, calls onRefused, and hides off-screen", async () => {
+        const refused: string[] = [];
+        const result = util.selectFileByDom([".JSON", "txt"], "multiple", (file) => refused.push(file.name));
+        const input = pickerInput();
+
+        expect(input.accept).toBe(".json,.txt");
+        expect(input.tabIndex).toBe(-1);
+        expect(input.style.display).not.toBe("none");
+        expect(input.style.position).toBe("fixed");
+        expect(input.style.left).toBe("-9999px");
+
+        const accepted = new File(["{}"], "data.JSON", { type: "application/json" });
+        const extensionless = new File(["x"], "json", { type: "text/plain" });
+        const dotfile = new File(["x"], ".txt", { type: "text/plain" });
+        Object.defineProperty(input, "files", { value: [accepted, extensionless, dotfile] });
+        input.dispatchEvent(new Event("change"));
+
+        await expect(result).resolves.toEqual([accepted]);
+        expect(refused).toEqual(["json", ".txt"]);
+        expect(document.body.contains(input)).toBe(false);
+    });
 });
 
 describe("selectSingleFile", () => {

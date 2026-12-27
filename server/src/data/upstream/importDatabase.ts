@@ -156,6 +156,7 @@ const silentFields = new Set<string>([
     "proxyCredentialId",
     "coldstorage",
     "skipSavingAssetsOnWebSync",
+    "encryptLocalBackup",
     "supaMemoryPrompt",
     "hypaV3",
     "memoryAlgorithmType",

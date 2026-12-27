@@ -68,6 +68,9 @@ const spec: SectionSpec<"memoryTranslateMedia"> = {
     voicevoxUrl: ["string", ""],
     useAutoTranslateInput: ["boolean"],
     imageCompression: ["boolean", true],
+    inlayImageFormat: ["string", "png"],
+    inlayImageQuality: ["string", "balanced"],
+    inlayPreserveMetadata: ["boolean", false],
     hypaModel: ["string", "MiniLM"],
     emotionProcesser: ["string", "submodel"],
     translatorType: ["string", "google"],
@@ -114,6 +117,16 @@ export function normalizeMemoryTranslateMedia(input: unknown): SectionResource<"
     // Anything but the two targets reads as the default.
     if (record.llmTranslationTarget !== "message" && record.llmTranslationTarget !== "rendered") {
         record.llmTranslationTarget = "message";
+    }
+    if (record.inlayImageFormat !== "png" && record.inlayImageFormat !== "webp" && record.inlayImageFormat !== "jpeg") {
+        record.inlayImageFormat = "png";
+    }
+    if (
+        record.inlayImageQuality !== "low" &&
+        record.inlayImageQuality !== "balanced" &&
+        record.inlayImageQuality !== "high"
+    ) {
+        record.inlayImageQuality = "balanced";
     }
     // A history budget at or below 0 reads as the default.
     record.translatorHistoryMaxTokens = translatorHistoryMaxTokens(record.translatorHistoryMaxTokens);

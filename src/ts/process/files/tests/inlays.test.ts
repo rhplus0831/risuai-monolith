@@ -4,6 +4,9 @@ import type { InlayResource } from "../../../../../shared/resources.ts";
 import { ASSET_LEASE_MS } from "../../../../../shared/assetLifecycle.ts";
 import { deferred, FakeResourceServer } from "../../../storage/tests/fakeResourceServer";
 import { warmModules } from "../../../storage/tests/mutationStoresHarness";
+import { SECTION_KIND } from "../../../../../shared/sections.ts";
+import crc32 from "crc/crc32";
+import * as fflate from "fflate";
 import type { InlayAsset } from "../inlays";
 
 // Inlays over the server: metadata in the `inlays` resource, media bytes as content-addressed
@@ -48,14 +51,24 @@ vi.mock(import("src/ts/model/modellist"), () => ({ getModelInfo: vi.fn() }));
 vi.mock(import("src/ts/util"), () => ({ asBuffer: (arr: Uint8Array) => arr }) as typeof import("src/ts/util"));
 
 // happy-dom canvas getContext returns null
-const fakeCtx = { drawImage: vi.fn() };
+const fakeCtx: {
+    drawImage: ReturnType<typeof vi.fn>;
+    getImageData?: ReturnType<typeof vi.fn>;
+    putImageData?: ReturnType<typeof vi.fn>;
+} = { drawImage: vi.fn() };
+let toBlobHandler: (el: HTMLCanvasElement, cb: BlobCallback, type?: string, quality?: number) => void = (el, cb) => {
+    cb(new Blob([`png:${el.width}x${el.height}`]));
+};
+const toBlobSpy = vi.fn((el: HTMLCanvasElement, cb: BlobCallback, type?: string, quality?: number) => {
+    toBlobHandler(el, cb, type, quality);
+});
 const origCreateElement = document.createElement.bind(document);
 vi.spyOn(document, "createElement").mockImplementation((tag: string, options?: any) => {
     const el = origCreateElement(tag, options);
     if (tag === "canvas") {
         (el as HTMLCanvasElement).getContext = (() => fakeCtx) as any;
-        (el as HTMLCanvasElement).toBlob = ((cb: BlobCallback) => {
-            cb(new Blob([`png:${(el as HTMLCanvasElement).width}x${(el as HTMLCanvasElement).height}`]));
+        (el as HTMLCanvasElement).toBlob = ((cb: BlobCallback, type?: string, quality?: number) => {
+            toBlobSpy(el as HTMLCanvasElement, cb, type, quality);
         }) as any;
     }
     return el;
@@ -65,6 +78,7 @@ vi.spyOn(document, "createElement").mockImplementation((tag: string, options?: a
 // upload satisfy another test's write of the same bytes.
 let I: typeof import("../inlays");
 let client: typeof import("../../../storage/resourceClient");
+let records: typeof import("../../../storage/records.svelte");
 
 function makeImage(w: number, h: number, loaded = false): HTMLImageElement {
     const img = new Image();
@@ -110,6 +124,7 @@ beforeEach(async () => {
     server.current = fake;
     assets.clear();
     client = await import("../../../storage/resourceClient");
+    records = await import("../../../storage/records.svelte");
     I = await import("../inlays");
     client.setResourceEpoch(fake.epoch);
     vi.useFakeTimers({ toFake: ["Date"] });
@@ -1342,4 +1357,138 @@ test.each(["present", "swept"])("checks a cached inlay's %s media before writing
     } finally {
         write.mockRestore();
     }
+});
+
+describe("writeInlayImage format, quality, and metadata options", () => {
+    function minimalPng(chunks: { type: string; data: Uint8Array }[] = []): Uint8Array<ArrayBuffer> {
+        const encChunk = (type: string, data: Uint8Array) => {
+            const out = new Uint8Array(12 + data.length);
+            const view = new DataView(out.buffer);
+            view.setUint32(0, data.length, false);
+            for (let i = 0; i < 4; i++) out[4 + i] = type.charCodeAt(i);
+            out.set(data, 8);
+            view.setUint32(8 + data.length, crc32(out.subarray(4, 8 + data.length) as Buffer) >>> 0, false);
+            return out;
+        };
+        const parts = [
+            new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+            encChunk("IHDR", new Uint8Array([0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0])),
+            ...chunks.map((c) => encChunk(c.type, c.data)),
+            encChunk("IDAT", fflate.zlibSync(new Uint8Array([0, 0, 0, 0]))),
+            encChunk("IEND", new Uint8Array(0)),
+        ];
+        const out = new Uint8Array(parts.reduce((s, p) => s + p.length, 0));
+        let off = 0;
+        for (const p of parts) {
+            out.set(p, off);
+            off += p.length;
+        }
+        return out;
+    }
+
+    beforeEach(() => {
+        toBlobSpy.mockClear();
+        delete fakeCtx.getImageData;
+        delete fakeCtx.putImageData;
+        toBlobHandler = (el, cb) => {
+            cb(new Blob([`png:${el.width}x${el.height}`]));
+        };
+        records.resetRecords();
+    });
+
+    afterEach(() => {
+        delete fakeCtx.getImageData;
+        delete fakeCtx.putImageData;
+        toBlobHandler = (el, cb) => {
+            cb(new Blob([`png:${el.width}x${el.height}`]));
+        };
+        records.resetRecords();
+    });
+
+    test("encodes WebP with selected quality preset and flattens NAI alpha=254 pixels", async () => {
+        records.replaceRecord(SECTION_KIND.memoryTranslateMedia, {
+            inlayImageFormat: "webp",
+            inlayImageQuality: "high",
+            inlayPreserveMetadata: false,
+        });
+        const pixels = new Uint8ClampedArray([10, 20, 30, 254, 40, 50, 60, 255]);
+        fakeCtx.getImageData = vi.fn(() => ({ data: pixels }));
+        fakeCtx.putImageData = vi.fn();
+        toBlobHandler = (_el, cb, type) => {
+            cb(new Blob(["fake-webp"], { type: type ?? "image/png" }));
+        };
+
+        await I.writeInlayImage(makeImage(2, 1, true), { id: "webp-id" });
+
+        expect(toBlobSpy).toHaveBeenCalledWith(expect.any(Object), expect.any(Function), "image/webp", 0.92);
+        expect(fakeCtx.putImageData).toHaveBeenCalledTimes(1);
+        expect(pixels[3]).toBe(255);
+        expect(pixels[7]).toBe(255);
+        const stored = fake.data<InlayResource>("inlays", "webp-id")!;
+        expect(stored.ext).toBe("webp");
+        expect(stored.asset).toMatch(/\.webp$/);
+    });
+
+    test("falls back from WebP to JPEG for opaque images when browser lacks WebP encoding", async () => {
+        records.replaceRecord(SECTION_KIND.memoryTranslateMedia, {
+            inlayImageFormat: "webp",
+            inlayImageQuality: "balanced",
+            inlayPreserveMetadata: false,
+        });
+        fakeCtx.getImageData = vi.fn(() => ({ data: new Uint8ClampedArray([10, 20, 30, 255]) }));
+        toBlobHandler = (_el, cb, type) => {
+            if (type === "image/webp") {
+                cb(new Blob(["fallback-png"], { type: "image/png" }));
+            } else {
+                cb(new Blob(["fake-jpeg"], { type: type ?? "image/png" }));
+            }
+        };
+
+        await I.writeInlayImage(makeImage(1, 1, true), { id: "fallback-jpeg" });
+
+        expect(toBlobSpy).toHaveBeenCalledWith(expect.any(Object), expect.any(Function), "image/webp", 0.85);
+        expect(toBlobSpy).toHaveBeenCalledWith(expect.any(Object), expect.any(Function), "image/jpeg", 0.85);
+        expect(fake.data<InlayResource>("inlays", "fallback-jpeg")!.ext).toBe("jpeg");
+    });
+
+    test("keeps PNG when JPEG is selected and image has transparency", async () => {
+        records.replaceRecord(SECTION_KIND.memoryTranslateMedia, {
+            inlayImageFormat: "jpeg",
+            inlayImageQuality: "low",
+            inlayPreserveMetadata: false,
+        });
+        fakeCtx.getImageData = vi.fn(() => ({ data: new Uint8ClampedArray([10, 20, 30, 0]) }));
+        toBlobHandler = (_el, cb, type) => {
+            cb(new Blob(["fake-png"], { type: type ?? "image/png" }));
+        };
+
+        await I.writeInlayImage(makeImage(1, 1, true), { id: "transparent-png" });
+
+        expect(toBlobSpy).toHaveBeenCalledTimes(1);
+        expect(toBlobSpy).toHaveBeenCalledWith(expect.any(Object), expect.any(Function), "image/png", undefined);
+        expect(fake.data<InlayResource>("inlays", "transparent-png")!.ext).toBe("png");
+    });
+
+    test("preserves PNG tEXt metadata from sourceData when inlayPreserveMetadata is enabled", async () => {
+        records.replaceRecord(SECTION_KIND.memoryTranslateMedia, {
+            inlayImageFormat: "png",
+            inlayImageQuality: "balanced",
+            inlayPreserveMetadata: true,
+        });
+        const enc = new TextEncoder();
+        const sourcePng = minimalPng([
+            { type: "tEXt", data: new Uint8Array([...enc.encode("Software"), 0, ...enc.encode("NovelAI")]) },
+        ]);
+        const encodedPng = minimalPng();
+        toBlobHandler = (_el, cb) => {
+            cb(new Blob([encodedPng], { type: "image/png" }));
+        };
+
+        await I.writeInlayImage(makeImage(1, 1, true), { id: "meta-png", sourceData: sourcePng });
+
+        const meta = fake.data<InlayResource>("inlays", "meta-png")!;
+        const storedBytes = assets.get(meta.asset!)!;
+        const { extractMetadataFromBytes } = await import("../inlayMetadata");
+        expect(extractMetadataFromBytes(storedBytes).textChunks).toEqual({ Software: "NovelAI" });
+    });
 });

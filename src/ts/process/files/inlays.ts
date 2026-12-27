@@ -1,4 +1,5 @@
 import { ASSET_LEASE_MS } from "../../../../shared/assetLifecycle.ts";
+import type { InlayImageFormat, InlayImageQuality } from "../../../../shared/database.ts";
 import { v4 } from "uuid";
 import { getImageType } from "src/ts/media";
 import { language } from "src/lang";
@@ -20,6 +21,15 @@ import {
 } from "../../storage/resourceClient";
 import { authFetch } from "../../storage/serverAuth";
 import { missingAssets, readAsset, writeAsset } from "../../storage/assetClient";
+import { settings } from "../../storage/settingsViews.svelte";
+import {
+    dataUriToUint8Array,
+    extractMetadataFromBytes,
+    extractStealthMetadataFromPixels,
+    hasMetadata,
+    injectMetadataIntoImage,
+    type ExtractedImageMetadata,
+} from "./inlayMetadata";
 
 /**
  * Inlays (media and signatures referenced from chat text as `{{inlay::id}}`, `{{inlayed::id}}`, or
@@ -57,6 +67,13 @@ const inlayVideoExts = ["webm", "mp4"];
 const MAX_INLAY_INPUT_BYTES = 32 * 1024 * 1024;
 const MAX_INLAY_PIXELS = 1024 * 1024;
 const MAX_INLAY_NAME_LENGTH = 200;
+const INLAY_QUALITY_MAP: Record<InlayImageQuality, number> = {
+    low: 0.75,
+    balanced: 0.85,
+    high: 0.92,
+};
+// NovelAI embeds stealth metadata in alpha LSBs, leaving opaque pixels at 254 or 255.
+const STEALTH_ALPHA_MIN = 254;
 const MAX_BLOB_CACHE_BYTES = 64 * 1024 * 1024;
 /** How long an id is remembered as missing before it is asked for again (another tab may create it). */
 const MISSING_ID_TTL_MS = 30_000;
@@ -684,6 +701,7 @@ export async function postInlayAsset(img: { name: string; data: Uint8Array }, si
             return await writeInlayImage(imgObj, {
                 name: img.name,
                 ext: extension,
+                sourceData: img.data,
                 signal,
             });
         } finally {
@@ -711,21 +729,26 @@ export async function postInlayAsset(img: { name: string; data: Uint8Array }, si
 }
 
 /**
- * Draws an image as an inlay (PNG, at most 1024² pixels). `check`, when given, throws to stop the
- * write: it runs after the wait for the id's queue, after the image loads and encodes, and before
- * the media and the metadata are written (a server job's callback that was cancelled meanwhile).
- * Rejects, writing nothing, when the image fails to load or loaded with no pixels; the rejection is
- * the caller's to handle.
+ * Draws an image as an inlay using the configured format (PNG by default, or WebP/JPEG with safe
+ * fallbacks and optional metadata preservation, at most 1024² pixels). `check`, when given, throws
+ * to stop the write: it runs after the wait for the id's queue, after the image loads, before the
+ * media and the metadata are written (a server job's callback that was cancelled meanwhile).
+ * Rejects, writing nothing, when the image fails to load, loaded with no pixels, or fails to
+ * encode; the rejection is the caller's to handle.
  */
 export async function writeInlayImage(
     imgObj: HTMLImageElement,
-    arg: { name?: string; ext?: string; id?: string } & WriteMeta = {},
+    arg: { name?: string; ext?: string; id?: string; sourceData?: Uint8Array | string } & WriteMeta = {},
 ) {
     const imgid = arg.id ?? v4();
     return serialize(imgid, () => drawInlayImage(imgObj, imgid, arg));
 }
 
-async function drawInlayImage(imgObj: HTMLImageElement, imgid: string, arg: { name?: string } & WriteMeta) {
+async function drawInlayImage(
+    imgObj: HTMLImageElement,
+    imgid: string,
+    arg: { name?: string; sourceData?: Uint8Array | string } & WriteMeta,
+) {
     arg.check?.();
     await new Promise<void>((resolve, reject) => {
         // The write may start after the image finished loading (it waited in the id's queue).
@@ -744,6 +767,7 @@ async function drawInlayImage(imgObj: HTMLImageElement, imgid: string, arg: { na
 
     let drawWidth = imgObj.width;
     let drawHeight = imgObj.height;
+    let wasResized = false;
     if (drawWidth <= 0 || drawHeight <= 0) {
         throw new Error("The inlay image has no pixels");
     }
@@ -752,6 +776,7 @@ async function drawInlayImage(imgObj: HTMLImageElement, imgid: string, arg: { na
         const scale = Math.sqrt(MAX_INLAY_PIXELS / pixels);
         drawWidth = Math.floor(drawWidth * scale);
         drawHeight = Math.floor(drawHeight * scale);
+        wasResized = true;
         if (drawWidth === 0 || drawHeight === 0) {
             throw new Error("The resized inlay image has no pixels");
         }
@@ -764,17 +789,128 @@ async function drawInlayImage(imgObj: HTMLImageElement, imgid: string, arg: { na
         throw new Error("Could not create an inlay image canvas");
     }
     ctx.drawImage(imgObj, 0, 0, drawWidth, drawHeight);
-    const imageBlob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
+
+    const rawFormat = settings.memoryTranslateMedia.inlayImageFormat;
+    const targetFormat: InlayImageFormat = rawFormat === "webp" || rawFormat === "jpeg" ? rawFormat : "png";
+    const rawQuality = settings.memoryTranslateMedia.inlayImageQuality;
+    const qualityPreset: InlayImageQuality = rawQuality === "low" || rawQuality === "high" ? rawQuality : "balanced";
+    const quality = INLAY_QUALITY_MAP[qualityPreset];
+    const preserveMetadata = settings.memoryTranslateMedia.inlayPreserveMetadata === true;
+
+    let metadata: ExtractedImageMetadata | null = null;
+    if (preserveMetadata) {
+        let sourceBytes: Uint8Array | null = null;
+        if (arg.sourceData instanceof Uint8Array) {
+            sourceBytes = arg.sourceData;
+        } else if (typeof arg.sourceData === "string") {
+            sourceBytes = dataUriToUint8Array(arg.sourceData);
+        } else if (typeof imgObj.src === "string") {
+            sourceBytes = dataUriToUint8Array(imgObj.src);
+        }
+        if (sourceBytes) {
+            metadata = extractMetadataFromBytes(sourceBytes);
+        }
+    }
+
+    let hasRealTransparency = false;
+    let hasStealthLikeAlpha = false;
+    const needsPixelInspection = targetFormat !== "png" || (preserveMetadata && !wasResized && !hasMetadata(metadata));
+
+    if (needsPixelInspection && typeof ctx.getImageData === "function" && drawWidth > 0 && drawHeight > 0) {
+        try {
+            const imageData = ctx.getImageData(0, 0, drawWidth, drawHeight);
+            const rgba = imageData.data;
+            for (let i = 3; i < rgba.length; i += 4) {
+                const a = rgba[i];
+                if (a < STEALTH_ALPHA_MIN) {
+                    hasRealTransparency = true;
+                    break;
+                }
+                if (a === STEALTH_ALPHA_MIN) {
+                    hasStealthLikeAlpha = true;
+                }
+            }
+
+            if (preserveMetadata && !wasResized && !hasMetadata(metadata) && hasStealthLikeAlpha) {
+                const stealth = extractStealthMetadataFromPixels(rgba, drawWidth, drawHeight);
+                if (stealth) {
+                    metadata = { textChunks: stealth, rawPngChunks: [] };
+                }
+            }
+
+            // Flatten NovelAI stealth-only alpha (254/255) to opaque 255 before lossy WebP encoding
+            // so encoders do not waste an alpha plane or alter dark semi-transparent pixels.
+            if (
+                targetFormat === "webp" &&
+                !hasRealTransparency &&
+                hasStealthLikeAlpha &&
+                typeof ctx.putImageData === "function"
+            ) {
+                for (let i = 3; i < rgba.length; i += 4) {
+                    rgba[i] = 255;
+                }
+                ctx.putImageData(imageData, 0, 0);
+            }
+        } catch {
+            // Fall back cleanly if canvas pixel readback is unavailable.
+        }
+    }
+
+    const toBlob = (mime: string, q?: number) =>
+        new Promise<Blob | null>((resolve) => {
+            if (q === undefined) {
+                canvas.toBlob(resolve, mime);
+            } else {
+                canvas.toBlob(resolve, mime, q);
+            }
+        });
+
+    let actualFormat: InlayImageFormat = "png";
+    let imageBlob: Blob | null = null;
+
+    if (targetFormat === "webp") {
+        const webpBlob = await toBlob("image/webp", quality);
+        if (webpBlob && webpBlob.size > 0 && webpBlob.type === "image/webp") {
+            imageBlob = webpBlob;
+            actualFormat = "webp";
+        } else if (!hasRealTransparency) {
+            const jpegBlob = await toBlob("image/jpeg", quality);
+            if (jpegBlob && jpegBlob.size > 0 && jpegBlob.type === "image/jpeg") {
+                imageBlob = jpegBlob;
+                actualFormat = "jpeg";
+            }
+        }
+    } else if (targetFormat === "jpeg" && !hasRealTransparency) {
+        const jpegBlob = await toBlob("image/jpeg", quality);
+        if (jpegBlob && jpegBlob.size > 0 && jpegBlob.type === "image/jpeg") {
+            imageBlob = jpegBlob;
+            actualFormat = "jpeg";
+        }
+    }
+
+    if (!imageBlob) {
+        imageBlob = await toBlob("image/png");
+        actualFormat = "png";
+    }
     if (!imageBlob?.size) {
-        throw new Error("Could not encode the inlay image as PNG");
+        throw new Error(`Could not encode the inlay image as ${actualFormat.toUpperCase()}`);
+    }
+
+    let encodedBytes: Uint8Array = new Uint8Array(await imageBlob.arrayBuffer());
+    if (preserveMetadata && hasMetadata(metadata)) {
+        try {
+            encodedBytes = injectMetadataIntoImage(encodedBytes, actualFormat, metadata, drawWidth, drawHeight);
+        } catch {
+            // Keep the encoded image even if metadata injection fails.
+        }
     }
 
     await writeMedia(
         imgid,
-        new Uint8Array(await imageBlob.arrayBuffer()),
+        encodedBytes,
         {
             name: arg.name ?? imgid,
-            ext: "png",
+            ext: actualFormat,
             height: drawHeight,
             width: drawWidth,
             type: "image",
@@ -809,7 +945,7 @@ function decodeInlayImageDataUrl(data: string): { bytes: Uint8Array; subtype: st
     return { bytes: Buffer.from(encoded, "base64"), subtype: subtype === "jpg" ? "jpeg" : subtype };
 }
 
-/** Decodes plugin-supplied raster image data and writes it through the normal inlay PNG path. */
+/** Decodes plugin-supplied raster image data and writes it through the normal inlay image path. */
 export async function createInlayFromData(data: Uint8Array | string, options?: { name?: string }, meta?: WriteMeta) {
     meta?.check?.();
     const name = options?.name;
@@ -831,7 +967,7 @@ export async function createInlayFromData(data: Uint8Array | string, options?: {
     try {
         const image = new Image();
         image.src = url;
-        return await writeInlayImage(image, { name, check: meta?.check, signal: meta?.signal });
+        return await writeInlayImage(image, { name, sourceData: bytes, check: meta?.check, signal: meta?.signal });
     } finally {
         URL.revokeObjectURL(url);
     }

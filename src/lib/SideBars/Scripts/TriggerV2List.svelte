@@ -33,6 +33,7 @@
     import { draftSnapshot, sameDraft, useEditorDraft } from "src/ts/gui/editorDrafts.svelte";
     import { topEscapeOwner } from "src/ts/gui/dialogLayers";
     import { isImeComposing } from "src/ts/ime";
+    import { selectSingleFileHandle } from "src/ts/util";
 
     /**
      * The v2 trigger editor's palette is `effectCategories`; `makeDefaultEditType` supplies the
@@ -740,56 +741,49 @@
         selectedTriggerIds = [lastSelectedTriggerId];
     };
 
-    const importTriggers = () => {
+    const importTriggers = async () => {
         const owner = popupEditorContext;
         const list = recordValueIdentity(value);
         const isGone = () => destroyed || !Object.is(owner, popupEditorContext) || list !== recordValueIdentity(value);
-        const input = document.createElement("input");
-        input.type = "file";
-        input.accept = ".json";
-        input.onchange = async (event) => {
-            const file = (event.target as HTMLInputElement)?.files?.[0];
-            if (!file) return;
+        const file = await selectSingleFileHandle(["json"]);
+        if (!file || isGone()) return;
 
-            try {
-                const text = await file.text();
-                if (isGone()) return;
-                const importedTriggers = JSON.parse(text);
+        try {
+            const text = await file.text();
+            if (isGone()) return;
+            const importedTriggers = JSON.parse(text);
 
-                if (
-                    !Array.isArray(importedTriggers) ||
-                    importedTriggers.some(
-                        (trigger) =>
-                            typeof trigger?.comment !== "string" ||
-                            typeof trigger.type !== "string" ||
-                            !Array.isArray(trigger.conditions) ||
-                            !Array.isArray(trigger.effect) ||
-                            !trigger.effect.every(
-                                (effect: unknown) =>
-                                    hasEffectType(effect) &&
-                                    (effect.indent === undefined || Number.isFinite(effect.indent)),
-                            ),
-                    )
-                ) {
-                    alertError(language.errors.noData);
-                    return;
-                }
-
-                // The access belongs to the list, so every trigger added to it gets the same.
-                if (lowLevelAble && importedTriggers.length > 0) {
-                    const confirmed = await alertConfirm(language.triggerImportLowLevelWarning);
-                    if (!confirmed || isGone()) return;
-                }
-
-                for (const trigger of importedTriggers) {
-                    value.push(trigger);
-                }
-            } catch {
-                if (!isGone()) alertError(language.errors.noData);
+            if (
+                !Array.isArray(importedTriggers) ||
+                importedTriggers.some(
+                    (trigger) =>
+                        typeof trigger?.comment !== "string" ||
+                        typeof trigger.type !== "string" ||
+                        !Array.isArray(trigger.conditions) ||
+                        !Array.isArray(trigger.effect) ||
+                        !trigger.effect.every(
+                            (effect: unknown) =>
+                                hasEffectType(effect) &&
+                                (effect.indent === undefined || Number.isFinite(effect.indent)),
+                        ),
+                )
+            ) {
+                alertError(language.errors.noData);
+                return;
             }
-        };
 
-        input.click();
+            // The access belongs to the list, so every trigger added to it gets the same.
+            if (lowLevelAble && importedTriggers.length > 0) {
+                const confirmed = await alertConfirm(language.triggerImportLowLevelWarning);
+                if (!confirmed || isGone()) return;
+            }
+
+            for (const trigger of importedTriggers) {
+                value.push(trigger);
+            }
+        } catch {
+            if (!isGone()) alertError(language.errors.noData);
+        }
     };
 
     const selectTriggerRange = (startIndex: number, endIndex: number) => {

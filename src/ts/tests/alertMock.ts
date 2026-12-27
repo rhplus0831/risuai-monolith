@@ -47,7 +47,7 @@ export function createAlertMock(overrides: Partial<AlertModule> = {}): AlertModu
         refusedDrafts: new SvelteMap(),
         alertNormal: vi.fn<AlertModule["alertNormal"]>(),
         alertNormalWait: vi.fn(async (_msg: string) => {}),
-        alertAddCharacter: vi.fn(async () => ""),
+        alertAddCharacter: vi.fn(async () => ({ choice: "" })),
         alertChatOptions: vi.fn(async () => NaN),
         alertSelect: vi.fn(async (_msg: string[], _display?: string) => ""),
         alertMd: vi.fn<AlertModule["alertMd"]>(),

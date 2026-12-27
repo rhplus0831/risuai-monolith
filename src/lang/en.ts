@@ -390,6 +390,15 @@ export const languageEnglish = {
             "Experimental: some features may behave unexpectedly.",
         imageCompression:
             "Compress images when exporting characters and modules. If animated images do not work, try disabling this option.",
+        inlayImageFormat:
+            "Format used when saving newly created inlay images.\n\n" +
+            "PNG keeps the original lossless behavior.\n\n" +
+            "WebP gives the smallest file size while keeping transparency, and falls back automatically if the browser cannot encode WebP.\n\n" +
+            "JPEG offers the widest compatibility, and keeps PNG automatically when an image has transparency.",
+        inlayImageQuality:
+            "Compression quality for WebP and JPEG inlay images. Balanced (85%) is recommended for most uses. High (92%) keeps slightly finer detail at a larger file size, while Low (75%) prioritizes storage space.",
+        inlayPreserveMetadata:
+            "Preserves generation metadata (NovelAI text/stealth info, ComfyUI prompt/workflow, WebUI parameters) when saving inlay images. Only applies to newly saved inlays.",
         useExperimental: "If enabled, it will show some experimental features.",
         forcePlainFetch:
             "If enabled, it will use browser fetch api instead of native http request. this can cause CORS errors.",
@@ -1553,6 +1562,12 @@ export const languageEnglish = {
     downloads: "Downloads",
     trending: "Trending",
     imageCompression: "Image Compression",
+    inlayImageFormat: "Inlay Image Format",
+    inlayImageQuality: "Inlay Compression Quality",
+    inlayImageQualityLow: "Low (75%)",
+    inlayImageQualityBalanced: "Balanced (85%)",
+    inlayImageQualityHigh: "High (92%)",
+    inlayPreserveMetadata: "Preserve Inlay Metadata",
     apiKeys: "API Keys",
     modelPresetTab: "Preset",
     modelProfiles: {
@@ -2045,7 +2060,8 @@ export const languageEnglish = {
             "asset-name-invalid": "Files in the backup with a name that cannot be stored",
         },
         missingTitle: "Missing images and files",
-        missingExpected: "RisuAI backs up only .png files, so files of other types are expected to be missing.",
+        missingExpected:
+            "Older RisuAI backups include only .png files, so files of other types may be expected to be missing.",
         missingMore: (count: number) => `and ${count} more`,
         expectedTag: "not backed up by RisuAI",
         settingOwner: "Settings",

@@ -47,6 +47,12 @@ import type { TogglePreset } from "./togglePresets.ts";
 /** How aggressively the chat UI reduces rendering work while displaying a streamed reply. */
 export type StreamingDisplayOptimizationMode = "off" | "balanced" | "strong";
 
+/** Output format used when saving newly created inlay images. */
+export type InlayImageFormat = "png" | "webp" | "jpeg";
+
+/** Compression quality preset used when saving lossy WebP or JPEG inlay images. */
+export type InlayImageQuality = "low" | "balanced" | "high";
+
 /** Display width in CSS pixels; the panel clamps restored values to this range. */
 export const STRUCTURED_MEMORY_MODAL_WIDTH = { min: 640, max: 1600, default: 900 } as const;
 
@@ -326,6 +332,9 @@ export interface Database {
     novellistAPI: string;
     useAutoTranslateInput: boolean;
     imageCompression: boolean;
+    inlayImageFormat?: InlayImageFormat;
+    inlayImageQuality?: InlayImageQuality;
+    inlayPreserveMetadata?: boolean;
     classicMaxWidth: boolean;
     chatScreenWidth: number;
     structuredMemoryModalWidth: number;

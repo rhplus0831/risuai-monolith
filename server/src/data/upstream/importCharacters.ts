@@ -282,8 +282,13 @@ function convertCandidate(entry: Record<string, unknown>, label: string, context
     }
     const result = context.cold?.get(coldKey);
     if (result?.ok && isPlainObject(result.value) && isPlainObject(result.value.character)) {
-        const restored = result.value.character;
-        if (restored.chaId === entry.chaId) {
+        if (result.value.character.chaId === entry.chaId) {
+            const restored = ownCopy(result.value.character);
+            if (entry.trashTime !== undefined) {
+                restored.trashTime = entry.trashTime;
+            } else {
+                delete restored.trashTime;
+            }
             const candidate = convertCharacter(restored, nameOf(restored, label), context);
             if (candidate !== null) {
                 candidate.notes.converted("cold-character-restored", nameOf(restored, label));

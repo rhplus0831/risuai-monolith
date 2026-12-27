@@ -56,6 +56,44 @@ export const advancedSettingsItems: SettingItem[] = [
         helpKey: "imageCompression",
     },
     {
+        id: "adv.inlayImgFormat",
+        type: "segmented",
+        labelKey: "inlayImageFormat",
+        bindKey: "inlayImageFormat",
+        helpKey: "inlayImageFormat",
+        options: {
+            segmentOptions: [
+                { value: "png", label: "PNG" },
+                { value: "webp", label: "WebP" },
+                { value: "jpeg", label: "JPEG" },
+            ],
+        },
+    },
+    {
+        id: "adv.inlayImgQuality",
+        type: "segmented",
+        labelKey: "inlayImageQuality",
+        bindKey: "inlayImageQuality",
+        helpKey: "inlayImageQuality",
+        condition: (ctx) =>
+            ctx.settings.memoryTranslateMedia.inlayImageFormat === "webp" ||
+            ctx.settings.memoryTranslateMedia.inlayImageFormat === "jpeg",
+        options: {
+            segmentOptions: [
+                { value: "low", labelKey: "inlayImageQualityLow" },
+                { value: "balanced", labelKey: "inlayImageQualityBalanced" },
+                { value: "high", labelKey: "inlayImageQualityHigh" },
+            ],
+        },
+    },
+    {
+        id: "adv.inlayPreserveMeta",
+        type: "check",
+        labelKey: "inlayPreserveMetadata",
+        bindKey: "inlayPreserveMetadata",
+        helpKey: "inlayPreserveMetadata",
+    },
+    {
         id: "adv.useExp",
         type: "check",
         labelKey: "useExperimental",
@@ -280,6 +318,9 @@ export const advancedSettingsSections: SettingSection[] = [
             "adv.chatLoadAdditional",
             "adv.assetAlloc",
             "adv.imgComp",
+            "adv.inlayImgFormat",
+            "adv.inlayImgQuality",
+            "adv.inlayPreserveMeta",
             "adv.legacyMedia",
             "adv.allowExt",
             "adv.dynAssets",

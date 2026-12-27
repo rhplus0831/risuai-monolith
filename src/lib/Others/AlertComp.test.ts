@@ -3,7 +3,7 @@
 import { flushSync, mount, tick, unmount } from "svelte";
 import { get } from "svelte/store";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { alertInput, alertRequestData, alertSelect, alertWait, type alertData } from "src/ts/alert";
+import { alertAddCharacter, alertInput, alertRequestData, alertSelect, alertWait, type alertData } from "src/ts/alert";
 import { NEXT_DIALOG_GAP_MS, type AlertDialog } from "src/ts/alertQueue";
 import { streamToFile } from "src/ts/drive/streamToFile";
 import { LocalWriter } from "src/ts/globalApi.svelte";
@@ -30,6 +30,7 @@ import { discardEditorDraft, editorDrafts } from "src/ts/gui/editorDrafts.svelte
 import * as sourcemap from "src/ts/sourcemap";
 import * as tokenizer from "src/ts/tokenizer";
 import { allowCssImportHost, removeCssImportHost } from "src/ts/parser/cssImportTrust.svelte";
+import * as util from "src/ts/util";
 
 const dialogs: AlertDialog[] = [];
 let component: ReturnType<typeof mount> | undefined;
@@ -880,5 +881,62 @@ describe("requestdata per-reply memory and cache diagnostics", () => {
         expect(panel.querySelector("[data-geninfo-long-term]")?.textContent?.trim()).toBe(
             language.promptInspector.diagUnavailable,
         );
+    });
+});
+
+describe("addchar dialog file picker", () => {
+    it("opens the picker synchronously on Import click, keeps the dialog open on cancel, and guards stale closure", async () => {
+        let resolveFirst!: (files: File[]) => void;
+        let resolveSecond!: (files: File[]) => void;
+        const pickSpy = vi
+            .spyOn(util, "selectFileByDom")
+            .mockImplementationOnce(() => new Promise((resolve) => (resolveFirst = resolve)))
+            .mockImplementationOnce(() => new Promise((resolve) => (resolveSecond = resolve)));
+        try {
+            const firstRun = alertAddCharacter();
+            await showAlert();
+            const findImportButton = () =>
+                [...dialogPanel().querySelectorAll("button")].find(
+                    (b) => b.textContent?.trim() === language.importCharacter,
+                )!;
+
+            // Cancelling the picker leaves the addchar dialog open.
+            findImportButton().click();
+            expect(pickSpy).toHaveBeenCalledTimes(1);
+            expect(pickSpy).toHaveBeenLastCalledWith(["*"], "multiple");
+            resolveFirst([]);
+            await tick();
+            expect(get(alertStore).type).toBe("addchar");
+
+            // Picking files records them on the dialog and closes with importCharacter.
+            const picked = [new File(["png"], "card.png", { type: "image/png" })];
+            findImportButton().click();
+            expect(pickSpy).toHaveBeenCalledTimes(2);
+            resolveSecond(picked);
+            await expect(firstRun).resolves.toEqual({ choice: "importCharacter", files: picked });
+            await hideAlert();
+            await vi.advanceTimersByTimeAsync(NEXT_DIALOG_GAP_MS);
+
+            // A stale picker resolving after the dialog was replaced must not answer the new dialog.
+            let resolveStale!: (files: File[]) => void;
+            pickSpy.mockImplementationOnce(() => new Promise((resolve) => (resolveStale = resolve)));
+            const staleRun = alertAddCharacter();
+            await showAlert();
+            findImportButton().click();
+            alertStore.answer("cancel");
+            await expect(staleRun).resolves.toEqual({ choice: "cancel", files: undefined });
+            await vi.advanceTimersByTimeAsync(NEXT_DIALOG_GAP_MS);
+
+            const nextDialog = open({ type: "normal", msg: "Keep me open" });
+            flushSync();
+            await tick();
+            resolveStale([new File(["late"], "late.png", { type: "image/png" })]);
+            await tick();
+            expect(get(alertStore).msg).toBe("Keep me open");
+            alertStore.answer("");
+            await nextDialog.closed;
+        } finally {
+            pickSpy.mockRestore();
+        }
     });
 });

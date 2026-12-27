@@ -16,6 +16,7 @@ import { flushResources, refusedItems } from "../storage/resourceSync.svelte";
 import { findCharacter } from "../storage/characterStore.svelte";
 import { chatEntry } from "../storage/chatStore.svelte";
 import type { UpstreamExportCounts, UpstreamExportReport } from "../../../shared/upstreamExportReport.ts";
+import { selectSingleFileHandle } from "../util";
 import { streamToFile } from "./streamToFile";
 
 /**
@@ -500,46 +501,37 @@ function restoreErrorText(error: unknown): string {
  * repaired when the archive's copy has its expected bytes), then the app reloads. An archive whose first
  * record is not `manifest.json` goes to the upstream RisuAI import, which shows its report first.
  */
-export function LoadLocalBackup() {
+export async function LoadLocalBackup() {
     try {
-        const input = document.createElement("input");
-        input.type = "file";
-        input.accept = ".bin";
-        input.onchange = async () => {
-            if (!input.files || input.files.length === 0) {
-                input.remove();
-                return;
-            }
-            const file = input.files[0];
-            input.remove();
+        const file = await selectSingleFileHandle(["bin"]);
+        if (!file) {
+            return;
+        }
 
-            if ((await readFirstRecordName(file)) !== "manifest.json") {
-                // Loaded only for this path (it brings the selection and report modules).
-                const { restoreUpstreamBackup } = await import("./upstreamBackupClient");
-                await restoreUpstreamBackup(file);
+        if ((await readFirstRecordName(file)) !== "manifest.json") {
+            // Loaded only for this path (it brings the selection and report modules).
+            const { restoreUpstreamBackup } = await import("./upstreamBackupClient");
+            await restoreUpstreamBackup(file);
+            return;
+        }
+        alertWait("Restoring local Backup...");
+        try {
+            await importBackup(file);
+        } catch (error) {
+            if (error instanceof ResourceEpochMismatchError) {
+                // The server data changed since this tab loaded it; reload and try again.
+                await reloadKeepingTexts();
                 return;
             }
-            alertWait("Restoring local Backup...");
-            try {
-                await importBackup(file);
-            } catch (error) {
-                if (error instanceof ResourceEpochMismatchError) {
-                    // The server data changed since this tab loaded it; reload and try again.
-                    await reloadKeepingTexts();
-                    return;
-                }
-                console.error(error);
-                alertError(restoreErrorText(error));
-                return;
-            }
-            alertStore.set({
-                type: "wait",
-                msg: `Success, Refreshing your app.\n\n${language.backupKeysCleared}`,
-            });
-            await reloadKeepingTexts();
-        };
-
-        input.click();
+            console.error(error);
+            alertError(restoreErrorText(error));
+            return;
+        }
+        alertStore.set({
+            type: "wait",
+            msg: `Success, Refreshing your app.\n\n${language.backupKeysCleared}`,
+        });
+        await reloadKeepingTexts();
     } catch (error) {
         console.error(error);
         alertError("Failed, Is file corrupted?");

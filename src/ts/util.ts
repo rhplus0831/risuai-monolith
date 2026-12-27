@@ -139,6 +139,11 @@ export function getPersonaPrompt(chatRef?: { chaId: string; chatId: string } | n
     return displayPersona(chatRef)?.personaPrompt ?? "";
 }
 
+function normalizeFileExtension(ext: string): string {
+    const trimmed = ext.trim().toLowerCase();
+    return trimmed.startsWith(".") ? trimmed.slice(1) : trimmed;
+}
+
 /**
  * Resolves eligible Files in selection order on change, or [] on cancel or an empty eligible selection.
  * Filtering is bypassed by allow-all, iOS, or `allowedExtensions[0] === "*"`. `onRefused` hears of each file it drops.
@@ -149,46 +154,65 @@ export function selectFileByDom(
     multiple: "multiple" | "single" = "single",
     onRefused?: (file: File) => void,
 ) {
-    return new Promise<null | File[]>((resolve) => {
+    return new Promise<File[]>((resolve) => {
         const fileInput = document.createElement("input");
         fileInput.type = "file";
         fileInput.multiple = multiple === "multiple";
-        const acceptAll = settings.ui.allowAllExtentionFiles || isIOS() || allowedExtensions[0] === "*";
+        fileInput.tabIndex = -1;
+        const normalizedAllowed = allowedExtensions?.map(normalizeFileExtension);
+        const acceptAll = settings.ui.allowAllExtentionFiles || isIOS() || normalizedAllowed?.[0] === "*";
         if (!acceptAll) {
-            if (allowedExtensions && allowedExtensions.length) {
-                fileInput.accept = allowedExtensions.map((ext) => `.${ext}`).join(",");
+            if (normalizedAllowed && normalizedAllowed.length > 0) {
+                fileInput.accept = normalizedAllowed.map((ext) => `.${ext}`).join(",");
             }
         } else {
             fileInput.accept = "*";
         }
 
-        fileInput.addEventListener("change", () => {
+        // Keep the input rendered off-screen instead of display:none so WebKit opens the picker reliably.
+        fileInput.style.position = "fixed";
+        fileInput.style.left = "-9999px";
+        fileInput.style.top = "0";
+        fileInput.style.width = "1px";
+        fileInput.style.height = "1px";
+        fileInput.style.opacity = "0";
+        fileInput.style.pointerEvents = "none";
+
+        let settled = false;
+        const finish = (files: File[]) => {
+            if (settled) {
+                return;
+            }
+            settled = true;
             fileInput.remove();
-            if (fileInput.files.length === 0) {
-                resolve([]);
+            resolve(files);
+        };
+
+        fileInput.addEventListener("change", () => {
+            if (!fileInput.files || fileInput.files.length === 0) {
+                finish([]);
                 return;
             }
 
             const files = acceptAll
                 ? Array.from(fileInput.files)
                 : Array.from(fileInput.files).filter((file) => {
-                      const fileExtension = file.name.split(".").pop().toLowerCase();
-                      const allowed = !allowedExtensions || allowedExtensions.includes(fileExtension);
+                      const lastDotIndex = file.name.lastIndexOf(".");
+                      const fileExtension = lastDotIndex > 0 ? file.name.slice(lastDotIndex + 1).toLowerCase() : "";
+                      const allowed = !normalizedAllowed || normalizedAllowed.includes(fileExtension);
                       if (!allowed) onRefused?.(file);
                       return allowed;
                   });
 
-            resolve(files);
+            finish(files);
         });
 
         fileInput.addEventListener("cancel", () => {
-            fileInput.remove();
-            resolve([]);
+            finish([]);
         });
 
         document.body.appendChild(fileInput);
         fileInput.click();
-        fileInput.style.display = "none"; // Hide the file input element
     });
 }
 

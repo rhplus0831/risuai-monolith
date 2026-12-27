@@ -160,21 +160,24 @@ describe("selection by id", () => {
 
     it("the add dialog selects the character it created, and nothing when its import added none", async () => {
         const { characters, cards, characterStore, selection } = await boot();
-        alerts.addCharacter.mockResolvedValueOnce("createfromScratch");
+        alerts.addCharacter.mockResolvedValueOnce({ choice: "createfromScratch" });
         await characters.addCharacter();
         const created = selection.characterId!;
         expect(characterStore.characterList().map((entry) => entry.chaId)).toEqual(["c", "d", created]);
 
         // A failed import: the selection stays where it was (it used to select the last in the list).
         characterStore.selectCharacter(null);
-        vi.spyOn(cards, "importCharacter").mockResolvedValueOnce(null);
-        alerts.addCharacter.mockResolvedValueOnce("importCharacter");
+        const importSpy = vi.spyOn(cards, "importCharacter").mockResolvedValueOnce(null);
+        alerts.addCharacter.mockResolvedValueOnce({ choice: "importCharacter" });
         await characters.addCharacter();
+        expect(importSpy).toHaveBeenCalledWith(undefined);
         expect(selection.characterId).toBeNull();
 
-        vi.spyOn(cards, "importCharacter").mockResolvedValueOnce("d");
-        alerts.addCharacter.mockResolvedValueOnce("importCharacter");
+        const picked = [new File(["card"], "card.png", { type: "image/png" })];
+        importSpy.mockResolvedValueOnce("d");
+        alerts.addCharacter.mockResolvedValueOnce({ choice: "importCharacter", files: picked });
         await characters.addCharacter();
+        expect(importSpy).toHaveBeenCalledWith(picked);
         expect(selection.characterId).toBe("d");
     });
 });

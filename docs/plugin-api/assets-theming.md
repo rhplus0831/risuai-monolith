@@ -40,7 +40,7 @@ also includes `created` in milliseconds since the Unix epoch when a creation tim
 
 `createInlay(data, options)` accepts a nonempty `Uint8Array` or a complete `data:image/<format>;base64,...` URL
 for JPEG, PNG, GIF, WebP, AVIF, or BMP. The decoded input may be up to 32 MiB. The host decodes the image and
-stores it as a PNG of at most 1024 × 1024 total pixels. The optional `options.name` labels the inlay in the
+stores it using the configured inlay image format (PNG by default) at most 1024 × 1024 total pixels. The optional `options.name` labels the inlay in the
 explorer and defaults to the inlay ID. Use a string of at most 200 UTF-16 code units. For a remote image,
 fetch it with `nativeFetch` and pass the bytes. Pass a copy if you need to keep the `Uint8Array` after the call,
 since the sandbox transfers its buffer to the host.

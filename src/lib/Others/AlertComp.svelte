@@ -33,6 +33,7 @@
 <script lang="ts">
     import { backdropDismiss } from "src/ts/gui/backdropDismiss";
     import { registerAlertLayer } from "src/ts/alertQueue";
+    import { selectFileByDom } from "src/ts/util";
     import { openPromptInspector } from "src/ts/promptInspector.svelte";
     import { parseContextReport, type ContextReport } from "../../../shared/contextReport.ts";
     import { formatUsd } from "../../../shared/llm/pricing.ts";
@@ -170,6 +171,19 @@
         $alertStore;
         return alertStore.visibleHandle();
     });
+
+    // WebKit only opens a file picker from inside the user's click, so start it here.
+    // The dialog stays open until files are picked, and cancelling the picker returns to it.
+    function importCharacterFromDialog() {
+        const dialog = shown;
+        selectFileByDom(["*"], "multiple").then((files) => {
+            if (files.length === 0 || shown !== dialog) {
+                return;
+            }
+            dialog.onPickedFiles?.(files);
+            alertStore.answer("importCharacter", dialog);
+        });
+    }
     const alertZIndex = $derived.by(() => {
         $alertStore;
         return alertLayerZIndex();
@@ -968,7 +982,7 @@
                         onclick={(e) => {
                             e.stopPropagation();
                             e.preventDefault();
-                            alertStore.answer("importCharacter");
+                            importCharacterFromDialog();
                         }}
                     >
                         <div class="flex flex-col justify-start items-start">

@@ -1163,11 +1163,11 @@ export async function removeChar(
 }
 
 /**
- * Opens the card file picker (`importCharacter`) and selects the last character it imported; nothing is selected when
- * it imported none. The add dialog's import choice and the home screen's import card both run it.
+ * Opens the card file picker (`importCharacter`), or uses files already picked from the add dialog click,
+ * and selects the last character it imported; nothing is selected when it imported none.
  */
-export async function importCharacterAndSelect() {
-    const created = await importCharacter();
+export async function importCharacterAndSelect(pickedFiles?: File[]) {
+    const created = await importCharacter(pickedFiles);
     if (created) {
         changeChar(created);
     }
@@ -1180,7 +1180,7 @@ export async function addCharacter(
     } = {},
 ) {
     const reseter = arg.reseter ?? (() => {});
-    const r = await alertAddCharacter();
+    const { choice: r, files } = await alertAddCharacter();
     if (r === "importFromRealm") {
         selectCharacter(null);
         OpenRealmStore.set(true);
@@ -1193,7 +1193,7 @@ export async function addCharacter(
             changeChar(createNewCharacter());
             return;
         case "importCharacter":
-            await importCharacterAndSelect();
+            await importCharacterAndSelect(files);
             return;
         default:
             return;

@@ -176,7 +176,11 @@ describe("every section normalizer", () => {
                                   ? "right-middle"
                                   : field === "llmTranslationTarget"
                                     ? "rendered"
-                                    : `changed-${field}`
+                                    : field === "inlayImageFormat"
+                                      ? "webp"
+                                      : field === "inlayImageQuality"
+                                        ? "high"
+                                        : `changed-${field}`
                         : valueKindOf(value) === "number"
                           ? field === "contextMeterFixedWarn"
                               ? 75
@@ -769,6 +773,35 @@ describe("memoryTranslateMedia", () => {
         }
         expectIdempotent(normalizeMemoryTranslateMedia, { llmTranslationTarget: "bogus" });
         expectIdempotent(normalizeMemoryTranslateMedia, { llmTranslationTarget: "rendered" });
+    });
+
+    it("normalizes inlayImageFormat, inlayImageQuality, and inlayPreserveMetadata with safe defaults", () => {
+        expect(normalizeMemoryTranslateMedia(undefined)).toMatchObject({
+            inlayImageFormat: "png",
+            inlayImageQuality: "balanced",
+            inlayPreserveMetadata: false,
+        });
+        expect(normalizeMemoryTranslateMedia({})).toMatchObject({
+            inlayImageFormat: "png",
+            inlayImageQuality: "balanced",
+            inlayPreserveMetadata: false,
+        });
+        for (const format of ["png", "webp", "jpeg"] as const) {
+            expect(normalizeMemoryTranslateMedia({ inlayImageFormat: format }).inlayImageFormat).toBe(format);
+        }
+        for (const bad of ["", "PNG", "avif", 1, null, {}]) {
+            expect(normalizeMemoryTranslateMedia({ inlayImageFormat: bad }).inlayImageFormat).toBe("png");
+        }
+        for (const quality of ["low", "balanced", "high"] as const) {
+            expect(normalizeMemoryTranslateMedia({ inlayImageQuality: quality }).inlayImageQuality).toBe(quality);
+        }
+        for (const bad of ["", "LOW", "ultra", 0.85, null, []]) {
+            expect(normalizeMemoryTranslateMedia({ inlayImageQuality: bad }).inlayImageQuality).toBe("balanced");
+        }
+        expect(normalizeMemoryTranslateMedia({ inlayPreserveMetadata: true }).inlayPreserveMetadata).toBe(true);
+        expect(normalizeMemoryTranslateMedia({ inlayPreserveMetadata: "yes" }).inlayPreserveMetadata).toBe(false);
+        expectIdempotent(normalizeMemoryTranslateMedia, { inlayImageFormat: "webp", inlayImageQuality: "high" });
+        expectIdempotent(normalizeMemoryTranslateMedia, { inlayImageFormat: "avif", inlayImageQuality: "ultra" });
     });
 
     it("defaults translatorHistoryMaxTokens to 2048 for a missing, wrong-kind, nonfinite, zero, or negative value and keeps a positive number, fractions included, exactly", () => {

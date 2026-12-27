@@ -355,6 +355,15 @@ export const languageKorean = {
             "실험적 기능이므로 일부 기능이 의도와 다르게 동작할 수 있습니다.",
         imageCompression:
             "캐릭터와 모듈을 내보낼 때 이미지를 압축합니다. 움직이는 이미지가 작동하지 않으면 이 옵션을 꺼 보세요.",
+        inlayImageFormat:
+            "새로 저장되는 인레이 이미지의 저장 형식입니다.\n\n" +
+            "PNG는 기존과 동일한 무손실 저장 방식입니다.\n\n" +
+            "WebP는 투명도를 유지하면서 파일 크기가 가장 작고, 브라우저가 WebP 인코딩을 지원하지 않으면 자동으로 대체 형식으로 저장됩니다.\n\n" +
+            "JPEG는 호환성이 가장 높으며, 투명도가 있는 이미지는 자동으로 PNG로 저장됩니다.",
+        inlayImageQuality:
+            "WebP 및 JPEG 인레이 이미지의 압축 품질입니다. 대부분의 환경에서는 균형(85%)을 권장합니다. 높음(92%)은 파일 크기가 커지지만 세부 표현이 조금 더 선명하고, 낮음(75%)은 저장 공간을 우선 절약합니다.",
+        inlayPreserveMetadata:
+            "인레이 이미지를 저장할 때 생성 메타데이터(NovelAI 텍스트/스텔스 정보, ComfyUI 프롬프트/워크플로, WebUI 파라미터)를 보존합니다. 새로 저장되는 인레이에만 적용됩니다.",
         useExperimental: "활성화하면 실험적인 기능과 설정을 표시합니다.",
         forcePlainFetch:
             "활성화하면 네이티브 HTTP 요청 대신 브라우저의 기본 Fetch API로 직접 요청을 보냅니다. 서버에 따라 CORS 오류가 발생할 수 있습니다.",
@@ -1582,6 +1591,12 @@ export const languageKorean = {
     downloads: "다운로드순",
     trending: "인기순",
     imageCompression: "이미지 압축",
+    inlayImageFormat: "인레이 이미지 형식",
+    inlayImageQuality: "인레이 압축 품질",
+    inlayImageQualityLow: "낮음 (75%)",
+    inlayImageQualityBalanced: "균형 (85%)",
+    inlayImageQualityHigh: "높음 (92%)",
+    inlayPreserveMetadata: "인레이 메타데이터 보존",
     apiKeys: "API 키",
     modelPresetTab: "프리셋",
     modelProfiles: {
@@ -2593,7 +2608,7 @@ export const languageKorean = {
             "asset-name-invalid": "저장할 수 없는 파일 이름을 가진 백업 내 에셋",
         },
         missingTitle: "누락된 이미지 및 파일",
-        missingExpected: "RisuAI 백업은 .png 파일만 포함하므로, 다른 형식의 파일이 누락되는 것은 정상입니다.",
+        missingExpected: "이전 버전 RisuAI 백업은 .png 파일만 포함하므로, 다른 형식의 파일이 누락될 수 있습니다.",
         missingMore: (count: number) => `외 ${count}개`,
         expectedTag: "RisuAI 백업 미포함 항목",
         settingOwner: "설정",

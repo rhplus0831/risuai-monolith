@@ -1126,4 +1126,18 @@ describe("convertUpstreamDatabase: recovery", () => {
         });
         expect(profileOf(rootOverride, modelPresetNamed(rootOverride, "P").mainSlot).customFlags).toEqual([8, 29]);
     });
+
+    it("silently ignores encryptLocalBackup and imports inlay format/quality/metadata settings", () => {
+        const out = convertUpstreamDatabase({
+            encryptLocalBackup: false,
+            inlayImageFormat: "webp",
+            inlayImageQuality: "high",
+            inlayPreserveMetadata: true,
+        });
+        expect(excluded(out, "unknown-setting")).toBeUndefined();
+        const media = record<Record<string, unknown>>(out, SECTION_KIND.memoryTranslateMedia);
+        expect(media.inlayImageFormat).toBe("webp");
+        expect(media.inlayImageQuality).toBe("high");
+        expect(media.inlayPreserveMetadata).toBe(true);
+    });
 });

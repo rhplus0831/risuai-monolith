@@ -1172,7 +1172,10 @@ async function runHook(event: GenerationCallbackEvent, entry: Outstanding): Prom
             const id = String(payload.id);
             const { writeInlayImage } = await import("../process/files/inlays");
             const image = new Image();
-            let options: { id: string; name?: string; ext?: string; check: () => void } = { id, check: stillWanted };
+            let options: { id: string; name?: string; ext?: string; sourceData?: Uint8Array; check: () => void } = {
+                id,
+                check: stillWanted,
+            };
             // An asset's object URL is read only by the draw; released once the write is done or failed.
             let objectUrl: string | null = null;
             try {
@@ -1180,11 +1183,12 @@ async function runHook(event: GenerationCallbackEvent, entry: Outstanding): Prom
                     const asset = payload.asset;
                     const { readImage } = await import("../globalApi.svelte");
                     const bytes = await readImage(asset);
+                    const sourceData = new Uint8Array(bytes);
                     const ext = asset.split(".").at(-1);
-                    objectUrl = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: `image/${ext}` }));
+                    objectUrl = URL.createObjectURL(new Blob([sourceData], { type: `image/${ext}` }));
                     image.src = objectUrl;
                     stillWanted();
-                    options = { id, name: asset, ext, check: stillWanted };
+                    options = { id, name: asset, ext, sourceData, check: stillWanted };
                 } else {
                     image.src = `data:${String(payload.mimeType)};base64,${String(payload.data)}`;
                 }
