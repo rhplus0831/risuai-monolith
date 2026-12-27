@@ -26,3 +26,9 @@ The capture harness has been retired: the tab no longer exports `encode`, and `e
 now gets ids from the server. It cannot capture independent browser expectations. Changes to the
 server tokenizers or payloads must still reproduce these frozen ids; the fixture is never regenerated
 from the server. Historical capture code is available in repository history.
+
+Exception: the `gemma` family entry in `browser-ids.json` (along with the `gemma` entries in
+`fixtures/baseline/token-counts.json` and `fixtures/baseline/deltas/lore-regex-fix-token-counts.json`)
+was updated when `gemma` switched from the legacy `llama/llama3.json` payload to the upstream Gemma 4
+vocabulary (`server/assets/token/gemma/tokenizer.json`, `TOKENIZER_COUNT_VERSIONS.gemma = 2`). Every
+other family retains its original browser capture verbatim.

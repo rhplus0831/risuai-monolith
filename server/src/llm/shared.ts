@@ -235,9 +235,10 @@ const reasoningCapabilityParameters: LLMParameter[] = [
     "reasoning_effort_min_medium",
     "reasoning_effort_none",
     "reasoning_effort_xhigh",
+    "reasoning_effort_max",
 ];
 
-/** Identifies the three reasoning-effort capability markers that are not emitted as request fields. */
+/** Identifies the four reasoning-effort capability markers that are not emitted as request fields. */
 export function isReasoningCapabilityParameter(parameter: LLMParameter): boolean {
     return reasoningCapabilityParameters.includes(parameter);
 }

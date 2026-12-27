@@ -1359,4 +1359,101 @@ describe("OpenAI Responses API helpers", () => {
             "<Thoughts>\n\nFirst thought.\n\nSecond thought.\n\n</Thoughts>\nAlpha line\nBeta",
         );
     });
+
+    it("emits GPT-5.6 explicit breakpoints, max effort, and chatRef prompt_cache_key with override support", async () => {
+        db.reasoningEffort = 4;
+        const body = await __testResponsesAPI.buildResponsesBody(
+            baseArg({
+                chatId: "turn-gen-id",
+                chatRef: { chaId: "char-1", chatId: "chat-gpt56-cache" },
+                formated: [
+                    { role: "system", content: "Stable instructions", cachePoint: true },
+                    { role: "user", content: "Changing request" },
+                ],
+                modelInfo: {
+                    ...baseArg().modelInfo,
+                    id: "gpt-5.6",
+                    internalID: "gpt-5.6",
+                    parameters: [
+                        "temperature",
+                        "top_p",
+                        "reasoning_effort",
+                        "reasoning_effort_none",
+                        "reasoning_effort_xhigh",
+                        "reasoning_effort_max",
+                        "verbosity",
+                    ],
+                },
+            }),
+        );
+        expect(body.reasoning).toEqual({ effort: "max", summary: "auto" });
+        expect(body.prompt_cache_key).toBe("chat-gpt56-cache");
+        expect(body.input).toEqual([
+            {
+                role: "developer",
+                content: [
+                    {
+                        type: "input_text",
+                        text: "Stable instructions",
+                        prompt_cache_breakpoint: { mode: "explicit" },
+                    },
+                ],
+            },
+            {
+                role: "user",
+                content: [{ type: "input_text", text: "Changing request" }],
+            },
+        ]);
+
+        const withoutRef = await __testResponsesAPI.buildResponsesBody(
+            baseArg({
+                chatId: "turn-gen-id",
+                formated: [{ role: "system", content: "Stable instructions", cachePoint: true }],
+                modelInfo: { ...baseArg().modelInfo, id: "gpt-5.6", internalID: "gpt-5.6" },
+            }),
+        );
+        expect(withoutRef.prompt_cache_key).toBeUndefined();
+
+        db.additionalParams = [["prompt_cache_key", "custom-cache-key"]];
+        const previewRes = await requestOpenAIResponseAPI(
+            baseArg({
+                aiModel: "reverse_proxy",
+                customURL: "https://proxy.example/v1/responses",
+                chatRef: { chaId: "char-1", chatId: "chat-gpt56-cache" },
+                previewBody: true,
+                formated: [{ role: "system", content: "Stable instructions", cachePoint: true }],
+                modelInfo: { ...baseArg().modelInfo, id: "reverse_proxy", internalID: "gpt-5.6" },
+            }),
+        );
+        expect(previewRes.type).toBe("success");
+        expect(JSON.parse(previewRes.result as string).body.prompt_cache_key).toBe("custom-cache-key");
+    });
+
+    it("omits automatic GPT-5.6 breakpoints and prompt_cache_key for OpenRouter Responses endpoints", async () => {
+        const openrouterArg = baseArg({
+            aiModel: "reverse_proxy",
+            customURL: "https://openrouter.ai/api/v1/responses",
+            chatRef: { chaId: "char-1", chatId: "chat-or-responses" },
+            previewBody: true,
+            formated: [
+                { role: "system", content: "Stable instructions", cachePoint: true },
+                { role: "user", content: "Marked user turn", cachePoint: true },
+            ],
+            modelInfo: {
+                ...baseArg().modelInfo,
+                id: "reverse_proxy",
+                internalID: "gpt-5.6",
+            },
+        });
+
+        const built = await __testResponsesAPI.buildResponsesBody(openrouterArg);
+        expect(built.prompt_cache_key).toBeUndefined();
+        expect(JSON.stringify(built)).not.toContain("prompt_cache_breakpoint");
+
+        const previewRes = await requestOpenAIResponseAPI(openrouterArg);
+        expect(previewRes.type).toBe("success");
+        const body = JSON.parse(previewRes.result as string).body;
+        expect(body.prompt_cache_key).toBeUndefined();
+        expect(JSON.stringify(body)).not.toContain("prompt_cache_breakpoint");
+    });
 });

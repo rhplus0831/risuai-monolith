@@ -14,6 +14,7 @@ import type {
     RisuPersona,
     botPreset,
 } from "../../../../shared/database.ts";
+import { LLMFlags } from "../../../../shared/llm.ts";
 import { credentialSlotOf, type CredentialSlotName } from "../../../../shared/llm/credentialSlots.ts";
 import { resolveModelInfo } from "../../../../shared/llm/models.ts";
 import { FLAT_SECRET_FIELDS, NESTED_SECRET_FIELDS } from "../../../../shared/llmSecrets.ts";
@@ -390,7 +391,11 @@ export function buildUpstreamDatabase(
     }
 
     // Credentials.
-    const customModels = asList<CustomModel>(db.customModels).map((model) => ({ ...model, key: "" }));
+    const customModels = asList<CustomModel>(db.customModels).map((model) => ({
+        ...model,
+        ...(Object.hasOwn(model, "flags") ? { flags: mapFlagsToUpstream(model.flags) as LLMFlags[] } : {}),
+        key: "",
+    }));
     const usedKeys = new Set<string>();
     const credentials = asList<Credential>(db.credentials);
     const keys = options.includeSecrets
@@ -438,6 +443,9 @@ export function buildUpstreamDatabase(
         upstreamPreset(preset, modelPreset, profiles, mainProfile, db.openAIKey, keys.proxyKey),
     );
     forwardSelectedPreset(db, promptPresets, promptPreset, modelPreset, profiles);
+    if (Object.hasOwn(db, "customFlags")) {
+        db.customFlags = mapFlagsToUpstream(db.customFlags);
+    }
     if (customApi) {
         for (const field of CUSTOM_API_FIELDS) {
             db[field] = presetFieldValue(customApi as unknown as Root, field);
@@ -651,6 +659,17 @@ function chosenSlotProfiles(
 }
 
 /**
+ * Maps metatron's persisted LLM flag codes to upstream RisuAI's codes: `kimiK3PreservedThinking` (29) becomes
+ * upstream `28`, and local-only `claudeTemperatureOrTopP` (28) is omitted so upstream never reads it as Kimi.
+ */
+function mapFlagsToUpstream(flags: unknown): unknown {
+    if (!Array.isArray(flags)) return flags;
+    return flags.flatMap((flag) =>
+        flag === LLMFlags.claudeTemperatureOrTopP ? [] : [flag === LLMFlags.kimiK3PreservedThinking ? 28 : flag],
+    );
+}
+
+/**
  * One upstream preset: the prompt preset's fields under their stored names, the model preset's slot
  * model ids, the main profile's options except the root-only ones, and `maxContext` from the prompt
  * override or main profile. Stored prompt order is preserved; `id`, `archived`, OOC toggles, and override
@@ -684,6 +703,7 @@ function upstreamPreset(
             out[field] = plainClone(presetFieldValue(profileRecord, field as PresetField));
         }
     }
+    out.customFlags = mapFlagsToUpstream(out.customFlags);
     out.maxContext = maxContextOverrideOf(record) ?? presetFieldValue(profileRecord, "maxContext");
     // U `saveCurrentPreset` stores the root keys in each preset.
     out.openAIKey = typeof openAIKey === "string" ? openAIKey : "";

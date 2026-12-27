@@ -14,9 +14,9 @@ import { isPlainObject } from "./valueKinds.ts";
  * choices aligned.
  *
  * The families are the server's (`server/src/prompt/tokenizers/`): `gemma` is the Transformers.js
- * Gemma tokenizer over `llama3.json`, `gemmaSentencePiece` the web tokenizer over
+ * Gemma tokenizer over `gemma/tokenizer.json` (Gemma 4), `gemmaSentencePiece` the web tokenizer over
  * `gemma/tokenizer.model`. Their browser ids are a frozen reference captured from the former
- * client tokenizer (`server/src/tests/fixtures/tokens/browser-ids.json`).
+ * client tokenizer (`server/src/tests/fixtures/tokens/browser-ids.json`), with `gemma` updated for Gemma 4.
  */
 export type TokenizerFamily =
     | "cl100k_base"

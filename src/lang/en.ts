@@ -3140,6 +3140,9 @@ export const languageEnglish = {
     translatorExcludeThoughts: "Exclude Chain-of-Thought",
     translateBeforeHTMLFormatting: "Translate Before HTML Formatting",
     retranslate: "Retranslate",
+    truncated: "Truncated",
+    truncatedMessage:
+        "This generation was cut off by the token limit instead of finishing naturally. The message may be incomplete.",
     retranslateConfirm: "Translate this message again? The current translation is replaced.",
     llmTranslationTarget: "Translate",
     translatorHistoryMaxTokens: "Translation History Max Tokens",

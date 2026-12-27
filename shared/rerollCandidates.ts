@@ -45,8 +45,9 @@ export function isScriptstateSnapshot(value: unknown): value is ScriptstateSnaps
 function generationInfo(value: unknown): boolean {
     return (
         plain(value) &&
-        ["model", "generationId", "requestId"].every((key) => optional(value, key, string)) &&
+        ["model", "generationId", "requestId", "stopReason"].every((key) => optional(value, key, string)) &&
         ["inputTokens", "outputTokens", "maxContext"].every((key) => optional(value, key, finite)) &&
+        optional(value, "truncated", (flag) => typeof flag === "boolean") &&
         optional(value, "usage", isMessageTokenUsage) &&
         optional(value, "cost", isMessageGenerationCost) &&
         optional(value, "context", (context) => parseContextReport(context) !== null) &&

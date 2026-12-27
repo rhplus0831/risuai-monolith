@@ -3043,6 +3043,8 @@ export const languageKorean = {
     translatorExcludeThoughts: "추론(Thought) 블록 제외",
     translateBeforeHTMLFormatting: "HTML 서식 적용 전 번역",
     retranslate: "다시 번역",
+    truncated: "잘림",
+    truncatedMessage: "이 응답은 자연히 끝나지 않고 토큰 제한으로 잘렸습니다. 메시지가 불완전할 수 있습니다.",
     retranslateConfirm: "이 메시지를 다시 번역할까요? 기존 번역문이 새 번역으로 교체됩니다.",
     llmTranslationTarget: "번역 대상",
     translatorHistoryMaxTokens: "번역 기록 최대 토큰",

@@ -327,9 +327,9 @@ export const AUX_OPS: Record<AuxOpName, AuxOp> = {
     // Body: synthesis text JSON (src/ts/process/tts.ts, huggingface branch).
     "huggingface-tts": {
         response: "binary",
-        origin: "https://api-inference.huggingface.co",
+        origin: "https://router.huggingface.co",
         method: "POST",
-        path: /^\/models\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)?$/,
+        path: /^\/hf-inference\/models\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)?$/,
         secret: (s) => s.secrets.huggingfaceKey,
         inject: { header: "authorization", prefix: "Bearer " },
     },

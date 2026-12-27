@@ -52,6 +52,15 @@ export function unsupportedMediaFailure(formated: OpenAIChat[], api: "chat" | "r
     return { type: "fail", result: messages.errors.unsupportedMediaOnly, noRetry: true } as const;
 }
 
+/** Whether a resolved URL points at OpenRouter, which uses `cache_control` rather than OpenAI explicit breakpoints. */
+export function isOpenRouterURL(url: string): boolean {
+    try {
+        return new URL(url).hostname === "openrouter.ai";
+    } catch {
+        return false;
+    }
+}
+
 /** The Chat adapter uses the local route to suppress unsupported streaming usage options. */
 export interface LocalNetworkRequestOptions {
     networkRoute?: "auto" | "local_network";

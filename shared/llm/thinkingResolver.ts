@@ -36,6 +36,12 @@ export function resolveReasoningEffort(parameters: readonly LLMParameter[], effo
             return "high";
         case 3:
             return parameters.includes("reasoning_effort_xhigh") ? "xhigh" : "high";
+        case 4:
+            return parameters.includes("reasoning_effort_max")
+                ? "max"
+                : parameters.includes("reasoning_effort_xhigh")
+                  ? "xhigh"
+                  : "high";
         default:
             return "medium";
     }

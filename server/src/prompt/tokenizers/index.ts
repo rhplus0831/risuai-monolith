@@ -32,9 +32,9 @@ const sentencePiece =
 
 /**
  * One loader per server tokenizer family. Names and payloads preserve the frozen browser-id
- * reference captured from the former client tokenizer (`server/src/tests/fixtures/tokens/browser-ids.json`).
- * `gemma` preserves its `gemmaTokenize`; `gemmaSentencePiece` is the SentencePiece fallback of a
- * failed Google count.
+ * reference captured from the former client tokenizer (`server/src/tests/fixtures/tokens/browser-ids.json`),
+ * except `gemma`, which now loads the bundled Gemma 4 tokenizer (`gemma/tokenizer.json`).
+ * `gemmaSentencePiece` is the SentencePiece fallback of a failed Google count.
  *
  * A row is `json` or `sentencePiece` over a `server/assets/token/` payload (`payloads.ts`, read through
  * `webTokenizers.ts`, or `gemma.ts` for `gemma`); the tiktoken families use the package's data (`tiktoken.ts`). Only

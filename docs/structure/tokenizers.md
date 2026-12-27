@@ -170,8 +170,9 @@ on both queues takes memory in both workers. See `createWorkerTokenizers` and `L
   tab-supplied scope. Job prompt counts use `pluginTokenizer: "none"` and `o200k_base`. Its `tokenizerFunc` is never
   called, and delayed on-screen counts do not track the plugin tokenizer map. Decision: Server Tokenizer D1 and Combine
   Audit Fixes, [archive](../archived-plan/README.md).
-- On-screen and job counts for the `gemma` family use the Llama 3 payload. Decision:
-  `server/src/prompt/tokenizers/gemma.ts` header.
+- The `gemma` family loads the vendored Gemma 4 tokenizer (`server/assets/token/gemma/tokenizer.json`,
+  `TOKENIZER_COUNT_VERSIONS.gemma = 2`). `gemmaSentencePiece` remains on `gemma/tokenizer.model` for failed Google count
+  fallbacks.
 - Tiktoken's long-piece split can change counts. See `server/src/prompt/tokenizers/tiktoken.ts` `loadTiktoken` for the
   byte cap and the native package fallbacks. The other families run their encoders directly. Decision: owner,
   2026-11-15.

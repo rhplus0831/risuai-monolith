@@ -17,7 +17,7 @@ export const TOKENIZER_COUNT_VERSIONS = {
     llama: 1,
     mistral: 1,
     llama3: 1,
-    gemma: 1,
+    gemma: 2,
     gemmaSentencePiece: 1,
     cohere: 1,
     DeepSeek: 1,

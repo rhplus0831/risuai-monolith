@@ -9,7 +9,7 @@ import { defaultCredentialKey } from "./credentials.ts";
 import { toolInputObject } from "./toolHistory.ts";
 import { textifyReadableStream } from "./transport.ts";
 import { simplifySchema, sleep, toolRetryDelay } from "./util.ts";
-import { SseLines } from "./sseLines.ts";
+import { forEachSsePayload, SseEvents } from "./sseLines.ts";
 import { extractJSON, getGeneralJSONSchema } from "./jsonSchema.ts";
 import { messages } from "./messages.ts";
 import type { RequestDataArgumentExtended, requestDataResponse, StreamResponseChunk } from "./request.ts";
@@ -917,19 +917,21 @@ function initStreamState(): StreamResponseChunk {
 }
 
 /**
- * The Gemini (Google/Vertex) stream parser, one per response body (a tool follow-up builds a fresh one). Each `data:`
- * event is applied once; a malformed line is skipped on its own, and `[DONE]` ends the parse. At most one cumulative
- * `StreamResponseChunk` snapshot is emitted per read that applied an event (the flush emits one if none was): text at
- * key `"0"`, and the tool calls, thoughts, signatures, usage, and model status as metadata keys that survive to the
- * final snapshot. Provider signature tokens from text, function-call, and signature-only parts are saved in inlays
- * when enabled. Each save is started (not awaited) before its marker is appended to the text; signature-only parts
- * leave the raw text/function signature metadata unchanged.
+ * The Gemini (Google/Vertex) stream parser, one per response body (a tool follow-up builds a fresh one). Each
+ * blank-line delimited SSE event's `data:` lines are joined and applied once; if a multi-line group fails JSON
+ * parsing, each line is tried individually so a malformed line without a blank separator cannot hide following
+ * events. `[DONE]` ends the parse. At most one cumulative `StreamResponseChunk` snapshot is emitted per read that
+ * applied an event (the flush emits one if none was): text at key `"0"`, and the tool calls, thoughts, signatures,
+ * usage, and model status as metadata keys that survive to the final snapshot. Provider signature tokens from text,
+ * function-call, and signature-only parts are saved in inlays when enabled. Each save is started (not awaited)
+ * before its marker is appended to the text; signature-only parts leave the raw text/function signature metadata
+ * unchanged.
  */
 function parseGeminiStream(
     stream: ReadableStream<Uint8Array>,
     args: { modelInfo: LLMModel; saveSignature: boolean; ctx: RequestDataArgumentExtended["ctx"] },
 ) {
-    const lines = new SseLines();
+    const events = new SseEvents();
     const readed = initStreamState();
     const modelParts: GeminiPart[] = [];
     const toolCalls: GeminiFunctionCall[] = [];
@@ -939,76 +941,77 @@ function parseGeminiStream(
     let emitted = false;
     const { modelInfo, saveSignature, ctx } = args;
 
-    const applyLines = (completeLines: string[]) => {
+    const applyEvents = (completeEvents: string[][]) => {
         let applied = false;
-        for (const line of completeLines) {
+        for (const dataLines of completeEvents) {
             if (done) break;
-            if (!line.startsWith("data:")) continue;
-            const data = line.slice(5).trim();
-            if (data === "[DONE]") {
-                done = true;
-                applied = true;
-                break;
-            }
-            try {
-                const jsonData = JSON.parse(data);
-                finishReason = jsonData.candidates?.[0]?.finishReason || finishReason;
-                const parts: GeminiPart[] = jsonData.candidates?.[0]?.content?.parts ?? [];
-                for (const part of parts) {
-                    if (!part) continue;
-                    modelParts.push(part);
-                    const signatures: InlaySignature["signatures"] = [];
-                    if (part.text) {
-                        readed["__thoughts"] += readed["__last_thought"];
-                        readed["__last_thought"] = "";
-                        if (part.thought) {
-                            readed["__last_thought"] = part.text;
-                        } else {
-                            readed["0"] += part.text;
+            const changed = forEachSsePayload(
+                dataLines,
+                (rawEvent) => {
+                    if (done) return false;
+                    const jsonData = rawEvent as any;
+                    finishReason = jsonData.candidates?.[0]?.finishReason || finishReason;
+                    const parts: GeminiPart[] = jsonData.candidates?.[0]?.content?.parts ?? [];
+                    for (const part of parts) {
+                        if (!part) continue;
+                        modelParts.push(part);
+                        const signatures: InlaySignature["signatures"] = [];
+                        if (part.text) {
+                            readed["__thoughts"] += readed["__last_thought"];
+                            readed["__last_thought"] = "";
+                            if (part.thought) {
+                                readed["__last_thought"] = part.text;
+                            } else {
+                                readed["0"] += part.text;
+                            }
+                            if (part.thoughtSignature) {
+                                readed["__sign_text"] = part.thoughtSignature;
+                                signatures.push({ type: "text", content: part.thoughtSignature });
+                            }
                         }
-                        if (part.thoughtSignature) {
-                            readed["__sign_text"] = part.thoughtSignature;
+                        if (part.functionCall) {
+                            toolCalls.push(part.functionCall);
+                            if (part.thoughtSignature) {
+                                readed["__sign_function"] = part.thoughtSignature;
+                                signatures.push({
+                                    type: "function",
+                                    content: part.thoughtSignature,
+                                });
+                            }
+                        }
+                        if (!part.text && !part.functionCall && part.thoughtSignature) {
                             signatures.push({ type: "text", content: part.thoughtSignature });
                         }
-                    }
-                    if (part.functionCall) {
-                        toolCalls.push(part.functionCall);
-                        if (part.thoughtSignature) {
-                            readed["__sign_function"] = part.thoughtSignature;
-                            signatures.push({
-                                type: "function",
-                                content: part.thoughtSignature,
-                            });
+                        if (saveSignature && signatures.length > 0) {
+                            const sigId = randomUUID();
+                            // Start saving before the snapshot can expose the inlay marker.
+                            ctx.inlays
+                                .saveSignature(sigId, {
+                                    source: modelInfo.internalID || modelInfo.id,
+                                    sourceFormat: modelInfo.format,
+                                    signatures,
+                                })
+                                .catch(() => {});
+                            const marker = `{{inlayeddata::${sigId}}}`;
+                            signatureMarkers.push(marker);
+                            readed["0"] += marker;
                         }
                     }
-                    if (!part.text && !part.functionCall && part.thoughtSignature) {
-                        signatures.push({ type: "text", content: part.thoughtSignature });
+                    if (jsonData.usageMetadata) {
+                        readed["__usageMetadata"] = JSON.stringify(jsonData.usageMetadata);
                     }
-                    if (saveSignature && signatures.length > 0) {
-                        const sigId = randomUUID();
-                        // Start saving before the snapshot can expose the inlay marker.
-                        ctx.inlays
-                            .saveSignature(sigId, {
-                                source: modelInfo.internalID || modelInfo.id,
-                                sourceFormat: modelInfo.format,
-                                signatures,
-                            })
-                            .catch(() => {});
-                        const marker = `{{inlayeddata::${sigId}}}`;
-                        signatureMarkers.push(marker);
-                        readed["0"] += marker;
+                    if (jsonData.modelStatus) {
+                        readed["__modelStatus"] = JSON.stringify(jsonData.modelStatus);
                     }
-                }
-                if (jsonData.usageMetadata) {
-                    readed["__usageMetadata"] = JSON.stringify(jsonData.usageMetadata);
-                }
-                if (jsonData.modelStatus) {
-                    readed["__modelStatus"] = JSON.stringify(jsonData.modelStatus);
-                }
-                applied = true;
-            } catch {
-                // A malformed data line must not hide the following events.
-            }
+                    return true;
+                },
+                {
+                    onDone: () => {
+                        done = true;
+                    },
+                },
+            );
+            applied = changed || applied;
         }
         return applied;
     };
@@ -1021,12 +1024,12 @@ function parseGeminiStream(
 
     const transform = new TransformStream<Uint8Array, StreamResponseChunk>({
         transform(chunk, control) {
-            if (!done && applyLines(lines.push(chunk))) {
+            if (!done && applyEvents(events.push(chunk))) {
                 emit(control);
             }
         },
         flush(control) {
-            if (!done && (applyLines(lines.end()) || !emitted)) {
+            if (!done && (applyEvents(events.end()) || !emitted)) {
                 emit(control);
             }
         },

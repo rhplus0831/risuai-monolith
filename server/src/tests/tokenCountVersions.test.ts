@@ -24,7 +24,7 @@ const PINS: Record<string, [version: number, fixture: string]> = {
     llama: [1, "7c4896d039956b1e"],
     mistral: [1, "661d48e8308153ab"],
     llama3: [1, "d004f372a05a9ff4"],
-    gemma: [1, "d004f372a05a9ff4"],
+    gemma: [2, "02a88a4bbd8ac4c9"],
     gemmaSentencePiece: [1, "2a04df13fb94505a"],
     cohere: [1, "1121029679c00df4"],
     DeepSeek: [1, "d6013dbf57e0b120"],

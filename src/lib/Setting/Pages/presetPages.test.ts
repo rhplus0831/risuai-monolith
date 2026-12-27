@@ -83,10 +83,12 @@ function button(page: HTMLElement, label: string) {
 function checkFlagEdits(page: HTMLElement, readFlags: () => number[]) {
     expect(page.textContent).not.toContain("hasCache");
     expect(page.textContent).not.toContain("poolSupported");
+    expect(page.textContent).not.toContain("claudeTemperatureOrTopP");
     for (const [label, code] of [
         ["noStructuredOutput", 25],
         ["geminiThinkingNoMinimal", 26],
         ["claudeThinkingOnByDefault", 27],
+        ["kimiK3PreservedThinking", 29],
     ] as const) {
         button(page, label).click();
         flushSync();

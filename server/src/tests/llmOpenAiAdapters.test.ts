@@ -1050,4 +1050,247 @@ describe("OpenAI Chat streaming usage", () => {
             result: "<Thoughts>\nOpenRouter reasoning\n</Thoughts>\nFinal answer",
         });
     });
+
+    it("supports DeepSeek low reasoning_effort at the top level", async () => {
+        const res = await run({
+            settings: {
+                preset: {
+                    aiModel: "deepseek-v4-pro",
+                    deepseekThinkingType: "enabled",
+                    deepseekReasoningEffort: "low",
+                },
+                secrets: { OaiCompAPIKeys: { deepseek: "ds-key" } },
+            },
+            arg: prompt(),
+            upstream: () => chat("concise answer"),
+        });
+        expect(res.result).toEqual({ type: "success", result: "concise answer" });
+        expect((res.calls[0].body as Record<string, any>).reasoning_effort).toBe("low");
+        expect((res.calls[0].body as Record<string, any>).thinking).toEqual({ type: "enabled" });
+    });
+});
+
+describe("OpenAI GPT-5.6 models, max effort, and explicit caching", () => {
+    it("resolves reasoning_effort max on GPT-5.6 and falls back to xhigh on GPT-5.5", async () => {
+        const gpt56 = await run({
+            settings: { preset: { aiModel: "gpt-5.6", reasonEffort: 4 } },
+            arg: prompt(),
+            upstream: () => chat("ok"),
+        });
+        expect((gpt56.calls[0].body as Record<string, any>).reasoning_effort).toBe("max");
+
+        const gpt55 = await run({
+            settings: { preset: { aiModel: "gpt-5.5", reasonEffort: 4 } },
+            arg: prompt(),
+            upstream: () => chat("ok"),
+        });
+        expect((gpt55.calls[0].body as Record<string, any>).reasoning_effort).toBe("xhigh");
+    });
+
+    it("emits explicit prompt_cache_breakpoint and chatRef prompt_cache_key without leaking hints", async () => {
+        const markedPrompt = () => ({
+            ...prompt(),
+            chatId: "turn-gen-id",
+            chatRef: { chaId: "char-1", chatId: "chat-session-123" },
+            formated: [
+                { role: "system" as const, content: "Stable instructions", cachePoint: true, cacheBlock: true },
+                { role: "user" as const, content: "Turn 1", cachePoint: true, cacheYield: true },
+                { role: "user" as const, content: "Latest" },
+            ],
+        });
+
+        const direct = await run({
+            settings: { preset: { aiModel: "gpt-5.6" } },
+            arg: markedPrompt(),
+            upstream: () => chat("cached"),
+        });
+        const directBody = direct.calls[0].body as Record<string, any>;
+        expect(directBody.prompt_cache_key).toBe("chat-session-123");
+        expect(directBody.messages).toEqual([
+            {
+                role: "developer",
+                content: [
+                    {
+                        type: "text",
+                        text: "Stable instructions",
+                        prompt_cache_breakpoint: { mode: "explicit" },
+                    },
+                ],
+            },
+            {
+                role: "user",
+                content: [
+                    {
+                        type: "text",
+                        text: "Turn 1",
+                        prompt_cache_breakpoint: { mode: "explicit" },
+                    },
+                ],
+            },
+            { role: "user", content: "Latest" },
+        ]);
+        expect(JSON.stringify(directBody)).not.toMatch(/cachePoint|cacheBlock|cacheYield|cache_control/);
+
+        const withoutRef = await run({
+            settings: { preset: { aiModel: "gpt-5.6" } },
+            arg: { ...markedPrompt(), chatRef: undefined },
+            upstream: () => chat("cached"),
+        });
+        expect((withoutRef.calls[0].body as Record<string, any>).prompt_cache_key).toBeUndefined();
+
+        const overridden = await run({
+            settings: {
+                preset: { aiModel: "gpt-5.6" },
+                providers: { applyAdditionalParamsToAll: true, additionalParams: [["prompt_cache_key", "custom-key"]] },
+            },
+            arg: markedPrompt(),
+            upstream: () => chat("cached"),
+        });
+        expect((overridden.calls[0].body as Record<string, any>).prompt_cache_key).toBe("custom-key");
+
+        const cleared = await run({
+            settings: {
+                preset: { aiModel: "gpt-5.6" },
+                providers: { applyAdditionalParamsToAll: true, additionalParams: [["prompt_cache_key", "{{none}}"]] },
+            },
+            arg: markedPrompt(),
+            upstream: () => chat("cached"),
+        });
+        expect((cleared.calls[0].body as Record<string, any>).prompt_cache_key).toBeUndefined();
+    });
+
+    it("keeps OpenRouter GPT-5.6 on cache_control only and skips instruct prompt caching", async () => {
+        const openrouter = await run({
+            settings: {
+                preset: { aiModel: "openrouter", openrouterRequestModel: "openai/gpt-5.6" },
+                secrets: { openrouterKey: "or-key" },
+            },
+            arg: {
+                ...prompt(),
+                chatRef: { chaId: "char-1", chatId: "chat-or-1" },
+                formated: [
+                    { role: "system" as const, content: "Stable", cachePoint: true, cacheBlock: true },
+                    { role: "user" as const, content: "Hello", cachePoint: true, cacheYield: true },
+                ],
+            },
+            upstream: () => chat("ok"),
+        });
+        const orBody = openrouter.calls[0].body as Record<string, any>;
+        expect(orBody.prompt_cache_key).toBeUndefined();
+        expect(JSON.stringify(orBody)).not.toMatch(/prompt_cache_breakpoint|cachePoint|cacheBlock|cacheYield/);
+        expect(JSON.stringify(orBody)).toContain("cache_control");
+
+        const instruct = await run({
+            settings: {
+                preset: { aiModel: "openrouter", openrouterRequestModel: "openai/gpt-5.6", useInstructPrompt: true },
+                secrets: { openrouterKey: "or-key" },
+            },
+            arg: {
+                ...prompt(),
+                chatRef: { chaId: "char-1", chatId: "chat-or-2" },
+                formated: [
+                    { role: "system" as const, content: "Stable", cachePoint: true },
+                    { role: "user" as const, content: "Hello" },
+                ],
+            },
+            upstream: () => chat("ok"),
+        });
+        const instructBody = instruct.calls[0].body as Record<string, any>;
+        expect(instructBody.messages).toBeUndefined();
+        expect(instructBody.prompt_cache_key).toBeUndefined();
+        expect(JSON.stringify(instructBody)).not.toMatch(/prompt_cache_breakpoint|cachePoint|cacheBlock|cacheYield/);
+    });
+});
+
+describe("Kimi K3 preserved thinking (flag 29)", () => {
+    it("preserves historical assistant reasoning_content across all turns and streamed tool loops", async () => {
+        const customModel = {
+            id: "xcustom:::kimi-k3",
+            internalId: "kimi-k3",
+            name: "Kimi K3",
+            url: "https://api.moonshot.cn/v1/chat/completions",
+            format: 0,
+            flags: [29],
+            tokenizer: 0,
+            key: "kimi-key",
+            params: "",
+        };
+
+        const history = await run({
+            settings: {
+                preset: { aiModel: "xcustom:::kimi-k3" },
+                customModels: [customModel],
+            },
+            arg: {
+                ...prompt(),
+                formated: [
+                    { role: "user", content: "First question" },
+                    { role: "assistant", content: "First answer", thoughts: ["First reasoning"] },
+                    { role: "user", content: "Second question" },
+                    { role: "assistant", content: "Second answer", thoughts: ["Second reasoning"] },
+                    { role: "user", content: "Continue" },
+                ],
+            },
+            upstream: () => chat("ok"),
+        });
+        const historyBody = history.calls[0].body as Record<string, any>;
+        expect(historyBody.messages).toEqual([
+            { role: "user", content: "First question" },
+            { role: "assistant", content: "First answer", reasoning_content: "First reasoning" },
+            { role: "user", content: "Second question" },
+            { role: "assistant", content: "Second answer", reasoning_content: "Second reasoning" },
+            { role: "user", content: "Continue" },
+        ]);
+        expect(historyBody).not.toHaveProperty("thinking");
+
+        let round = 0;
+        const streamed = await run({
+            settings: {
+                preset: { aiModel: "xcustom:::kimi-k3" },
+                customModels: [customModel],
+                providers: { useStreaming: true },
+            },
+            arg: { ...prompt(), useStreaming: true },
+            tools: [ROLL_DICE],
+            toolAnswer: [{ type: "text", text: "6" }],
+            upstream: () =>
+                ++round === 1
+                    ? sse([
+                          { choices: [{ delta: { reasoning_content: "Need to roll." } }] },
+                          {
+                              choices: [
+                                  {
+                                      delta: {
+                                          tool_calls: [
+                                              {
+                                                  index: 0,
+                                                  id: "call_1",
+                                                  function: { name: "rollDice", arguments: '{"sides":6}' },
+                                              },
+                                          ],
+                                      },
+                                  },
+                              ],
+                          },
+                          "[DONE]",
+                      ])
+                    : sse([{ choices: [{ delta: { content: "Rolled 6" } }] }, "[DONE]"]),
+        });
+        expect(streamed.calls).toHaveLength(2);
+        const followupMessages = (streamed.calls[1].body as Record<string, any>).messages;
+        expect(followupMessages).toEqual(
+            expect.arrayContaining([
+                expect.objectContaining({
+                    role: "assistant",
+                    reasoning_content: "Need to roll.",
+                    tool_calls: [expect.objectContaining({ id: "call_1" })],
+                }),
+                expect.objectContaining({
+                    role: "tool",
+                    content: "6",
+                    tool_call_id: "call_1",
+                }),
+            ]),
+        );
+    });
 });

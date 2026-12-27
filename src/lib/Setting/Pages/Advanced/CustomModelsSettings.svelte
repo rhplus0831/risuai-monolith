@@ -229,6 +229,7 @@
                         {@render CustomFlagButton(index, "noStructuredOutput", 25)}
                         {@render CustomFlagButton(index, "geminiThinkingNoMinimal", 26)}
                         {@render CustomFlagButton(index, "claudeThinkingOnByDefault", 27)}
+                        {@render CustomFlagButton(index, "kimiK3PreservedThinking", 29)}
                     </Accordion>
                 </div>
             {/if}

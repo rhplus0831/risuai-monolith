@@ -15,7 +15,7 @@ import type { MultiModal } from "../../../shared/openai.ts";
 import { deferFirstByte, textifyReadableStream, type BufferedFetchResult } from "./transport.ts";
 import { replaceAsync, simplifySchema, sleep, toolRetryDelay } from "./util.ts";
 import { extractJSON } from "./jsonSchema.ts";
-import { SseLines } from "./sseLines.ts";
+import { forEachSsePayload, SseEvents } from "./sseLines.ts";
 import type { RequestDataArgumentExtended, requestDataResponse, StreamResponseChunk } from "./request.ts";
 import {
     answerEnd,
@@ -1106,12 +1106,13 @@ async function requestClaudeHTTP(
             return claudeFailure(responseText, responseText, res.status);
         }
         /**
-         * The Anthropic stream parser's line reader, one per response body. Each `data:` event is applied once and a
-         * malformed line is skipped on its own; at most one cumulative snapshot (`StreamResponseChunk`, text at key
-         * `"0"`, thinking inside `<Thoughts>`) is emitted per read that applied an event; the flush closes an open
-         * thinking block.
+         * The Anthropic stream parser's event reader, one per response body. Each blank-line delimited SSE event's
+         * `data:` lines are joined and applied once; if a multi-line group fails JSON parsing, each line is tried
+         * individually so a malformed line without a blank separator cannot hide following events. At most one
+         * cumulative snapshot (`StreamResponseChunk`, text at key `"0"`, thinking inside `<Thoughts>`) is emitted
+         * per read that applied an event; the flush closes an open thinking block.
          */
-        const lines = new SseLines();
+        const events = new SseEvents();
         let text = "";
         let thinking = false;
         let model: unknown;
@@ -1120,67 +1121,73 @@ async function requestClaudeHTTP(
         let completed = false;
         let failed = false;
 
-        const applyLines = (completeLines: string[]) => {
+        const applyEvents = (completeEvents: string[][]) => {
             let applied = false;
-            for (const line of completeLines) {
-                if (!line.startsWith("data:")) continue;
-                try {
-                    const parsedData = JSON.parse(line.slice(5).trim());
-                    if (parsedData?.type === "message_start") {
-                        model = parsedData.message?.model;
-                        usage = { ...usage, ...parsedData.message?.usage };
-                    }
-                    if (parsedData?.type === "message_delta") {
-                        usage = { ...usage, ...parsedData.usage };
-                        stopReason = parsedData.delta?.stop_reason || stopReason;
-                    }
-                    if (parsedData?.type === "message_stop") completed = true;
-                    if (parsedData?.type === "content_block_delta") {
-                        if (parsedData.delta?.type === "text" || parsedData.delta?.type === "text_delta") {
-                            if (thinking) {
-                                text += "</Thoughts>\n\n";
-                                thinking = false;
-                            }
-                            text += parsedData.delta?.text ?? "";
+            for (const dataLines of completeEvents) {
+                const changed = forEachSsePayload(
+                    dataLines,
+                    (rawData) => {
+                        const parsedData = rawData as any;
+                        if (parsedData?.type === "message_start") {
+                            model = parsedData.message?.model;
+                            usage = { ...usage, ...parsedData.message?.usage };
                         }
-                        if (parsedData.delta?.type === "thinking" || parsedData.delta?.type === "thinking_delta") {
-                            if (!thinking) {
-                                text += "<Thoughts>\n";
-                                thinking = true;
-                            }
-                            text += parsedData.delta?.thinking ?? "";
+                        if (parsedData?.type === "message_delta") {
+                            usage = { ...usage, ...parsedData.usage };
+                            stopReason = parsedData.delta?.stop_reason || stopReason;
                         }
-                        if (parsedData.delta?.type === "redacted_thinking") {
-                            if (!thinking) {
-                                text += "<Thoughts>\n";
-                                thinking = true;
+                        if (parsedData?.type === "message_stop") completed = true;
+                        if (parsedData?.type === "content_block_delta") {
+                            if (parsedData.delta?.type === "text" || parsedData.delta?.type === "text_delta") {
+                                if (thinking) {
+                                    text += "</Thoughts>\n\n";
+                                    thinking = false;
+                                }
+                                text += parsedData.delta?.text ?? "";
                             }
-                            text += "\n{{redacted_thinking}}\n";
+                            if (parsedData.delta?.type === "thinking" || parsedData.delta?.type === "thinking_delta") {
+                                if (!thinking) {
+                                    text += "<Thoughts>\n";
+                                    thinking = true;
+                                }
+                                text += parsedData.delta?.thinking ?? "";
+                            }
+                            if (parsedData.delta?.type === "redacted_thinking") {
+                                if (!thinking) {
+                                    text += "<Thoughts>\n";
+                                    thinking = true;
+                                }
+                                text += "\n{{redacted_thinking}}\n";
+                            }
                         }
-                    }
-                    if (parsedData?.type === "error") {
-                        failed = true;
-                        // Provider errors, including overloads, are redacted answer text.
-                        // Retry policy belongs to requestChatDataOuter.
-                        text += "Error:" + arg.ctx.redactText(`${parsedData?.error?.message}`);
-                    }
-                    applied = true;
-                } catch {
-                    // A malformed data line must not hide the following events.
-                    failed = true;
-                }
+                        if (parsedData?.type === "error") {
+                            failed = true;
+                            // Provider errors, including overloads, are redacted answer text.
+                            // Retry policy belongs to requestChatDataOuter.
+                            text += "Error:" + arg.ctx.redactText(`${parsedData?.error?.message}`);
+                        }
+                        return true;
+                    },
+                    {
+                        onMalformed: () => {
+                            // A malformed data line must not hide the following events.
+                            failed = true;
+                        },
+                    },
+                );
+                applied = changed || applied;
             }
             return applied;
         };
 
         const stream = new TransformStream<Uint8Array, StreamResponseChunk>({
             transform(chunk, controller) {
-                if (applyLines(lines.push(chunk))) {
+                if (applyEvents(events.push(chunk))) {
                     controller.enqueue({ "0": text, ...snapshotEnd(stopReason, { model, usage }, body.max_tokens) });
                 }
             },
             flush(controller) {
-                let changed = applyLines(lines.end());
+                let changed = applyEvents(events.end());
                 if (thinking) {
                     text += "</Thoughts>\n\n";
                     thinking = false;

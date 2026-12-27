@@ -302,10 +302,19 @@ describe.each(providers)("$name SSE", ({ modelId, event, end, limit }) => {
                         `data:${JSON.stringify(event("C"))}${ending}`,
                 ]),
             );
-            expect((await drain(run.stream)).map((chunk) => chunk["0"])).toEqual(
-                ending === "\n" ? ["", "ABC"] : ["", "AB", "ABC"],
-            );
+            // Event framing holds the unterminated second event until EOF while still isolating the malformed line.
+            expect((await drain(run.stream)).map((chunk) => chunk["0"])).toEqual(["", "A", "ABC"]);
         }
+    });
+
+    it("joins multiple data lines belonging to one SSE event", async () => {
+        const raw = JSON.stringify(event("Hi"));
+        // Split at a JSON structural delimiter so the joined payload remains valid JSON (newlines are invalid inside strings).
+        const split = raw.indexOf(":") + 1;
+        const run = await start(modelId, () =>
+            response([`data: ${raw.slice(0, split)}\ndata: ${raw.slice(split)}\n\n`]),
+        );
+        expect((await drain(run.stream)).map((chunk) => chunk["0"])).toEqual(["Hi"]);
     });
 
     it("preserves UTF-8 characters across every byte split inside a character", async () => {
@@ -350,6 +359,32 @@ it.each([
     };
     expect(await last("STOP")).toEqual({ "0": expect.stringMatching(/done$/) });
     expect(await last(limit)).toEqual({ "0": expect.stringMatching(/done$/), __endReason: "length" });
+});
+
+it("does not replay stale OpenAI tool calls or end reason when the post-tool stream is empty", async () => {
+    const rounds: number[] = [];
+    const { stream } = await start(
+        "gpt4o",
+        (round) => {
+            rounds.push(round);
+            return response(
+                round === 1
+                    ? [
+                          frame({
+                              choices: [
+                                  { index: 0, delta: { tool_calls: [callDelta("{}")] }, finish_reason: "length" },
+                              ],
+                          }),
+                      ]
+                    : [": empty follow-up\n\n"],
+            );
+        },
+        { tools: [echo] },
+    );
+    const snapshots = await drain(stream);
+    expect(rounds).toEqual([1, 2]);
+    expect(snapshots.at(-1)).not.toHaveProperty("__endReason");
+    expect(snapshots.at(-1)).not.toHaveProperty("__tool_calls");
 });
 
 describe("OpenAI deltas and tool metadata", () => {

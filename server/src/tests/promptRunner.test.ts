@@ -1912,3 +1912,57 @@ describe("the route", () => {
         }
     });
 });
+
+it.each(["buffered", "streaming"] as const)(
+    "persists truncated generationInfo on %s length stop and clears it when Continue finishes naturally",
+    async (mode) => {
+        const chaId = await seedCharacter({
+            name: "Ann",
+            messages: [{ role: "user", chatId: "u1", data: "Tell a story." }],
+        });
+        const upstream = vi
+            .spyOn(server.context.llmRequests, "runInJob")
+            .mockImplementationOnce(async () =>
+                mode === "buffered"
+                    ? { type: "success", result: "Half a sen", endReason: "length" }
+                    : {
+                          type: "streaming",
+                          result: new ReadableStream<Record<string, string>>({
+                              start(controller) {
+                                  controller.enqueue({ "0": "Half" });
+                                  controller.enqueue({ "0": "Half a sen", __endReason: "length" });
+                                  controller.close();
+                              },
+                          }),
+                      },
+            )
+            .mockImplementationOnce(async () =>
+                mode === "buffered"
+                    ? { type: "success", result: "tence." }
+                    : {
+                          type: "streaming",
+                          result: new ReadableStream<Record<string, string>>({
+                              start(controller) {
+                                  controller.enqueue({ "0": "tence." });
+                                  controller.close();
+                              },
+                          }),
+                      },
+            );
+        onTestFinished(() => upstream.mockRestore());
+
+        const first = await runPromptJob("send", chaId);
+        expect(first).toMatchObject({ type: "done" });
+        const replyId = (await readChat(chaId)).data.message.at(-1).chatId;
+        expect((await readChat(chaId)).data.message.at(-1).generationInfo).toMatchObject({
+            stopReason: "length",
+            truncated: true,
+        });
+
+        const continued = await runPromptJob("continue", chaId, { continueMessageId: replyId });
+        expect(continued).toMatchObject({ type: "done" });
+        const info = (await readChat(chaId)).data.message.at(-1).generationInfo;
+        expect(info?.stopReason).toBeUndefined();
+        expect(info?.truncated).toBeUndefined();
+    },
+);

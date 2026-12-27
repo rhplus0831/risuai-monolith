@@ -65,7 +65,7 @@ const rows: {
         name: "Hugging Face speech",
         op: "huggingface-tts",
         secret: "huggingfaceKey",
-        url: "https://api-inference.huggingface.co/models/test/voice",
+        url: "https://router.huggingface.co/hf-inference/models/test/voice",
         character: { ttsMode: "huggingface", hfTTS: { model: "test/voice", language: "en" } },
         method: "POST",
         body: { inputs: "Hello world" },
@@ -152,7 +152,7 @@ describe("auxiliary TTS credentials", () => {
         );
         expect(deps.auxFetch).toHaveBeenCalledExactlyOnceWith(
             "huggingface-tts",
-            "https://api-inference.huggingface.co/models/test/voice",
+            "https://router.huggingface.co/hf-inference/models/test/voice",
             expect.objectContaining({ body: { inputs: "こんにちは" } }),
         );
     });
@@ -170,7 +170,7 @@ describe("auxiliary TTS credentials", () => {
         {
             name: "a Japanese Hugging Face voice",
             voice: { ttsMode: "huggingface", hfTTS: { model: "test/voice", language: "ja" } },
-            spoken: "https://api-inference.huggingface.co/models/test/voice",
+            spoken: "https://router.huggingface.co/hf-inference/models/test/voice",
         },
     ])("sends no speech text to a translator through $name while Translator Language is Disabled", async (row) => {
         installFlatDatabase({
@@ -213,7 +213,7 @@ describe("auxiliary TTS credentials", () => {
             method: "POST",
             headers: {
                 "risu-aux-op": "huggingface-tts",
-                "risu-url": encodeURIComponent("https://api-inference.huggingface.co/models/test/voice"),
+                "risu-url": encodeURIComponent("https://router.huggingface.co/hf-inference/models/test/voice"),
             },
             body: JSON.stringify({ inputs: "Hello world" }),
         });

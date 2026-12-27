@@ -2,14 +2,13 @@ import type { GemmaTokenizer } from "@huggingface/transformers";
 import { readTokenizerPayload } from "./payloads.ts";
 
 /**
- * The former client tokenizer's `gemmaTokenize`: Transformers.js's `GemmaTokenizer` over
- * `llama/llama3.json`, not a Gemma vocabulary. Kept for parity with the frozen browser ids captured
- * from it (`server/src/tests/fixtures/tokens/browser-ids.json`); a known hazard.
+ * Loads the Gemma 4 tokenizer vocabulary (`server/assets/token/gemma/tokenizer.json`, see
+ * `server/assets/token/gemma/SOURCE.md`) with Transformers.js's `GemmaTokenizer`.
  */
 export async function loadGemmaTokenizer(rootDir: string): Promise<GemmaTokenizer> {
     const [{ GemmaTokenizer }, payload] = await Promise.all([
         import("@huggingface/transformers"),
-        readTokenizerPayload(rootDir, "llama/llama3.json"),
+        readTokenizerPayload(rootDir, "gemma/tokenizer.json"),
     ]);
     return new GemmaTokenizer(JSON.parse(new TextDecoder().decode(payload)), {});
 }

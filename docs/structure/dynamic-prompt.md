@@ -108,8 +108,13 @@ final recheck. Provider adapters decide how to transmit them.
   | ----------------------------------------------------- | ---------------------------------------------- | ------------------------------------------------- |
   | Claude Messages: Anthropic, Bedrock, NanoGPT Messages | one `system` block each                        | `cache_control` on that block (20-block lookback) |
   | OpenRouter Chat                                       | one `system` message each, a one-block array   | `cache_control` on that block                     |
-  | OpenAI-compatible Chat, Responses                     | one `system` message each                      | none sent                                         |
+  | OpenAI GPT-5.6 Chat, Responses (non-OpenRouter)       | one `system`/`developer` entry each            | `prompt_cache_breakpoint: { mode: "explicit" }`   |
+  | Other OpenAI-compatible Chat, Responses               | one `system` message each                      | none sent                                         |
   | Gemini                                                | joined by blank lines into `systemInstruction` | none sent                                         |
+
+- Non-OpenRouter GPT-5.6 Chat and Responses requests also default `prompt_cache_key` from `chatRef.chatId` (capped at 64
+  chars) when at least one explicit breakpoint is present and `additionalParams` does not supply `prompt_cache_key`.
+  OpenRouter GPT-5.6 keeps `cache_control` only, and `useInstructPrompt` (no `body.messages` array) emits neither.
 
 - With the section's end marked, assembly sets two hints that no provider request or plugin provider prompt carries.
   `cacheBlock` on the section's entries keeps an OpenRouter message a block array once its marker moved on. Other

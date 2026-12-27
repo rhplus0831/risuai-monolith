@@ -843,7 +843,7 @@ const PROVIDER_ROWS: ProviderRow[] = [
     {
         name: "huggingface-tts",
         method: "POST",
-        url: "https://api-inference.huggingface.co/models/namespace/model-1",
+        url: "https://router.huggingface.co/hf-inference/models/namespace/model-1",
         keyPath: ["huggingfaceKey"],
         header: "authorization",
         prefix: "Bearer ",
@@ -1116,10 +1116,10 @@ describe("auxiliary provider secrets", () => {
         }
     });
 
-    it("admits the remaining Hugging Face and Stability path variants", async () => {
+    it("admits the remaining Hugging Face and Stability path variants and rejects the retired HF host", async () => {
         await openClient();
         for (const [name, url] of [
-            ["huggingface-tts", "https://api-inference.huggingface.co/models/model-1"],
+            ["huggingface-tts", "https://router.huggingface.co/hf-inference/models/model-1"],
             ["stability-image", "https://api.stability.ai/v2beta/stable-image/generate/ultra"],
             ["stability-image", "https://api.stability.ai/v2beta/stable-image/generate/sd3"],
         ]) {
@@ -1131,6 +1131,12 @@ describe("auxiliary provider secrets", () => {
             expect(upstreamRequests.at(-1)!.headers.authorization).toBe(`Bearer ${providerKey(row)}`);
             await response.text();
         }
+        const before = upstreamRequests.length;
+        const retired = await aux("huggingface-tts", "https://api-inference.huggingface.co/models/model-1", {
+            method: "POST",
+        });
+        expect(retired.status).toBe(400);
+        expect(upstreamRequests).toHaveLength(before);
     });
 
     it("refuses WaveSpeed media and predictions namespaces for submission", async () => {

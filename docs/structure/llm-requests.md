@@ -248,7 +248,8 @@
 
 - Append only to persisted numeric codes `LLMFlags`, `LLMProvider`, `LLMFormat` and `LLMTokenizer`
   ([STRUCTURE D5](../../STRUCTURE.md#data-and-persistence)). Flag editors preserve `hasCache` (5), `poolSupported` (11)
-  and `claudeTemperatureOrTopP` (28) without offering toggles.
+  and `claudeTemperatureOrTopP` (28) without offering toggles, and expose `kimiK3PreservedThinking` (29). Upstream
+  imports map upstream flag code 28 to 29; exports map 29 back to 28 and omit local 28.
 - Keep `format`, `flags`, `parameters`, `internalID`, endpoint and tokenizer consistent. Both runtimes use
   `dynamicModelOf`. Standalone and OOC requests send the tab's tokenizer scope and image capability. The server
   reconstructs the descriptor from its resolved model ID.

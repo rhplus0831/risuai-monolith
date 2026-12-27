@@ -13,7 +13,7 @@ import { getFreeOpenRouterModels } from "../openrouter.ts";
 import { defaultCredentialKey } from "../credentials.ts";
 import { limitCacheControls, yieldingCacheControl } from "../claudeObserver.ts";
 import { simplifySchema, sleep, toolRetryDelay } from "../util.ts";
-import { SseLines } from "../sseLines.ts";
+import { forEachSsePayload, SseEvents } from "../sseLines.ts";
 
 import { extractJSON, getOpenAIJSONSchema } from "../jsonSchema.ts";
 import { applyChatTemplate } from "../chatTemplate.ts";
@@ -33,10 +33,17 @@ import {
 } from "../shared.ts";
 
 import type { Contents, OpenAIChatExtra, OpenAIChatFull, ToolCall } from "./types.ts";
+import {
+    addPromptCacheBreakpoint,
+    chatCacheableContentTypes,
+    getGPT56PromptCacheKey,
+    isGPT56Model,
+} from "./promptCache.ts";
 
 import {
     getLocalNetworkRequestOptions,
     getOpenAIRequestKey,
+    isOpenRouterURL,
     unsupportedMediaFailure,
     type LocalNetworkRequestOptions,
 } from "./shared.ts";
@@ -78,14 +85,6 @@ function shouldUseOpenAIFlexProcessing(aiModel: string, url: string, provider: L
     return provider === LLMProvider.OpenAI || (isCustomEndpoint && isOfficialOpenAIURL(url));
 }
 
-function isOpenRouterURL(url: string): boolean {
-    try {
-        return new URL(url).hostname === "openrouter.ai";
-    } catch {
-        return false;
-    }
-}
-
 /**
  * Runs before the calls enter the history. A call the provider sent without an id gets one, so the assistant
  * message, its tool message, and a remembered record all name the same call. Provider deltas for parameterless
@@ -110,11 +109,13 @@ function stopsToolLoop(error: unknown, arg: RequestDataArgumentExtended): boolea
 
 /**
  * Turns assembly's cache hints into what the route takes, and takes the hints off every message. OpenRouter
- * gets a marker on the entry's last content block. An entry with `cacheBlock` goes there as a text block even
- * without a marker, so that it reads the same once its marker has moved on to a later entry.
+ * gets a marker on the entry's last content block (and `cacheBlock` stays a text block even without a marker,
+ * so that it reads the same once its marker has moved on to a later entry). Non-OpenRouter GPT-5.6 models
+ * convert `cachePoint` into `prompt_cache_breakpoint` instead, never stacking both markers.
  */
-function sanitizeChatCachePoints(messages: any, openrouter: boolean): void {
+function sanitizeChatCachePoints(messages: any, openrouter: boolean, model: unknown): void {
     if (!Array.isArray(messages)) return;
+    const explicitGPT56 = !openrouter && isGPT56Model(model);
     for (const message of messages) {
         if (!message || typeof message !== "object") continue;
         if (openrouter && (message.cachePoint || message.cacheBlock)) {
@@ -129,6 +130,18 @@ function sanitizeChatCachePoints(messages: any, openrouter: boolean): void {
                     (item: any) => item?.type === "text" || item?.type === "image_url",
                 );
                 if (block) block.cache_control = marker();
+            }
+        } else if (explicitGPT56 && message.cachePoint) {
+            if (typeof message.content === "string") {
+                message.content = [
+                    {
+                        type: "text",
+                        text: message.content,
+                        prompt_cache_breakpoint: { mode: "explicit" },
+                    },
+                ];
+            } else if (Array.isArray(message.content)) {
+                message.content = addPromptCacheBreakpoint(message.content, chatCacheableContentTypes);
             }
         }
         delete message.cachePoint;
@@ -278,9 +291,11 @@ export async function requestOpenAI(
             ) {
                 formatedChat[i].prefix = true;
             }
+            const shouldPreserveReasoning =
+                arg.modelInfo.flags.includes(LLMFlags.kimiK3PreservedThinking) ||
+                (arg.modelInfo.flags.includes(LLMFlags.deepSeekThinkingInput) && i === formatedChat.length - 1);
             if (
-                arg.modelInfo.flags.includes(LLMFlags.deepSeekThinkingInput) &&
-                i === formatedChat.length - 1 &&
+                shouldPreserveReasoning &&
                 formatedChat[i].thoughts &&
                 formatedChat[i].thoughts!.length > 0 &&
                 formatedChat[i].role === "assistant"
@@ -742,11 +757,20 @@ export async function requestOpenAI(
         body.n = db.genTime;
     }
 
-    body = applyAdditionalParameters(body, headers, getAdditionalParameters(arg.ctx.db, aiModel));
+    const additionalParams = getAdditionalParameters(arg.ctx.db, aiModel);
+    const hasAdditionalPromptCacheKey = additionalParams.some(([key]) => key === "prompt_cache_key");
+    body = applyAdditionalParameters(body, headers, additionalParams);
     if (aiModel !== "reverse_proxy" && !aiModel.startsWith("xcustom:::")) {
         normalizeGPT5Sampling(body, arg.modelInfo.parameters);
     }
-    sanitizeChatCachePoints(body.messages, aiModel === "openrouter" || isOpenRouterURL(replacerURL));
+    const isOpenRouter = aiModel === "openrouter" || isOpenRouterURL(replacerURL);
+    sanitizeChatCachePoints(body.messages, isOpenRouter, body.model);
+    if (!isOpenRouter && Array.isArray(body.messages) && !hasAdditionalPromptCacheKey) {
+        const promptCacheKey = getGPT56PromptCacheKey(body.model, body.messages, arg.chatRef?.chatId);
+        if (promptCacheKey) {
+            body.prompt_cache_key = promptCacheKey;
+        }
+    }
     limitCacheControls(body, false);
 
     // Some aux flows are intentionally non-streaming (e.g. memory/translate).
@@ -1196,16 +1220,17 @@ export async function requestOpenAILegacyInstruct(arg: RequestDataArgumentExtend
 }
 
 /**
- * The OpenAI Chat stream parser, one per response body (a tool follow-up builds a fresh one). Each `data:` event is
- * applied once; a malformed line is skipped on its own, and `[DONE]` ends the parse. Content (per choice index with
- * `multiGen`, else at key `"0"`), reasoning, and tool argument deltas are concatenated, and at most one cumulative
- * `StreamResponseChunk` snapshot is emitted per read that applied an event (the flush emits one if none was). Tool
- * calls (`__tool_calls`) ride on every snapshot, so they survive to the final one. Every chunk may carry a cumulative
- * `usage` and the consumer sums reports, so only the last one is reported, once: at EOF (also after `[DONE]`) or
- * before a provider error event fails the stream.
+ * The OpenAI Chat stream parser, one per response body (a tool follow-up builds a fresh one). Each blank-line
+ * delimited SSE event's `data:` lines are joined and applied once; if a multi-line group fails JSON parsing, each
+ * line is tried individually so a malformed line without a blank separator cannot hide following events. `[DONE]`
+ * ends the parse. Content (per choice index with `multiGen`, else at key `"0"`), reasoning, and tool argument
+ * deltas are concatenated, and at most one cumulative `StreamResponseChunk` snapshot is emitted per read that
+ * applied an event (the flush emits one if none was). Tool calls (`__tool_calls`) ride on every snapshot, so they
+ * survive to the final one. Every chunk may carry a cumulative `usage` and the consumer sums reports, so only the
+ * last one is reported, once: at EOF (also after `[DONE]`) or before a provider error event fails the stream.
  */
 function getTranStream(arg: RequestDataArgumentExtended, body: any): TransformStream<Uint8Array, StreamResponseChunk> {
-    const lines = new SseLines();
+    const events = new SseEvents();
     const readed: Record<string, string> = { "0": "" };
     const toolCalls: Record<
         string,
@@ -1231,70 +1256,71 @@ function getTranStream(arg: RequestDataArgumentExtended, body: any): TransformSt
         latestUsage = null;
     };
 
-    const applyLines = (completeLines: string[]) => {
+    const applyEvents = (completeEvents: string[][]) => {
         let applied = false;
         let failure: Error | undefined;
-        for (const line of completeLines) {
+        for (const dataLines of completeEvents) {
             if (done) break;
-            if (!line.startsWith("data:")) continue;
-            const data = line.slice(5).trim();
-            if (data === "[DONE]") {
-                done = true;
-                applied = true;
-                break;
-            }
-            try {
-                const event = JSON.parse(data);
-                if (event && typeof event === "object" && event.error) {
-                    done = true;
-                    failure = new ProviderResponseError(
-                        typeof event.error === "string"
-                            ? event.error
-                            : typeof event.error.message === "string"
-                              ? event.error.message
-                              : JSON.stringify(event.error),
-                        providerFailureOptions(event),
-                    );
-                    break;
-                }
-                answer.model = event.model ?? answer.model;
-                if (event.usage && typeof event.usage === "object") {
-                    answer.usage = event.usage;
-                    readed["__usage"] = JSON.stringify(event.usage);
-                    latestUsage = parseOpenAIUsage(event.usage) ?? latestUsage;
-                }
-                for (const choice of event.choices ?? []) {
-                    // The first choice is the answer. Some servers send an empty reason in later chunks.
-                    if (!choice.index) finishReason = choice.finish_reason || finishReason;
-                    const delta = choice.delta;
-                    const content = delta?.content ?? choice.text;
-                    if (typeof content === "string") {
-                        const index = arg.multiGen ? choice.index.toString() : "0";
-                        readed[index] = (readed[index] ?? "") + content;
+            const changed = forEachSsePayload(
+                dataLines,
+                (rawEvent) => {
+                    if (done) return false;
+                    const event = rawEvent as any;
+                    if (event && typeof event === "object" && event.error) {
+                        done = true;
+                        failure = new ProviderResponseError(
+                            typeof event.error === "string"
+                                ? event.error
+                                : typeof event.error.message === "string"
+                                  ? event.error.message
+                                  : JSON.stringify(event.error),
+                            providerFailureOptions(event),
+                        );
+                        return false;
                     }
-                    for (const toolCall of delta?.tool_calls ?? []) {
-                        const index = toolCall.index ?? 0;
-                        const call = (toolCalls[index] ??= {
-                            id: toolCall.id || null,
-                            type: "function",
-                            function: { name: null, arguments: "" },
-                        });
-                        if (toolCall.id) call.id = toolCall.id;
-                        if (toolCall.function?.name) call.function.name = toolCall.function.name;
-                        if (typeof toolCall.function?.arguments === "string") {
-                            call.function.arguments += toolCall.function.arguments;
+                    answer.model = event.model ?? answer.model;
+                    if (event.usage && typeof event.usage === "object") {
+                        answer.usage = event.usage;
+                        readed["__usage"] = JSON.stringify(event.usage);
+                        latestUsage = parseOpenAIUsage(event.usage) ?? latestUsage;
+                    }
+                    for (const choice of event.choices ?? []) {
+                        // The first choice is the answer. Some servers send an empty reason in later chunks.
+                        if (!choice.index) finishReason = choice.finish_reason || finishReason;
+                        const delta = choice.delta;
+                        const content = delta?.content ?? choice.text;
+                        if (typeof content === "string") {
+                            const index = arg.multiGen ? choice.index.toString() : "0";
+                            readed[index] = (readed[index] ?? "") + content;
+                        }
+                        for (const toolCall of delta?.tool_calls ?? []) {
+                            const index = toolCall.index ?? 0;
+                            const call = (toolCalls[index] ??= {
+                                id: toolCall.id || null,
+                                type: "function",
+                                function: { name: null, arguments: "" },
+                            });
+                            if (toolCall.id) call.id = toolCall.id;
+                            if (toolCall.function?.name) call.function.name = toolCall.function.name;
+                            if (typeof toolCall.function?.arguments === "string") {
+                                call.function.arguments += toolCall.function.arguments;
+                            }
+                        }
+                        const reasoning = delta?.reasoning_content ?? delta?.reasoning;
+                        if (typeof reasoning === "string" && reasoning) {
+                            reasoningFromStructured = true;
+                            reasoningContent += reasoning;
                         }
                     }
-                    const reasoning = delta?.reasoning_content ?? delta?.reasoning;
-                    if (typeof reasoning === "string" && reasoning) {
-                        reasoningFromStructured = true;
-                        reasoningContent += reasoning;
-                    }
-                }
-                applied = true;
-            } catch {
-                // A malformed data line must not hide the following events.
-            }
+                    return true;
+                },
+                {
+                    onDone: () => {
+                        done = true;
+                    },
+                },
+            );
+            applied = changed || applied;
         }
         if (failure) {
             reportLatestUsage();
@@ -1345,12 +1371,12 @@ function getTranStream(arg: RequestDataArgumentExtended, body: any): TransformSt
 
     return new TransformStream<Uint8Array, StreamResponseChunk>({
         async transform(chunk, control) {
-            if (!done && applyLines(lines.push(chunk))) {
+            if (!done && applyEvents(events.push(chunk))) {
                 await emit(control);
             }
         },
         async flush(control) {
-            const pending = !done && (applyLines(lines.end()) || !emitted);
+            const pending = !done && (applyEvents(events.end()) || !emitted);
             reportLatestUsage();
             if (pending) {
                 await emit(control);
@@ -1399,15 +1425,16 @@ function wrapToolStream(
                         const messages = body.messages as OpenAIChatExtra[];
                         let assistantContent = answer;
                         let assistantReasoningContent = "";
-                        const shouldPassDeepSeekReasoning =
+                        const shouldPassReasoning =
+                            arg.modelInfo.flags.includes(LLMFlags.kimiK3PreservedThinking) ||
                             arg.modelInfo.flags.includes(LLMFlags.deepSeekThinkingInput) ||
                             (arg.modelInfo.flags.includes(LLMFlags.deepSeekThinkingToggle) &&
                                 db.deepseekThinkingType === "enabled");
 
-                        if (shouldPassDeepSeekReasoning && __reasoning) {
+                        if (shouldPassReasoning && __reasoning) {
                             // The parser already separated reasoning. The answer can quote literal Thoughts tags.
                             assistantReasoningContent = __reasoning;
-                        } else if (shouldPassDeepSeekReasoning) {
+                        } else if (shouldPassReasoning) {
                             const extracted = extractThoughts(answer);
                             assistantContent = extracted.content;
                             assistantReasoningContent = extracted.reasoningContent;
@@ -1545,6 +1572,7 @@ function wrapToolStream(
                         resRec.body!.pipeTo(transtream.writable).catch(() => {});
 
                         reader = transtream.readable.getReader();
+                        lastValue = { "0": "" };
 
                         if (keepsToolRounds(arg)) {
                             prefix +=

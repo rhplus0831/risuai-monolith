@@ -104,7 +104,7 @@ function cacheEndpoint(endpoint: string): string {
 }
 
 function huggingFaceTTSUrl(model: string): string {
-    return `https://api-inference.huggingface.co/models/${model.trim().replace(/\/+$/, "")}`;
+    return `https://router.huggingface.co/hf-inference/models/${model.trim().replace(/\/+$/, "")}`;
 }
 
 function synthesisCacheKey(

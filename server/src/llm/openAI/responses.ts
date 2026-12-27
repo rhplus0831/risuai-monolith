@@ -35,10 +35,17 @@ import type {
 import {
     getLocalNetworkRequestOptions,
     getOpenAIRequestKey,
+    isOpenRouterURL,
     isResponsesPdf,
     unsupportedMediaFailure,
     type LocalNetworkRequestOptions,
 } from "./shared.ts";
+import {
+    addPromptCacheBreakpoint,
+    getGPT56PromptCacheKey,
+    isGPT56Model,
+    responsesCacheableContentTypes,
+} from "./promptCache.ts";
 
 function responseTextContentToString(content: any): string {
     if (typeof content === "string") {
@@ -108,10 +115,11 @@ async function decodeRememberedToolCallsForResponses(
     return items;
 }
 
-async function buildResponseInputItems(arg: RequestDataArgumentExtended): Promise<ResponseItem[]> {
+async function buildResponseInputItems(arg: RequestDataArgumentExtended, openrouter: boolean): Promise<ResponseItem[]> {
     const items: ResponseItem[] = [];
     const developerRole = arg.modelInfo.flags.includes(LLMFlags.DeveloperRole);
     const db = arg.ctx.db;
+    const supportsExplicitPromptCaching = !openrouter && isGPT56Model(getResponsesRequestModel(arg));
 
     for (const content of arg.formated as OpenAIChatExtra[]) {
         switch (content.role) {
@@ -184,6 +192,9 @@ async function buildResponseInputItems(arg: RequestDataArgumentExtended): Promis
                 }
 
                 if (item.content.length > 0) {
+                    if (content.cachePoint && supportsExplicitPromptCaching) {
+                        item.content = addPromptCacheBreakpoint(item.content, responsesCacheableContentTypes);
+                    }
                     items.push(item);
                 }
                 break;
@@ -361,7 +372,10 @@ function toExternalResponsesBody(body: Record<string, any>): Record<string, any>
     return requestBody;
 }
 
-async function buildResponsesBody(arg: RequestDataArgumentExtended): Promise<Record<string, any>> {
+async function buildResponsesBody(
+    arg: RequestDataArgumentExtended,
+    openrouter = arg.aiModel === "openrouter" || isOpenRouterURL(getResponsesRequestURL(arg).requestURL),
+): Promise<Record<string, any>> {
     const db = arg.ctx.db;
     const tools: any[] = [];
 
@@ -387,7 +401,7 @@ async function buildResponsesBody(arg: RequestDataArgumentExtended): Promise<Rec
     let body = applyParameters(
         {
             model: getResponsesRequestModel(arg),
-            input: await buildResponseInputItems(arg),
+            input: await buildResponseInputItems(arg, openrouter),
             max_output_tokens: arg.maxTokens,
             tools: tools,
             store: false,
@@ -422,6 +436,12 @@ async function buildResponsesBody(arg: RequestDataArgumentExtended): Promise<Rec
     }
 
     normalizeGPT5Sampling(body, arg.modelInfo.parameters, "responses");
+    if (!openrouter) {
+        const promptCacheKey = getGPT56PromptCacheKey(body.model, body.input, arg.chatRef?.chatId);
+        if (promptCacheKey) {
+            body.prompt_cache_key = promptCacheKey;
+        }
+    }
     return body;
 }
 
@@ -1091,8 +1111,9 @@ export async function requestOpenAIResponseAPI(
     if (failure) return failure;
     const db = arg.ctx.db;
     const aiModel = arg.aiModel;
-    let body = await buildResponsesBody(arg);
     const { requestURL, risuIdentify } = getResponsesRequestURL(arg);
+    const openrouter = aiModel === "openrouter" || isOpenRouterURL(requestURL);
+    let body = await buildResponsesBody(arg, openrouter);
     const headers = buildResponsesHeaders(arg, risuIdentify);
 
     body = applyAdditionalParameters(body, headers, getAdditionalParameters(arg.ctx.db, aiModel));

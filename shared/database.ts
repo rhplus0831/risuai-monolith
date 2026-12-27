@@ -606,7 +606,7 @@ export interface Database {
     thinkingType: "off" | "budget" | "adaptive";
     deepseekThinkingType: "off" | "enabled";
     adaptiveThinkingEffort: "low" | "medium" | "high" | "xhigh" | "max";
-    deepseekReasoningEffort: "high" | "max";
+    deepseekReasoningEffort: "low" | "high" | "max";
     antiServerOverloads: boolean;
     hypaCustomSettings: {
         url: string;
@@ -775,7 +775,7 @@ export interface SeparateParameters {
     thinking_type?: "off" | "budget" | "adaptive";
     deepseek_thinking_type?: "off" | "enabled";
     adaptive_thinking_effort?: "low" | "medium" | "high" | "xhigh" | "max";
-    deepseek_reasoning_effort?: "high" | "max";
+    deepseek_reasoning_effort?: "low" | "high" | "max";
     outputImageModal?: boolean;
     verbosity?: number;
 }
@@ -1222,7 +1222,7 @@ export interface botPreset {
     thinkingType?: "off" | "budget" | "adaptive";
     deepseekThinkingType?: "off" | "enabled";
     adaptiveThinkingEffort?: "low" | "medium" | "high" | "xhigh" | "max";
-    deepseekReasoningEffort?: "high" | "max";
+    deepseekReasoningEffort?: "low" | "high" | "max";
     outputImageModal?: boolean;
     seperateModelsForAxModels?: boolean;
     seperateModels?: {
@@ -1687,6 +1687,10 @@ export interface MessageGenerationInfo {
     inputTokens?: number;
     outputTokens?: number;
     maxContext?: number;
+    /** Provider stop reason when the reply hit a limit (for example `"length"`). */
+    stopReason?: string;
+    /** Whether the reply stopped early at a token limit. */
+    truncated?: boolean;
     /** Measured provider token usage (including cached and thinking/reasoning tokens), summed over the reply's requests. */
     usage?: MessageTokenUsage;
     /** Estimated or provider-reported USD cost snapshot computed at generation time, summed likewise. */

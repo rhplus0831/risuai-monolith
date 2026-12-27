@@ -47,6 +47,8 @@ export const GPT5Parameters: LLMParameter[] = [...GPT5BaseParameters];
 export const GPT5NoneParameters: LLMParameter[] = [...GPT5BaseParameters, "reasoning_effort_none"];
 /** GPT-5 controls advertising both `none` and `xhigh` reasoning levels. */
 export const GPT5XHighParameters: LLMParameter[] = [...GPT5NoneParameters, "reasoning_effort_xhigh"];
+/** GPT-5 controls advertising `none`, `xhigh`, and `max` reasoning levels. */
+export const GPT5MaxParameters: LLMParameter[] = [...GPT5XHighParameters, "reasoning_effort_max"];
 /** GPT-5 controls advertising a minimum of medium reasoning and the `xhigh` level. */
 export const GPT5ProParameters: LLMParameter[] = [
     ...GPT5BaseParameters,

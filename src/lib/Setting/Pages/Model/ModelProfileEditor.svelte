@@ -488,6 +488,7 @@
         {@render CustomFlagButton("noStructuredOutput", 25)}
         {@render CustomFlagButton("geminiThinkingNoMinimal", 26)}
         {@render CustomFlagButton("claudeThinkingOnByDefault", 27)}
+        {@render CustomFlagButton("kimiK3PreservedThinking", 29)}
     {/if}
 </Accordion>
 

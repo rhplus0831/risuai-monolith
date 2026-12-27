@@ -874,6 +874,7 @@ describe("SettingSegmented", () => {
         ],
         ["adaptiveThinkingEffort", "xhigh", "XHigh", "claude-opus-4-7", "claude-opus-4-8", "Max", "max"],
         ["reasoningEffort", 3, "XHigh", "gpt-5-mini", "gpt-5.5", "High", 2],
+        ["reasoningEffort", 4, "Max", "gpt-5.5", "gpt-5.6", "XHigh", 3],
         ["reasoningEffort", -1, "None", "gpt-5.4-pro", "gpt-5.5", "Medium", 1],
         ["reasoningEffort", 0, "Low", "gpt-5.4-pro", "gpt-5.5", "Medium", 1],
         ["reasoningEffort", -1, "Minimal", "gemini-3.6-flash", "gemini-3.5-flash-lite", "Low", 0],

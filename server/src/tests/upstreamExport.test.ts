@@ -1437,3 +1437,39 @@ it("exports only the head to upstream bin, stripping version metadata and chat p
     expect(JSON.stringify(db)).not.toContain("Snapshot-only name");
     expect(JSON.stringify(db)).not.toContain("Historical greeting");
 });
+
+it("maps local kimiK3PreservedThinking (29) to upstream 28 and omits local claudeTemperatureOrTopP (28) on export", async () => {
+    const snapshot = await snapshotOf((w) => {
+        w.put(COLLECTION_KIND.customModels, "main", [
+            {
+                id: "xcustom:::kimi",
+                internalId: "kimi-k3",
+                name: "Kimi K3",
+                url: "https://example.test",
+                format: 0,
+                flags: [8, 28, 29],
+                tokenizer: 0,
+                params: "",
+            },
+        ]);
+        w.put(COLLECTION_KIND.modelProfiles, "main", [
+            { id: "p1", name: "Kimi", modelId: "xcustom:::kimi", enableCustomFlags: true, customFlags: [8, 28, 29] },
+        ]);
+        w.put(COLLECTION_KIND.modelPresets, "main", [
+            {
+                id: "m1",
+                name: "Default",
+                mainSlot: { profileId: "p1" },
+                subSlot: { profileId: "p1" },
+                auxSlots: {},
+                seperateModelsForAxModels: false,
+            },
+        ]);
+    });
+    const { db } = exportOf(snapshot, { modelPresetId: "m1" });
+    expect((db.customModels as Root[])[0].flags).toEqual([8, 28]);
+    expect(db.customFlags).toEqual([8, 28]);
+    for (const preset of db.botPresets as Root[]) {
+        expect(preset.customFlags).toEqual([8, 28]);
+    }
+});

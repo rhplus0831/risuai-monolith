@@ -1097,4 +1097,33 @@ describe("convertUpstreamDatabase: recovery", () => {
         expect(record<Record<string, unknown>>(out, SECTION_KIND.providers).useStreaming).toBe(true);
         expect(excluded(out, "invalid-setting")?.examples).toEqual(["loreBookToken"]);
     });
+
+    it("remaps upstream flag code 28 (kimiK3PreservedThinking) to metatron code 29 across custom models, presets, and root overrides", () => {
+        const out = convertUpstreamDatabase({
+            aiModel: "gpt-5.6",
+            enableCustomFlags: true,
+            customFlags: [28],
+            customModels: [{ id: "xcustom:::kimi", internalId: "kimi-k3", flags: [8, 28] }],
+            botPresets: [{ name: "P", customFlags: [28], enableCustomFlags: true, deepseekReasoningEffort: "low" }],
+            botPresetsId: 0,
+        });
+        const customModels = record<{ id: string; flags: number[] }[]>(out, COLLECTION_KIND.customModels);
+        expect(customModels[0].flags).toEqual([8, 29]);
+        const preset = presetNamed(out, "P");
+        expect(preset.deepseekReasoningEffort).toBe("low");
+        const profile = profileOf(out, modelPresetNamed(out, "P").mainSlot);
+        expect(profile.customFlags).toEqual([29]);
+        for (const entry of profilesOf(out)) {
+            expect(entry.customFlags).not.toContain(28);
+        }
+
+        const rootOverride = convertUpstreamDatabase({
+            aiModel: "gpt-5.6",
+            enableCustomFlags: true,
+            customFlags: [8, 28],
+            botPresets: [{ name: "P", customFlags: [8], enableCustomFlags: true }],
+            botPresetsId: 0,
+        });
+        expect(profileOf(rootOverride, modelPresetNamed(rootOverride, "P").mainSlot).customFlags).toEqual([8, 29]);
+    });
 });

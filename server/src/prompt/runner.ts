@@ -2025,6 +2025,14 @@ async function runSpeaker(arg: {
         }
         // The answer is kept: every later write names its request, so a crash or a failing hook loses no figure.
         if (req.request) generationInfo.requestId = req.request.id;
+        const endReason = stream ? stream.endReason : req.type === "streaming" ? undefined : req.endReason;
+        if (endReason === "length") {
+            generationInfo.stopReason = "length";
+            generationInfo.truncated = true;
+        } else {
+            delete generationInfo.stopReason;
+            delete generationInfo.truncated;
+        }
         Object.assign(generationInfo, figures());
         finalGenerationInfo = structuredClone(generationInfo);
 
@@ -2713,6 +2721,7 @@ async function readReply(
     result: string;
     seq: number;
     choices: string[];
+    endReason?: "length";
     error?: string;
     /** The failure's stage: a checkpoint's (`persist`) or the read's (`request`, with its provider code). */
     failure?: GenerationFailure;
@@ -2725,6 +2734,7 @@ async function readReply(
     /** The text of the newest chunk sent; undefined until the first one, which is sent whatever its text. */
     let sentText: string | undefined;
     const choices: string[] = [];
+    let endReason: "length" | undefined;
     let lastCheckpoint = Date.now();
     let checkpointed = 0;
     let checkpointError: unknown = null;
@@ -2764,6 +2774,8 @@ async function readReply(
                 for (const key of Object.keys(chunk)) {
                     if (!key.startsWith("__")) choices[count++] = chunk[key];
                 }
+                if (chunk.__endReason === "length") endReason = "length";
+                else if (count > 0 || "__endReason" in chunk) endReason = undefined;
                 if (!count) continue;
                 choices.length = count;
                 let result = choices[0] ?? "";
@@ -2787,8 +2799,8 @@ async function readReply(
             throw checkpointError;
         }
         return job.signal.aborted
-            ? { text, result: chunkResult, seq, choices, error: "request aborted" }
-            : { text, result: chunkResult, seq, choices };
+            ? { text, result: chunkResult, seq, choices, ...(endReason ? { endReason } : {}), error: "request aborted" }
+            : { text, result: chunkResult, seq, choices, ...(endReason ? { endReason } : {}) };
     } catch (error) {
         const failure: GenerationFailure =
             error === checkpointError
@@ -2801,6 +2813,7 @@ async function readReply(
             result: chunkResult,
             seq,
             choices,
+            ...(endReason ? { endReason } : {}),
             error: error instanceof Error ? error.message : String(error),
             failure,
         };

@@ -37,6 +37,8 @@ export const LLMFlags = {
     claudeThinkingOnByDefault: 27,
     /** The model refuses a request with both `temperature` and `top_p`. */
     claudeTemperatureOrTopP: 28,
+    /** Preserve assistant `reasoning_content` across every historical turn and tool loop for Kimi K3 models. */
+    kimiK3PreservedThinking: 29,
 } as const;
 /** A persisted model capability code. */
 export type LLMFlags = (typeof LLMFlags)[keyof typeof LLMFlags];
@@ -108,6 +110,7 @@ export type LLMParameter =
     | "reasoning_effort_min_medium"
     | "reasoning_effort_none"
     | "reasoning_effort_xhigh"
+    | "reasoning_effort_max"
     | "thinking_tokens"
     | "verbosity";
 

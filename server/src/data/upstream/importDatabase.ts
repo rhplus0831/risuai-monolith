@@ -1,7 +1,7 @@
 import type { ChatGroup } from "../../../../shared/chats.ts";
 import type { BlockedRealmCreator, Credential, CredentialType, ModelPreset } from "../../../../shared/database.ts";
 import { newId } from "../../../../shared/ids.ts";
-import { LLMFormat } from "../../../../shared/llm.ts";
+import { LLMFlags, LLMFormat } from "../../../../shared/llm.ts";
 import {
     MODEL_PROFILE_DEFAULT_NAME,
     normalizeModelPreset,
@@ -604,6 +604,15 @@ function isKey(value: unknown): value is string {
  * surviving definition of an `xcustom:::` id (the one upstream's request looks up, U `request.ts`
  * ~474) binds it for the profiles of that model. Rejected definitions' keys remain unbound.
  */
+/**
+ * Upstream RisuAI assigned flag code 28 to `kimiK3PreservedThinking`, while metatron reserves 28 for
+ * `claudeTemperatureOrTopP` and appends `kimiK3PreservedThinking` at 29.
+ */
+function mapUpstreamFlags(flags: unknown): unknown {
+    if (!Array.isArray(flags)) return flags;
+    return flags.map((flag) => (flag === 28 ? LLMFlags.kimiK3PreservedThinking : flag));
+}
+
 function convertCustomModels(
     value: unknown,
     credentials: CredentialRegistry,
@@ -641,7 +650,11 @@ function convertCustomModels(
             addUpstreamReportEntry(report.excluded, "invalid-custom-model", name);
             return;
         }
-        entries.push(definition);
+        entries.push(
+            Object.hasOwn(definition, "flags")
+                ? { ...definition, flags: mapUpstreamFlags(definition.flags) }
+                : definition,
+        );
         labels.push(name);
         credentialIds.push(credentialId);
     });
@@ -743,7 +756,7 @@ function applyUpstreamPreset(root: Root, p: Root): Root {
     r.customAPIFormat = p.customAPIFormat ?? LLMFormat.OpenAICompatible;
     r.systemContentReplacement = p.systemContentReplacement ?? "";
     r.systemRoleReplacement = p.systemRoleReplacement ?? "user";
-    r.customFlags = p.customFlags ?? [];
+    r.customFlags = mapUpstreamFlags(p.customFlags ?? []);
     r.enableCustomFlags = p.enableCustomFlags ?? false;
     r.presetRegex = p.regex ?? [];
     r.reasoningEffort = p.reasonEffort ?? 0;
@@ -880,14 +893,17 @@ function convertPresets(
         return id;
     };
 
+    const mappedRoot = Object.hasOwn(root, "customFlags")
+        ? { ...root, customFlags: mapUpstreamFlags(root.customFlags) }
+        : root;
     const promptPresets: Record<string, unknown>[] = [];
     const modelPresets: Record<string, unknown>[] = [];
     let selectedPromptPresetId: string | undefined;
     let selectedModelPresetId: string | undefined;
     for (const source of sources) {
         const { preset } = source;
-        const applied = applyUpstreamPreset(root, preset);
-        const effective = source === selected ? { ...applied, ...root } : applied;
+        const applied = applyUpstreamPreset(mappedRoot, preset);
+        const effective = source === selected ? { ...applied, ...mappedRoot } : applied;
         const label =
             typeof preset.name === "string" && preset.name !== "" ? preset.name : `botPresets[${source.index}]`;
         const proxyKey = effective.proxyKey;

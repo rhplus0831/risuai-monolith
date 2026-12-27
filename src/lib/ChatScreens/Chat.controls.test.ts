@@ -1895,3 +1895,28 @@ it("retranslates a greeting once and shows the new translation", async () => {
     expect(await row.cached("First greeting")).toBe("새 번역");
     expect(row.sent).toHaveLength(1);
 });
+
+it("shows the truncated badge when messageGenerationInfo.truncated is true even with requestInfoInsideChat off", () => {
+    settings.ui.requestInfoInsideChat = false;
+    rowMounted = true;
+    instance = mount(Chat, {
+        target,
+        props: {
+            message: message,
+            role: "char",
+            idx: 0,
+            messageId: "message",
+            displayedChat: ref,
+            messageGenerationInfo: { truncated: true, stopReason: "length" },
+            img: "",
+            name: "Owner",
+            largePortrait: false,
+            isLastMemory: false,
+        } as ComponentProps<typeof Chat>,
+    });
+    flushSync();
+    const badge = target.querySelector("[data-truncated-badge]");
+    expect(badge).not.toBeNull();
+    expect(badge?.textContent).toContain(language.truncated);
+    expect(badge?.getAttribute("title")).toBe(language.truncatedMessage);
+});
