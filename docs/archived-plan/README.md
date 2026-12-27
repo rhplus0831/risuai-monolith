@@ -1,17 +1,17 @@
 # Archived Plans and Migration History
 
-Completed plans are removed from `docs/plan/`; their last versions remain in the
-commit trees below. Current guides describe shipped behavior. Historical decision
-labels (O1–O9, R/H items, numbered binding decisions, translation slices) refer to
-these archived designs, not to live files in the working tree.
+`docs/plan/` was retired on 2026-12-27; historical plans remain in the commit trees
+below. Current guides describe shipped behavior. Historical decision labels (O1–O9, R/H
+items, numbered binding decisions, translation slices) refer to these archived designs,
+not to live files in the working tree.
 
-This file is an index: which plans finished, where each plan's last text is, and which
-guides own the result. A plan's slice commits, decisions, and measurements are in its own
-file (the `Status` line and the slice notes) and in the commit messages. What a plan left
-open is in the backlog: [manual checks](../backlog/manual-checks.md) and
-[deferred work](../backlog/deferred-work.md). Archiving an implemented design
-does not certify its pending manual checks. [Active work](../plan/README.md) remains
-separate.
+This file is a historical index: which plans ran or retired before `docs/plan/` was
+abolished, where each plan's last text is, and which guides own the result. A plan's
+slice commits, decisions, and measurements are in its own file (the `Status` line and the
+slice notes) and in the commit messages. Open follow-ups live directly in the backlog:
+[manual checks](../backlog/manual-checks.md), [deferred work](../backlog/deferred-work.md),
+and [found issues](../backlog/found-issues.md). Archiving an implemented design does not
+certify its pending manual checks.
 
 On 2026-11-30 the owner closed every manual check then open, without a result per item.
 `git show b9ac5ebc7:docs/backlog/manual-checks.md` is the last version with them; a row
@@ -156,6 +156,7 @@ A historical reference such as `docs/plan/chat-binding.md` is retrievable with
 | Static Audit Remediation (2026-12-19)           | `012d5602d`: `docs/plan/static-audit-remediation-2026-12-19.md`           | [server](../structure/self-host-server.md), [server resources](../structure/server-resources.md), [server backups](../structure/server-backups.md), [chat history](../structure/chat-history.md), [persistence](../structure/persistence.md), [draft recovery](../structure/draft-recovery.md), [chat store](../structure/chat-store.md), [OOC session](../structure/ooc-session.md), [CBS display](../structure/cbs-rendering/display.md), [memory](../structure/memory.md), [structured memory writer](../structure/structured-memory/writer.md), [structured memory rebuild](../structure/structured-memory/rebuild.md), [structured memory read](../structure/structured-memory/read.md), [chat pipeline](../structure/chat-pipeline.md), [tokenizers](../structure/tokenizers.md), [LLM requests](../structure/llm-requests.md), [media and aux](../structure/media-aux.md), [chat transcript](../structure/chat-transcript.md), [translation](../structure/translation.md), [characters and modules](../structure/characters-modules.md), [lorebook editor](../structure/lorebook-editor.md); source audit: [static-audit-2026-12-19.md](../reports/audits/codebase/static-audit-2026-12-19.md)                                                                                                                                                                     |
 | Static Audit Remediation Phase 1 (2026-12-20)   | `582d59093`: `docs/plan/static-audit-remediation-2026-12-20-phase1.md`    | [diagnostics](../structure/diagnostics.md), [LLM credentials](../structure/llm-credentials.md), [LLM requests](../structure/llm-requests.md), [server generation](../structure/server-generation.md), [network and jobs](../structure/network-jobs.md), [plugin sandbox](../structure/plugin-sandbox.md), [MCP](../structure/mcp.md), [chat store](../structure/chat-store.md), [draft recovery](../structure/draft-recovery.md), [resource sync](../structure/resource-sync.md), [persistence](../structure/persistence.md), [app shell](../structure/app-shell.md), [characters and modules](../structure/characters-modules.md), [chat metadata](../structure/chat-metadata.md), [chat screen](../structure/chat-screen.md), [memory](../structure/memory.md), [structured memory panel](../structure/structured-memory/panel.md), [structured memory store](../structure/structured-memory/store.md), [structured memory writer](../structure/structured-memory/writer.md), [lorebook editor](../structure/lorebook-editor.md), [scripts and triggers](../structure/scripts-triggers.md), [audit](../reports/audits/codebase/static-audit-2026-12-20.md), [manual checks](../backlog/manual-checks.md) (the three entries)                                                                                                                                            |
 | Static Audit Remediation Phase 2 (2026-12-20)   | `ea712866e`: `docs/plan/static-audit-remediation-2026-12-20-phase2.md`    | [app shell](../structure/app-shell.md), [assets](../structure/assets.md), [backup and sync](../structure/backup-sync-hub.md), [CBS display](../structure/cbs-rendering/display.md), [CBS runtime](../structure/cbs-rendering/runtime.md), [chat checkpoints](../structure/chat-checkpoints.md), [chat history](../structure/chat-history.md), [diagnostics](../structure/diagnostics.md), [embeddings](../structure/embeddings.md), [plugin sandbox](../structure/plugin-sandbox.md), [resource sync](../structure/resource-sync.md), [scripts and triggers](../structure/scripts-triggers.md), [server backups](../structure/server-backups.md), [structured memory lifecycle](../structure/structured-memory/lifecycle.md), [structured memory page updates](../structure/structured-memory/page-updates.md), [structured memory pages](../structure/structured-memory/pages.md), [structured memory panel](../structure/structured-memory/panel.md), [structured memory records](../structure/structured-memory/records.md), [translation](../structure/translation.md), [audit](../reports/audits/codebase/static-audit-2026-12-20.md), [manual checks](../backlog/manual-checks.md) (the two entries), [deferred work](../backlog/deferred-work.md), [found issues](../backlog/found-issues.md)                                                                      |
+| Settings Edit, Chats Select (retired)           | `6e660cad4`: `docs/plan/settings-edit-chats-select.md`                    | Retired unimplemented on 2026-12-27 with `docs/plan/`; areas: [settings](../structure/settings-i18n.md), [memory](../structure/memory.md), [translation](../structure/translation.md), [LLM requests](../structure/llm-requests.md)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 
 Notes on the table:
 
@@ -188,6 +189,9 @@ Notes on the table:
   (why `node:vm` and `isolated-vm` were rejected, the host API subset, the
   `getRuntimeInfo().runtime` discriminator) are in the archived file if the idea returns.
 
+- Settings Edit, Chats Select was retired unimplemented by the owner on 2026-12-27 when
+  the `docs/plan/` directory structure was retired (`git show 6e660cad4:docs/plan/settings-edit-chats-select.md`).
+
 ## Server-Owned Data Chronology
 
 These boundaries matter to old saves, archives, and fixtures. This chronology was
@@ -203,20 +207,8 @@ moved from `STRUCTURE.md`; the compact router links here instead.
 | Phase 5 | Server generation, prompts, scripts, providers; `12ed3bae` cutover removed browser generation             | `ee57e2e9`  |
 | Phase 6 | Thin client, write-through records, live updates, lazy chats, no whole-database object                    | `9d09288b`  |
 
-## Archive Procedure
+## Status After Plan Retirement
 
-Remove a completed or retired plan and its active-list link, then add one table row here:
-its last existing commit and path, and the guides that own the result. Verify with
-`git show <commit>:<path>` before deleting the file. This file takes no run notes, so
-before the plan file goes:
-
-- its `Status` line names each slice's commit;
-- a decision made during the run is in the owning guide, or in the plan's own text when it
-  changed nothing a guide describes;
-- a figure the run measured is in a report under `docs/reports/measurements/`;
-- what the plan left open is in the backlog: a check that needs a person, a device, or a
-  real provider in [manual checks](../backlog/manual-checks.md), and put-off work in
-  [deferred work](../backlog/deferred-work.md).
-
-Keep operational contracts in current guides rather than asking readers to load a
-historical plan.
+`docs/plan/` is retired: do not recreate `docs/plan/` files. Keep operational contracts
+in current architecture guides under `docs/structure/`, and track open bugs, manual
+checks, and deferred follow-ups in `docs/backlog/`.

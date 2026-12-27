@@ -5,29 +5,28 @@ Hono/Node self-host server.
 
 ## Agent Read Protocol
 
-1. For edits, read [Repository-Wide Invariants](#repository-wide-invariants), then choose one guide by
-   [task](#choose-by-task) or `pnpm docs:owner <path>`. A folder opens its topic index. For questions, design
-   discussions and a plan's Current State, use the [Answer Protocol](#answer-protocol).
+1. For edits, read [Repository-Wide Invariants](#repository-wide-invariants), then choose the relevant guide(s) by
+   [task](#choose-by-task) or `pnpm docs:owner <path>`. A folder opens its topic index. For questions and design
+   discussions, use the [Answer Protocol](#answer-protocol).
 2. Start with `Scope`, then the relevant `Invariants`, `Recipes` and `Tests`. Search with `pnpm docs:find <term>` or
    `pnpm docs:find --guide <area> <term>`.
 3. `pnpm docs:read <guide>` shows headings and sizes. Append quoted headings for sections. Across guides use
-   `pnpm docs:read "guide:heading" "other-guide:heading"`. [AGENTS.md](AGENTS.md) (`CLAUDE.md`) sets whole-file read
-   rules.
+   `pnpm docs:read "guide:heading" "other-guide:heading"`. [AGENTS.md](AGENTS.md) (`CLAUDE.md`) sets guide reading
+   guidelines.
 4. Follow `Files` to source contracts and `Coupling` to affected guides.
 5. Confirm identifiers with `rg -n "<identifier>" <path>`.
 6. After source edits run V1 and focused checks.
 7. Update guides and ownership when paths or contracts change. For documentation edits follow
-   [Doc Maintenance](docs/structure/README.md#update-and-verify-a-guide), including targeted Prettier and
+   [Doc Maintenance](docs/structure/README.md#update-and-verify-a-guide), format changed files and run
    `pnpm check:docs`.
 
 ## Answer Protocol
 
 1. For each area you describe, read a relevant guide section. Route again for areas you have yet to open this session.
-   The one-guide rule applies to edits.
 2. Verify behavior and recommendations at the consumer on the path in question. Passing a manifest, hook list, flag or
    option shows only what was supplied.
-3. Separate observation from inference. State any unverified assumption alongside the recommendation that depends on it.
-   Place `file:line` only beside the sentence it proves.
+3. Separate observation from inference, state unverified assumptions alongside recommendations that depend on them, and
+   cite `file:line` for key code claims.
 
 ## Repository-Wide Invariants
 
@@ -45,19 +44,20 @@ Hono/Node self-host server.
 ### Verification
 
 - V1. Run `pnpm check:changed`, focused tests, and `pnpm --silent test:agent --changed` (`pnpm check` for config/deps;
-  bare `pnpm test:agent` for cross-layer edits or `stage`/`main`); after test-only edits, `pnpm check:changed` and that
-  file. Run affected slow/browser specs, and `pnpm build` for build edits.
-  [Recipes](docs/structure/test-harness.md#recipes).
+  bare `pnpm test:agent` for runtime cross-layer edits or `stage`/`main`; type-only `shared/` edits may stay on
+  `--changed`); after test-only edits, `pnpm check:changed` and that file. Run affected slow/browser specs, and
+  `pnpm build` for build edits. [Recipes](docs/structure/test-harness.md#recipes).
 - V2. Colocate `*.test.ts` or use a sibling `tests/` directory.
   [Vitest](docs/structure/test-harness.md#vitest-config-and-setup) defaults to happy-dom. Select Node with
   `@vitest-environment node`.
 - V3. Control clocks and synchronization. Keep gate tests independent of elapsed time, CPU speed and scheduling. Tag
   real deadline and performance tests `slow`. Cover plausible regressions. See
   [test rules](docs/structure/test-harness.md#test-rules).
-- V4. Before committing, `rg` changed product exports and file names across `src`, `server`, `shared`, `public`, `util`,
-  `e2e`, and `docs`. Update consumers, source-text readers, and guides.
+- V4. When renaming, removing, or changing signatures of product exports or files, `rg` across the codebase and `docs/`
+  and update consumers, source-text readers, and guides.
 - V5. Mark skipped or blocked checks unverified.
-- V6. Reproduce bugs by test first. Break the guarded path only when a new test could pass vacuously.
+- V6. Cover bug fixes with a regression test (reproducing first when practical). Break the guarded path only when a new
+  test could pass vacuously.
 - V7. Mock process and I/O boundaries. Share repeated module mocks through
   [typed factories](docs/structure/test-harness.md#mock-factories) in `tests/`. Check defaults against the module's
   exports with `satisfies`.
@@ -206,7 +206,7 @@ Hono/Node self-host server.
 | Playwright selection, stack, fixtures, two-client checks, browser checks and measurements         | [playwright-harness](docs/structure/playwright-harness.md)     |
 | Guide edits, ownership rules, fact ledgers, size limits, audits and issue placement               | [Doc Maintenance](docs/structure/README.md)                    |
 
-For unfinished work, see [active plans](docs/plan/README.md). Completed plans and retrieval commands are in the
+For unfinished work, see the [backlog](docs/README.md#backlog). Historical plans and retrieval commands are in the
 [archive](docs/archived-plan/README.md).
 
 ## Path Ownership

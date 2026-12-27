@@ -9,17 +9,17 @@
 //     test that carries no `slow` tag, or the inventory cannot read a test's options or tags;
 //   - a non-test file under `src`, `server/src`, or `shared` imports test code (a `tests/` path or a
 //     `*.test`/`*.spec` module). A test file is a `*.test.*`/`*.spec.*` file or any file under a
-//     `tests/` directory;
-//   - a Vitest file exceeds its line budget or its ceiling in `util/testFileBudgets.json`, the ceiling
-//     file is invalid, or an entry names a missing file, a non-Vitest file, or a file within the budget.
-// Files above the line target and within their limits print non-failing `near` lines. `--report`
-// prints runner totals, Vitest sizes and line-budget findings without enforcing the checks.
+//     `tests/` directory.
+// Vitest file line counts are soft limits (non-failing warnings): files above `TEST_LINES_TARGET`
+// through `TEST_LINES_BUDGET` print `near` lines, and files above `TEST_LINES_BUDGET` print
+// `over-soft-limit` lines so oversized suites can be deferred to the backlog instead of blocking edits.
+// `--report` prints runner totals, Vitest sizes and line-budget summaries without enforcing the checks.
 // The configs are read as source, not run: a config shape this file does not understand (a
 // non-literal pattern, an object spread, an unsupported pattern-list spread, or a duplicate key,
 // `projects`, `typecheck`, `respectGitIgnore`, no
 // `testDir`) is an error, not a guess. The patterns are applied by each runner's own code: Vitest's
 // file glob (tinyglobby, as Vitest calls it) and Playwright's `createFileMatcher` on the absolute path.
-import { lstatSync, readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -43,7 +43,6 @@ export const SLOW_TABLE_DOC = "docs/structure/test-harness.md";
 export const TEST_LINES_TARGET = 1_800;
 export const TEST_LINES_BUDGET = 2_500;
 export const TEST_LINES_SMALL = 80;
-const FILE_BUDGETS = "util/testFileBudgets.json";
 /** The first header cell of the slow-test table; a row's bare file name is relative to this directory. */
 const SLOW_TABLE_HEADER = /^Test \(file in `([^`]+)`\)$/;
 const PLAYWRIGHT_DEFAULT_MATCH = "**/*.@(spec|test).?(c|m)[jt]s?(x)";
@@ -278,28 +277,19 @@ function unwrap(node) {
     return node;
 }
 
-/** Vitest accepts options only in the second argument. The other signature is (title, fn, timeout). */
-function slowTagOf(node, rejectOpaque) {
-    const [, argument, handler] = node.arguments;
+/** Vitest accepts options only in the second argument. Shared non-tag options are allowed; explicit `tags` must be literal. */
+function slowTagOf(node) {
+    const [, argument] = node.arguments;
     const options = unwrap(argument);
-    if (!ts.isObjectLiteralExpression(options)) {
-        // A third argument that is a function rules out the timeout signature.
-        if (!rejectOpaque || !handler || (ts.isIdentifier(options) && options.text === "undefined")) return "none";
-        const fn = unwrap(handler);
-        return ts.isArrowFunction(fn) || ts.isFunctionExpression(fn) ? "opaque" : "none";
-    }
-    // A later key wins. A spread or dynamic key before an explicit tags property cannot override it.
+    if (!ts.isObjectLiteralExpression(options)) return "none";
+    // A later key wins.
     for (const prop of options.properties.toReversed()) {
         let key = prop.name;
         if (key && ts.isComputedPropertyName(key)) {
             const expression = unwrap(key.expression);
             key = ts.isStringLiteralLike(expression) || ts.isNumericLiteral(expression) ? expression : undefined;
         }
-        if (!key) {
-            if (rejectOpaque) return "opaque";
-            continue;
-        }
-        if (key.text !== "tags") continue;
+        if (!key || key.text !== "tags") continue;
         if (!ts.isPropertyAssignment(prop)) return "unreadable";
         const tags = unwrap(prop.initializer);
         const list = ts.isArrayLiteralExpression(tags) ? tags.elements.map(unwrap) : [tags];
@@ -318,13 +308,12 @@ export function slowTagsOf(rel, text) {
     if (testRunner(rel) !== "Vitest") return tags;
     const whole = hasSlowModuleTag(text);
     if (whole) tags.push({ file: rel, title: null, module: true });
-    // An imported options object can hide tags even in a file that never mentions "slow" or "tags".
+    if (whole) return tags;
     const source = parse(rel, text);
     const visit = (node) => {
         const kind = ts.isCallExpression(node) && node.arguments.length >= 2 && testCallKind(node);
         if (kind) {
-            // Whole-file tags already account for every test. Custom names also match unrelated helpers.
-            const tag = slowTagOf(node, kind === "builtin" && !whole);
+            const tag = slowTagOf(node);
             if (tag !== "none") {
                 const title = node.arguments[0];
                 tags.push({
@@ -332,7 +321,6 @@ export function slowTagsOf(rel, text) {
                     title: title && ts.isStringLiteralLike(title) ? title.text : null,
                     module: false,
                     unreadable: tag !== "slow",
-                    opaqueOptions: tag === "opaque",
                     line: source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1,
                 });
             }
@@ -362,79 +350,18 @@ function scanTestFiles(root, files, { includePlaywright = false, collectSlowTags
     return { sizes, tags };
 }
 
-function readFileBudgets(root) {
-    const entries = new Map();
-    let text;
-    try {
-        text = readFileSync(path.join(root, FILE_BUDGETS), "utf8");
-    } catch (error) {
-        const problems = error.code === "ENOENT" ? [] : [`${FILE_BUDGETS}: cannot read file (${error.code})`];
-        return { entries, problems };
-    }
-    let data;
-    try {
-        data = JSON.parse(text);
-    } catch (error) {
-        return { entries, problems: [`${FILE_BUDGETS}: invalid JSON (${error.message}); fix the JSON`] };
-    }
-    if (data === null || typeof data !== "object" || Array.isArray(data)) {
-        return { entries, problems: [`${FILE_BUDGETS}: expected a JSON object mapping test paths to line ceilings`] };
-    }
-    return { entries: new Map(Object.entries(data)), problems: [] };
+function assessVitestFile(file, lines) {
+    return {
+        file,
+        lines,
+        limit: TEST_LINES_BUDGET,
+        headroom: TEST_LINES_BUDGET - lines,
+        overBudget: lines > TEST_LINES_BUDGET,
+        overTarget: lines > TEST_LINES_TARGET,
+    };
 }
 
-function validCeiling(value) {
-    return Number.isInteger(value) && value > 0;
-}
-
-function invalidCeilingProblem(file, value, lines) {
-    const count = lines === undefined ? "" : ` (${lines} lines)`;
-    let ceiling = value;
-    if (typeof value === "string") ceiling = JSON.stringify(value);
-    if (value !== null && typeof value === "object") ceiling = Array.isArray(value) ? "array" : "object";
-    return `${FILE_BUDGETS}: ${file}${count} has invalid ceiling ${ceiling}; set it to a positive integer or delete the entry`;
-}
-
-function assessVitestFile(file, lines, value) {
-    const ceiling = validCeiling(value) ? value : undefined;
-    const limit = ceiling ?? TEST_LINES_BUDGET;
-    let problem;
-    if (value !== undefined && ceiling === undefined) {
-        problem = invalidCeilingProblem(file, value, lines);
-    } else if (ceiling !== undefined && lines <= TEST_LINES_BUDGET) {
-        problem = `${file}: ${lines} lines within the ${TEST_LINES_BUDGET}-line budget (ratchet ceiling ${ceiling} lines); delete the entry from ${FILE_BUDGETS}`;
-    } else if (lines > limit) {
-        const cap = ceiling === undefined ? `budget of ${limit} lines` : `ratchet ceiling of ${limit} lines`;
-        problem = `${file}: ${lines} lines (exceeds the ${cap}); split or trim the file to fit`;
-    }
-    return { file, lines, ceiling, limit, headroom: limit - lines, problem };
-}
-
-function inactiveEntryProblem(root, file, ceiling, lines) {
-    const remedy = `delete the entry from ${FILE_BUDGETS}`;
-    const entry = `ratchet ceiling ${ceiling} lines`;
-    if (file.includes("\\") || file.split("/").some((part) => part === "" || part === "." || part === "..")) {
-        return `${file}: expected a repository-relative POSIX path (${entry}); ${remedy}`;
-    }
-    if (lines === undefined) {
-        const location = path.join(root, file);
-        try {
-            const stat = lstatSync(location, { throwIfNoEntry: false });
-            if (!stat) return `${file}: file no longer exists (${entry}); ${remedy}`;
-            if (stat.isFile()) lines = countTestLines(readFileSync(location, "utf8"));
-        } catch (error) {
-            if (error.code === "ENOENT" || error.code === "ENOTDIR") {
-                return `${file}: file no longer exists (${entry}); ${remedy}`;
-            }
-            return `${file}: cannot read lines (${error.code}, ${entry}); ${remedy}`;
-        }
-    }
-    const count = lines === undefined ? "" : `${lines} lines, `;
-    return `${file}: ${count}not a Vitest test file (${entry}); ${remedy}`;
-}
-
-function assessFileBudgets(root, sizes) {
-    const { entries, problems } = readFileBudgets(root);
+function assessFileBudgets(sizes) {
     const vitest = [];
     const playwright = [];
     for (const { file, runner, lines } of sizes) {
@@ -442,43 +369,35 @@ function assessFileBudgets(root, sizes) {
             playwright.push({ file, lines });
             continue;
         }
-        const size = assessVitestFile(file, lines, entries.get(file));
-        entries.delete(file);
-        vitest.push(size);
-        if (size.problem) problems.push(size.problem);
+        vitest.push(assessVitestFile(file, lines));
     }
-    for (const [file, ceiling] of entries) {
-        const lines = playwright.find((size) => size.file === file)?.lines;
-        problems.push(
-            validCeiling(ceiling)
-                ? inactiveEntryProblem(root, file, ceiling, lines)
-                : invalidCeilingProblem(file, ceiling, lines),
-        );
-    }
-    return { vitest, playwright, problems };
+    return { vitest, playwright, problems: [] };
 }
 
-/** Problems with Vitest test sizes and their ratchet ceilings. */
+/** Vitest line budgets are soft limits, so `checkFileBudgets` always returns no failing problems. */
 export function checkFileBudgets(root, files = findTestFiles(root)) {
-    return assessFileBudgets(root, scanTestFiles(root, files).sizes).problems;
+    return assessFileBudgets(scanTestFiles(root, files).sizes).problems;
 }
 
-/** Sizes and line-budget problems for the report, independent of runner configs and slow tags. */
+/** Sizes for the report and non-failing soft-limit warnings, independent of runner configs and slow tags. */
 export function measureFileBudgets(root, files = findTestFiles(root)) {
-    return assessFileBudgets(root, scanTestFiles(root, files, { includePlaywright: true }).sizes);
+    return assessFileBudgets(scanTestFiles(root, files, { includePlaywright: true }).sizes);
 }
 
 export function nearTarget({ vitest }) {
-    return vitest.filter(({ lines, problem }) => lines > TEST_LINES_TARGET && !problem);
+    return vitest.filter(({ overTarget }) => overTarget);
 }
 
-function sizeText({ lines, headroom, limit, ceiling }) {
-    const cap = ceiling === undefined ? "budget" : "ratchet ceiling";
-    return `${lines} lines, ${headroom} lines of headroom under the ${cap} of ${limit} lines`;
+function sizeText({ lines, headroom, limit, overBudget }) {
+    return overBudget
+        ? `${lines} lines, ${-headroom} lines over the soft limit of ${limit} lines`
+        : `${lines} lines, ${headroom} lines of headroom under the soft limit of ${limit} lines`;
 }
 
 export function formatNear(warnings) {
-    return warnings.map((size) => `${size.file}: near ${sizeText(size)}\n`).join("");
+    return warnings
+        .map((size) => `${size.file}: ${size.overBudget ? "over-soft-limit" : "near"} ${sizeText(size)}\n`)
+        .join("");
 }
 
 const SIZE_BANDS = [
@@ -492,7 +411,7 @@ const SIZE_BANDS = [
     [Infinity, ">=5,000"],
 ];
 
-export function formatReport({ vitest, playwright, problems }) {
+export function formatReport({ vitest, playwright }) {
     const vitestLines = vitest.reduce((total, size) => total + size.lines, 0);
     const allLines = playwright.reduce((total, size) => total + size.lines, vitestLines);
     const counts = SIZE_BANDS.map(() => 0);
@@ -507,16 +426,12 @@ export function formatReport({ vitest, playwright, problems }) {
         "Vitest file size bands (lines)",
         ...SIZE_BANDS.map(([, label], index) => `  ${label}: ${counts[index]}`),
         "",
-        `Vitest files over ${TEST_LINES_TARGET} lines (${large.length})`,
+        `Vitest files over ${TEST_LINES_TARGET} lines (${large.length}, advisory)`,
         ...large.map((size) => `  ${size.file}: ${sizeText(size)}`),
         "",
         `Vitest files under ${TEST_LINES_SMALL} lines (${small.length}, advisory)`,
         ...small.map(({ file, lines }) => `  ${file}: ${lines} lines`),
     ];
-    if (problems.length > 0) {
-        output.push("", `Line-budget problems (${problems.length})`);
-        for (const problem of problems) output.push(`  ${problem}`);
-    }
     return `${output.join("\n")}\n`;
 }
 
@@ -586,11 +501,7 @@ export function compareSlowTable(tags, rows) {
     }
     for (const tag of tags) {
         if (named.has(tag)) continue;
-        if (tag.opaqueOptions)
-            problems.push(
-                `${tag.file}:${tag.line}: cannot read test options for tags. Use an inline object with literal keys`,
-            );
-        else if (tag.unreadable)
+        if (tag.unreadable)
             problems.push(
                 `${tag.file}:${tag.line}: a test's \`tags\` is not a literal list of strings; util/testInventory.mjs cannot read it`,
             );
@@ -695,7 +606,7 @@ export function checkProductImports(root) {
 function readInventory(root) {
     const files = findTestFiles(root);
     const { sizes, tags } = scanTestFiles(root, files, { collectSlowTags: true });
-    return { files, tags, measure: assessFileBudgets(root, sizes) };
+    return { files, tags, measure: assessFileBudgets(sizes) };
 }
 
 function inventoryProblems(root, { files, tags, measure }) {

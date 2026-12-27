@@ -597,7 +597,7 @@ while writing this ledger.
 6. Upstream keeps the plugin author guide in one root `plugins.md`; Metatron splits it into the pages of
    `docs/plugin-api/` (the contents table in its `README.md` says which page holds what). Port a `plugins.md` change by
    hand to the page that holds that section.
-7. Turn new gaps into a plan with slices under `docs/plan/`.
+7. Implement remaining gaps in focused commits or record deferred items in `docs/backlog/`.
 8. When the triaged sha moves, set the compatibility version (`version.json` and `appVer`,
    `STRUCTURE.md` R1) to the upstream release at that sha. The upstream version-bump commits
    themselves stay `excluded`: Metatron does not copy their files.

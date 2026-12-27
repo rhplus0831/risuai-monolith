@@ -9,14 +9,16 @@ and the components that render them. Read sections on demand with `pnpm docs:rea
    order, module mechanics, and defensive edge-case lists in source comments or `docs/structure/`, not in UI copy.
 2. **Write `en.ts` as UX copy first.** Never write a dense spec paragraph in `src/lang/en.ts` expecting `src/lang/ko.ts`
    to paraphrase it. Both locales share the same slot budgets and outcome-first structure.
-3. **Promote conditional rules into UI state.** Do not pre-explain every branch (`0%`, `>100%`, deleted target) inside a
-   static help paragraph. Surface conditional behavior as an inline badge, contextual hint, or warning only when that
-   state applies.
+3. **Promote conditional rules into UI state where practical.** When designing or revising UI controls, prefer surfacing
+   conditional branches (`0%`, `>100%`, deleted target) as an inline badge, contextual hint, or warning when active
+   rather than pre-explaining every branch inside a static help paragraph. Minor wording fixes need not refactor
+   existing component layouts.
 4. **Avoid internal actors as subjects.** Do not make internal modules (`the writer` / `기록기`, `the server` / `서버`,
    `this tab` / `이 탭`) the grammatical subject when the action or user-visible result can be stated directly.
-5. **Edit by screen, never by locale file alone.** Never bulk-paraphrase `src/lang/ko.ts` in isolation. Always revise a
-   screen's `.svelte` component(s) together with `src/lang/en.ts` and `src/lang/ko.ts`. When one string tries to carry
-   status, warning, and explanation at once, split the UI slots instead of cramming everything into one key.
+5. **Check screen context, avoid blind bulk translation.** Do not bulk-paraphrase `src/lang/ko.ts` without checking the
+   rendering `.svelte` component(s) and `src/lang/en.ts`. When designing new controls or running a UX copy pass and one
+   string tries to carry status, warning, and explanation at once, split the UI slots; for targeted typo or translation
+   fixes, matching the existing slot is fine.
 6. **Triage verbose copy instead of paraphrasing.** When cleaning up long help text, sort each fact into:
    - **Keep**: 1–2 sentences stating the user-visible result (and at most one essential caveat).
    - **Promote to UI**: Conditional rules shown as an inline badge, state text, or warning when triggered.

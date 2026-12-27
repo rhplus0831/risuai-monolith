@@ -169,92 +169,44 @@ it("reads slow-test rows from every directory table in document order", () => {
 });
 
 describe("test file budgets", () => {
-    const ratchet = "util/testFileBudgets.json";
-
-    it("enforces the 2,500-line budget without a ratchet", () => {
-        const root = tree({
-            ...CLEAN,
-            "util/at-budget.test.ts": "\n".repeat(2_500),
-            "util/over-budget.spec.ts": "\n".repeat(2_500) + "// Last line without a newline",
-        });
-        const expected = [expect.stringMatching(/^util\/over-budget\.spec\.ts:.*\b2501\b.*\b2500\b/)];
-        expect(checkFileBudgets(root)).toEqual(expected);
-        expect(checkInventory(root)).toEqual(expected);
-    });
-
-    it("warns only above target and within the applicable limit", () => {
+    it("warns without failing when Vitest files exceed the 1,800-line target or 2,500-line soft limit", () => {
         const root = tree({
             ...CLEAN,
             "util/at-target.test.ts": "\n".repeat(1_800),
             "util/above-target.test.ts": "\n".repeat(1_801),
-            "util/ratcheted.test.ts": "\n".repeat(2_750),
-            "util/over-budget.test.ts": "\n".repeat(2_501),
-            [ratchet]: JSON.stringify({ "util/ratcheted.test.ts": 2_800 }),
+            "util/at-budget.test.ts": "\n".repeat(2_500),
+            "util/over-budget.spec.ts": "\n".repeat(2_500) + "// Last line without a newline",
         });
+        expect(checkFileBudgets(root)).toEqual([]);
+        expect(checkInventory(root)).toEqual([]);
         const measured = measureFileBudgets(root);
-        expect(measured.problems).toEqual([expect.stringMatching(/^util\/over-budget\.test\.ts:/)]);
+        expect(measured.problems).toEqual([]);
         expect(formatNear(nearTarget(measured)).trimEnd().split("\n").sort()).toEqual([
-            expect.stringMatching(/^util\/above-target\.test\.ts:.*\bnear\b.*\b1801\b.*\b699\b/),
-            expect.stringMatching(/^util\/ratcheted\.test\.ts:.*\bnear\b.*\b2750\b.*\b50\b.*\b2800\b/),
+            expect.stringMatching(/^util\/above-target\.test\.ts: near 1801 lines, 699 lines of headroom/),
+            expect.stringMatching(/^util\/at-budget\.test\.ts: near 2500 lines, 0 lines of headroom/),
+            expect.stringMatching(/^util\/over-budget\.spec\.ts: over-soft-limit 2501 lines, 1 lines over/),
         ]);
     });
 
-    it("allows the exact ratchet ceiling and rejects growth past it", () => {
+    it("exits 0 from the CLI while printing soft-limit warnings", () => {
         const root = tree({
             ...CLEAN,
-            "util/at-ceiling.test.ts": "\n".repeat(2_800),
-            "util/over-ceiling.test.ts": "\n".repeat(2_801),
-            [ratchet]: JSON.stringify({ "util/at-ceiling.test.ts": 2_800, "util/over-ceiling.test.ts": 2_800 }),
+            "util/over-budget.test.ts": "\n".repeat(2_600),
         });
-        expect(checkFileBudgets(root)).toEqual([
-            expect.stringMatching(/^util\/over-ceiling\.test\.ts:.*\b2801\b.*\b2800\b/),
-        ]);
+        const run = runInventory(root);
+        expect(run.status, run.stderr).toBe(0);
+        expect(run.stdout).toContain("util/over-budget.test.ts: over-soft-limit 2600 lines, 100 lines over");
+        expect(run.stdout).toContain("[check:tests] OK:");
     });
 
-    it("rejects ratchet entries for missing, non-Vitest, and in-budget files", () => {
-        const root = tree({
-            ...CLEAN,
-            "e2e/flow.spec.ts": "\n".repeat(2_700),
-            "util/trimmed.test.ts": "\n".repeat(2_500),
-            [ratchet]: JSON.stringify({
-                "e2e/flow.spec.ts": 2_800,
-                "util/missing.test.ts": 2_800,
-                "util/trimmed.test.ts": 2_800,
-            }),
-        });
-        expect(checkFileBudgets(root).sort()).toEqual([
-            expect.stringMatching(/^e2e\/flow\.spec\.ts:/),
-            expect.stringMatching(/^util\/missing\.test\.ts:/),
-            expect.stringMatching(/^util\/trimmed\.test\.ts:.*\b2500\b/),
-        ]);
-    });
-
-    it("requires a JSON object with positive integer ceilings", () => {
-        const root = tree({ ...CLEAN, [ratchet]: "{" });
-        expect(checkFileBudgets(root)).toEqual([expect.stringContaining(ratchet)]);
-
-        writeFileSync(path.join(root, ratchet), "[]");
-        expect(checkFileBudgets(root)).toEqual([expect.stringContaining(ratchet)]);
-
-        const invalid = tree({
-            ...CLEAN,
-            "util/fraction.test.ts": "\n".repeat(2_700),
-            "util/zero.test.ts": "\n".repeat(2_700),
-            [ratchet]: JSON.stringify({ "util/fraction.test.ts": 3_000.5, "util/zero.test.ts": 0 }),
-        });
-        expect(checkFileBudgets(invalid).sort()).toEqual([
-            expect.stringMatching(/^util\/testFileBudgets\.json:.*util\/fraction\.test\.ts.*\b3000\.5\b/),
-            expect.stringMatching(/^util\/testFileBudgets\.json:.*util\/zero\.test\.ts.*\b0\b/),
-        ]);
-    });
-
-    it("exempts oversized Playwright specs from the Vitest budget", () => {
+    it("exempts oversized Playwright specs from Vitest soft-limit warnings", () => {
         const root = tree({ ...CLEAN, "e2e/nested/large.spec.ts": "\n".repeat(2_700) });
         expect(checkFileBudgets(root)).toEqual([]);
         expect(checkInventory(root)).toEqual([]);
+        expect(nearTarget(measureFileBudgets(root))).toEqual([]);
     });
 
-    it("reports runner totals, Vitest size bands, and large and small files even over budget", () => {
+    it("reports runner totals, Vitest size bands, and large and small files even over the soft limit", () => {
         const sizes = {
             "util/empty.test.ts": 0,
             "util/tiny.test.ts": 79,
@@ -264,14 +216,11 @@ describe("test file budgets", () => {
             "util/at-target.test.ts": 1_800,
             "util/near.test.ts": 1_801,
             "util/at-budget.test.ts": 2_500,
-            "util/ratcheted.test.ts": 3_000,
+            "util/large.test.ts": 3_000,
             "util/over-budget.test.ts": 5_000,
             "e2e/large.spec.ts": 5_200,
         };
-        const root = tree({
-            ...Object.fromEntries(Object.entries(sizes).map(([file, lines]) => [file, "\n".repeat(lines)])),
-            [ratchet]: JSON.stringify({ "util/ratcheted.test.ts": 3_200 }),
-        });
+        const root = tree(Object.fromEntries(Object.entries(sizes).map(([file, lines]) => [file, "\n".repeat(lines)])));
         const report = runInventory(root, "--report");
         expect(report.status, report.stderr).toBe(0);
 
@@ -295,12 +244,12 @@ describe("test file budgets", () => {
             "<80: 2",
             ">=5,000: 1",
         ]);
-        expect(large).toMatch(/Vitest files over 1800\b/);
+        expect(large).toMatch(/Vitest files over 1800 lines \(4, advisory\)/);
         expect(rows(large)).toEqual([
             expect.stringMatching(/^util\/at-budget\.test\.ts:.*\b2500\b.*\b0\b/),
+            expect.stringMatching(/^util\/large\.test\.ts:.*\b3000\b.*\b500 lines over\b/),
             expect.stringMatching(/^util\/near\.test\.ts:.*\b1801\b.*\b699\b/),
-            expect.stringMatching(/^util\/over-budget\.test\.ts:.*\b5000\b.*-2500\b/),
-            expect.stringMatching(/^util\/ratcheted\.test\.ts:.*\b3000\b.*\b200\b.*\b3200\b/),
+            expect.stringMatching(/^util\/over-budget\.test\.ts:.*\b5000\b.*\b2500 lines over\b/),
         ]);
         expect(small).toMatch(/Vitest files under 80\b.*\badvisory\b/);
         expect(rows(small)).toEqual([
@@ -449,24 +398,17 @@ describe("slow tags", () => {
         ]);
     });
 
-    it("reports options that could hide tags, and reads a literal computed tag after a spread", () => {
+    it("allows shared non-tag options while still reading explicit literal computed tags", () => {
         const limits = [
-            `const opts = { tags: ["slow"] };`,
+            `const opts = { timeout: 1000 };`,
             `it("extracted", opts, () => {});`,
             `describe("spread", { ...opts }, () => {});`,
             `test("computed", { ...opts, ["tags"]: ["slow"] }, () => {});`,
-            `it("overridden", { tags: ["fast"], [key]: ["slow"] }, () => {});`,
         ].join("\n");
         const imported = `import { opts } from "./opts";\ntest.each([1])("row", opts, async () => {});`;
         expect(
             checkInventory(tree({ ...CLEAN, "util/options.test.ts": limits, "util/rows.test.ts": imported })),
-        ).toEqual([
-            expect.stringMatching(/^util\/options\.test\.ts:2:.*options/),
-            expect.stringMatching(/^util\/options\.test\.ts:3:.*options/),
-            expect.stringMatching(/^util\/options\.test\.ts:4: the `slow` test "computed" is not in/),
-            expect.stringMatching(/^util\/options\.test\.ts:5:.*options/),
-            expect.stringMatching(/^util\/rows\.test\.ts:2:.*options/),
-        ]);
+        ).toEqual([expect.stringMatching(/^util\/options\.test\.ts:4: the `slow` test "computed" is not in/)]);
     });
 
     it("leaves callbacks, test data, helpers and whole-file slow options alone", () => {

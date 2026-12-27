@@ -103,17 +103,18 @@ describe("documentation budgets", () => {
         }
     });
 
-    it("rejects a leaf heading one byte above its budget", () => {
+    it("warns, without failing, on a leaf heading one byte above its soft limit", () => {
         expect(LEAF_BYTES_BUDGET).toBe(8_000);
         for (const bytes of [8_000, 8_001]) {
             const text = guide({ Scope: headingAtSize("### Detail", bytes).slice(0, -2) });
             const measure = measureDocs(tree({ [GUIDE]: text }));
             expect(measure.guides[0].largestLeaf).toMatchObject({ bytes, line: 5 });
-            expect(checkDocs(measure)).toEqual(bytes === 8_000 ? [] : [finding(GUIDE, 5, "leaf")]);
+            expect(checkDocs(measure)).toEqual([]);
+            expect(nearTarget(measure)).toEqual([finding(GUIDE, 5, bytes === 8_000 ? "near" : "over-soft-limit")]);
         }
     });
 
-    it("warns, without failing, on a guide or a leaf heading over its target", () => {
+    it("warns, without failing, on a guide or a leaf heading over its target or soft limit", () => {
         expect(GUIDE_BYTES_TARGET).toBe(36_000);
         expect(LEAF_BYTES_TARGET).toBe(7_000);
         for (const bytes of [36_000, 36_001, 40_000]) {
@@ -128,15 +129,17 @@ describe("documentation budgets", () => {
         // `## Scope` plus its blank lines is 12 bytes of the leaf.
         for (const bytes of [7_000, 7_001, 8_000, 8_001]) {
             const measure = measureDocs(tree({ [GUIDE]: guide({ Scope: "x".repeat(bytes - 12) }) }));
-            expect(checkDocs(measure)).toEqual(bytes === 8_001 ? [finding(GUIDE, 3, "leaf")] : []);
-            expect(nearTarget(measure)).toEqual(bytes === 7_000 || bytes === 8_001 ? [] : [finding(GUIDE, 3, "near")]);
+            expect(checkDocs(measure)).toEqual([]);
+            expect(nearTarget(measure)).toEqual(
+                bytes === 7_000 ? [] : [finding(GUIDE, 3, bytes === 8_001 ? "over-soft-limit" : "near")],
+            );
         }
         const warnings = nearTarget(measureDocs(tree({ [GUIDE]: guideAtSize(36_001, 3_800) })));
         expect(formatCheck([], warnings)).toBe(
             "docs/structure/example.md:1 near 36001 bytes, target 36000, 3999 under the soft limit\n" +
                 "[check:docs] OK, 1 near the budget\n",
         );
-        expect(formatCheck([{ path: GUIDE, line: 3, rule: "leaf", message: "x" }], warnings)).toMatch(
+        expect(formatCheck([{ path: GUIDE, line: 3, rule: "unresolved-link", message: "x" }], warnings)).toMatch(
             /\n\[check:docs\] FAIL: 1 finding\(s\), 1 near the budget\n$/,
         );
     });
@@ -146,24 +149,26 @@ describe("documentation budgets", () => {
             tree({
                 [GUIDE]: guideAtSize(40_001),
                 "docs/structure/near.md": guideAtSize(36_001, 3_800),
-                "docs/structure/oversized-leaf.md": guide({ Scope: headingAtSize("### Detail", 8_001).slice(0, -2) }),
+                "docs/structure/oversized-leaf.md": guide({
+                    Scope: `${headingAtSize("### Detail", 8_001).slice(0, -2)}\n\n[Missing](missing.md)`,
+                }),
                 "STRUCTURE.md": guideAtSize(37_000),
             }),
         );
         const warnings = nearTarget(measure);
         const { treeBytes } = measure.totals;
         expect(formatCheck([], warnings, treeBytes).split("\n").at(-2)).toBe(
-            `[check:docs] OK, 2 near the budget, 1 over soft limit, tree ${treeBytes} bytes`,
+            `[check:docs] OK, 2 near the budget, 2 over soft limit, tree ${treeBytes} bytes`,
         );
         const lines = formatCheck(checkDocs(measure), warnings, treeBytes).split("\n");
-        expect(lines[0]).toMatch(/^docs\/structure\/oversized-leaf\.md:5 leaf /);
-        expect(lines.slice(1, -2)).toHaveLength(3);
+        expect(lines[0]).toMatch(/^docs\/structure\/oversized-leaf\.md:\d+ unresolved-link /);
+        expect(lines.slice(1, -2)).toHaveLength(4);
         expect(lines.at(-2)).toBe(
-            `[check:docs] FAIL: 1 finding(s), 2 near the budget, 1 over soft limit, tree ${treeBytes} bytes`,
+            `[check:docs] FAIL: 1 finding(s), 2 near the budget, 2 over soft limit, tree ${treeBytes} bytes`,
         );
     });
 
-    it("measures wrapped items, unwrapped items and table rows with code spans included", () => {
+    it("warns on wrapped items, unwrapped items and table rows over the item soft limit with code spans included", () => {
         expect(ITEM_CHARS_BUDGET).toBe(600);
         for (const length of [600, 601]) {
             const item = `${"a".repeat(300)} \`${"b".repeat(length - 303)}\``;
@@ -177,15 +182,18 @@ describe("documentation budgets", () => {
                 `| \`${"c".repeat(length - 6)}\` |`,
             ].join("\n");
             const measure = measureDocs(tree({ [GUIDE]: guide({ Scope: body }) }));
-            expect(checkDocs(measure)).toEqual(
-                length === 600 ? [] : [5, 7, 12].map((line) => finding(GUIDE, line, "item")),
+            expect(checkDocs(measure)).toEqual([]);
+            expect(nearTarget(measure)).toEqual(
+                length === 600 ? [] : [5, 7, 12].map((line) => finding(GUIDE, line, "over-soft-limit")),
             );
         }
     });
 
-    it("rejects a blockquoted list item over the item budget", () => {
+    it("warns without failing on a blockquoted list item over the item soft limit", () => {
         const text = guide({ Scope: `> - ${"x".repeat(601)}` });
-        expect(checkDocs(measureDocs(tree({ [GUIDE]: text })))).toEqual([finding(GUIDE, 5, "item")]);
+        const measure = measureDocs(tree({ [GUIDE]: text }));
+        expect(checkDocs(measure)).toEqual([]);
+        expect(nearTarget(measure)).toEqual([finding(GUIDE, 5, "over-soft-limit")]);
     });
 
     it("counts spaces inside table code spans but collapses column padding", () => {
@@ -193,16 +201,18 @@ describe("documentation budgets", () => {
         const body = ["| Value |", "| --- |", `| \`${spaces}\` |`, `|${spaces}value${spaces}|`].join("\n");
         const measure = measureDocs(tree({ [GUIDE]: guide({ Scope: body }) }));
 
-        expect(checkDocs(measure)).toEqual([finding(GUIDE, 7, "item")]);
+        expect(checkDocs(measure)).toEqual([]);
+        expect(nearTarget(measure)).toEqual([finding(GUIDE, 7, "over-soft-limit")]);
     });
 
-    it("rejects three nested parentheses while ignoring parentheses inside a code span", () => {
+    it("warns without failing on three nested parentheses while ignoring parentheses inside a code span", () => {
         expect(PAREN_DEPTH_BUDGET).toBe(2);
         for (const depth of [2, 3]) {
             const body = `${"(".repeat(depth)}text \`((((code))))\`${")".repeat(depth)}`;
             const measure = measureDocs(tree({ [GUIDE]: guide({ Scope: body }) }));
             expect(measure.guides[0].maxParenDepth).toBe(depth);
-            expect(checkDocs(measure)).toEqual(depth === 2 ? [] : [finding(GUIDE, 5, "paren-depth")]);
+            expect(checkDocs(measure)).toEqual([]);
+            expect(nearTarget(measure)).toEqual(depth === 2 ? [] : [finding(GUIDE, 5, "over-soft-limit")]);
         }
     });
 
@@ -318,7 +328,7 @@ describe("documentation budgets", () => {
         }
     });
 
-    it("holds STRUCTURE.md to the same file soft limit and heading size budgets", () => {
+    it("holds STRUCTURE.md to the same file and heading soft limits", () => {
         for (const bytes of [40_000, 40_001]) {
             const measure = measureDocs(tree({ "STRUCTURE.md": guideAtSize(bytes) }));
             expect(measure.index).toMatchObject({ bytes, overBudget: bytes > 40_000 });
@@ -329,11 +339,14 @@ describe("documentation budgets", () => {
         }
         for (const bytes of [8_000, 8_001]) {
             const measure = measureDocs(tree({ "STRUCTURE.md": headingAtSize("# STRUCTURE", bytes) }));
-            expect(checkDocs(measure)).toEqual(bytes === 8_000 ? [] : [finding("STRUCTURE.md", 1, "leaf")]);
+            expect(checkDocs(measure)).toEqual([]);
+            expect(nearTarget(measure)).toEqual([
+                finding("STRUCTURE.md", 1, bytes === 8_000 ? "near" : "over-soft-limit"),
+            ]);
         }
     });
 
-    it("holds the index's invariants section, with its subsections, to its own budget and target", () => {
+    it("holds the index's invariants section, with its subsections, to its own soft limit and target", () => {
         expect([INDEX_SECTION_BYTES_TARGET, INDEX_SECTION_BYTES_BUDGET]).toEqual([8_000, 10_000]);
         // The section heading and its blank line are 31 bytes; two leaves keep each under the leaf target.
         const section = (bytes: number) =>
@@ -345,17 +358,17 @@ describe("documentation budgets", () => {
         for (const bytes of [8_000, 8_001, 10_000, 10_001]) {
             const measure = measureDocs(tree({ "STRUCTURE.md": index(bytes) }));
             expect(measure.index.indexSection).toMatchObject({ heading: INDEX_SECTION, line: 7, bytes });
-            expect(checkDocs(measure)).toEqual(bytes === 10_001 ? [finding("STRUCTURE.md", 7, "index-section")] : []);
+            expect(checkDocs(measure)).toEqual([]);
             expect(nearTarget(measure)).toEqual(
-                bytes === 8_000 || bytes === 10_001 ? [] : [finding("STRUCTURE.md", 7, "near")],
+                bytes === 8_000 ? [] : [finding("STRUCTURE.md", 7, bytes === 10_001 ? "over-soft-limit" : "near")],
             );
         }
         expect(formatCheck([], nearTarget(measureDocs(tree({ "STRUCTURE.md": index(8_001) }))))).toBe(
-            `STRUCTURE.md:7 near "${INDEX_SECTION}" 8001 bytes with subsections, target 8000, 1999 under the budget\n` +
+            `STRUCTURE.md:7 near "${INDEX_SECTION}" 8001 bytes with subsections, target 8000, 1999 under the soft limit\n` +
                 "[check:docs] OK, 1 near the budget\n",
         );
-        expect(checkDocs(measureDocs(tree({ "STRUCTURE.md": index(10_001) })))[0].message).toBe(
-            `"${INDEX_SECTION}" 10001 bytes with subsections, budget 10000, 1 over`,
+        expect(nearTarget(measureDocs(tree({ "STRUCTURE.md": index(10_001) })))[0].message).toBe(
+            `"${INDEX_SECTION}" 10001 bytes with subsections, soft limit 10000, 1 over`,
         );
         // Only the index has the section: the same heading in an area folder's README is an ordinary heading.
         const readme = "docs/structure/area/README.md";
@@ -379,7 +392,7 @@ describe("documentation budgets", () => {
         expect(checkDocs(measureDocs(tree({ [record]: "{" })))).toEqual([finding(record, 1, "verified")]);
     });
 
-    it("holds an area folder's README to the budgets but not to the guide outline", () => {
+    it("holds an area folder's README to the soft limits but not to the guide outline", () => {
         const readme = "docs/structure/area/README.md";
         const nested = "docs/structure/area/topic.md";
         const index =
@@ -388,9 +401,9 @@ describe("documentation budgets", () => {
         expect(checkDocs(measureDocs(tree({ [readme]: index, [nested]: "# Topic\n\n## Guides\n" })))).toEqual([
             finding(nested, 3, "sections"),
         ]);
-        expect(checkDocs(measureDocs(tree({ [readme]: headingAtSize("# Area", 8_001) })))).toEqual([
-            finding(readme, 1, "leaf"),
-        ]);
+        const largeReadme = measureDocs(tree({ [readme]: headingAtSize("# Area", 8_001) }));
+        expect(checkDocs(largeReadme)).toEqual([]);
+        expect(nearTarget(largeReadme)).toEqual([finding(readme, 1, "over-soft-limit")]);
     });
 
     it("warns without failing when an area README exceeds the soft file limit", () => {
@@ -400,34 +413,37 @@ describe("documentation budgets", () => {
         expect(findings).toEqual([]);
         const { treeBytes } = measure.totals;
         expect(formatCheck(findings, nearTarget(measure), treeBytes)).toBe(
-            `${readme}:1 over-soft-limit 40002 bytes, soft limit 40000, 2 over (report to user)\n` +
+            `${readme}:1 over-soft-limit 40002 bytes, soft limit 40000, 2 over\n` +
                 `[check:docs] OK, 1 over soft limit, tree ${treeBytes} bytes\n`,
         );
     });
 
-    it("checks a final level-one heading against the leaf budget", () => {
+    it("checks a final level-one heading against the leaf soft limit", () => {
         for (const bytes of [8_000, 8_001]) {
             const text = guide() + headingAtSize("# Appendix", bytes);
             const measure = measureDocs(tree({ [GUIDE]: text }));
             expect(measure.guides[0].largestLeaf).toMatchObject({ bytes, line: 21 });
-            expect(checkDocs(measure)).toEqual(bytes === 8_000 ? [] : [finding(GUIDE, 21, "leaf")]);
+            expect(checkDocs(measure)).toEqual([]);
+            expect(nearTarget(measure)).toEqual([finding(GUIDE, 21, bytes === 8_000 ? "near" : "over-soft-limit")]);
         }
     });
 
-    it("prints each finding, and a report of the sizes and findings with the guide totals last", () => {
+    it("prints each finding and warning, and a report of the sizes and findings with the guide totals last", () => {
         const text = guide({ Scope: `- ${"x".repeat(601)}\n\n[Missing](missing.md)` });
         const index = headingAtSize("# STRUCTURE", 1_000);
         const measure = measureDocs(tree({ [GUIDE]: text, "STRUCTURE.md": index }));
         const findings = checkDocs(measure);
-        expect(findings).toEqual([finding(GUIDE, 5, "item"), finding(GUIDE, 7, "unresolved-link")]);
+        const warnings = nearTarget(measure);
+        expect(findings).toEqual([finding(GUIDE, 7, "unresolved-link")]);
+        expect(warnings).toEqual([finding(GUIDE, 5, "over-soft-limit")]);
         expect(
-            formatCheck(findings)
+            formatCheck(findings, warnings)
                 .trimEnd()
                 .split("\n")
                 .filter((line) => /^.+:\d+ \S+ .+/.test(line)),
         ).toEqual([
-            expect.stringMatching(/^docs\/structure\/example\.md:5 item .+/),
             expect.stringMatching(/^docs\/structure\/example\.md:7 unresolved-link .+/),
+            expect.stringMatching(/^docs\/structure\/example\.md:5 over-soft-limit item .+/),
         ]);
 
         const report = formatReport(measure);

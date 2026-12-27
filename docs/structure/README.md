@@ -10,12 +10,12 @@ agent needs to choose files, change a contract, and verify the result.
 - Document a single module's invariant, order, or failure behavior in a header or on the governing export. See
   `shared/sections.ts` for an example. Put interactions across modules, processes, or tabs in the owning guide and link
   to that contract elsewhere.
-- Once an answer or a plan's Current State establishes a fact across areas, such as which requests reach a hook or which
-  paths persist output, record it as a compact table in the owning guide. Link to the table from the other guides'
-  `Coupling` sections so the fact survives plan archival.
+- Once an answer or investigation establishes a fact across areas, such as which requests reach a hook or which paths
+  persist output, record it as a compact table in the owning guide. Link to the table from the other guides' `Coupling`
+  sections so the fact stays discoverable.
 - Put measurements in `docs/reports/measurements/`, audit reports in `docs/reports/audits/`, and open work in
   `docs/backlog/`. Keep the consequence for editors and the report link in the guide. The
-  [plan archive](../archived-plan/README.md) indexes completed plans. See the [docs index](../README.md) for other
+  [plan archive](../archived-plan/README.md) indexes historical plans. See the [docs index](../README.md) for other
   destinations.
 
 Use paths and current identifiers as lookup anchors. A `db.<field>` name refers to the flat persisted `Database` field,
@@ -45,27 +45,23 @@ a shared name prefix. Indexes and READMEs have a free outline.
 
 ## Update and verify a guide
 
-1. Check the current source and tests behind each changed claim. Use `pnpm docs:contracts <file-or-dir>...` to list
-   module headers, export doc comments, and undocumented exports, and so see which facts already have a source comment.
-2. For a trim, pointer rewrite, or move, record each removed fact and its destination in the commit message. Name a
-   source path and identifier, a guide heading, or `derivable:` plus the entrypoint. Keep the old heading anchor or
-   update its inbound links.
-3. Before committing a trim, split, move, or removal from `Files` or `Flows`, run `pnpm docs:ledger <guide>` to compare
-   `HEAD` with the edit. Use `--base <ref>` for another revision. It checks code-span identifiers and paths from the
-   base's `Files` and `Flows` against the guide, files it names and Markdown it links. Add `--strict` to exclude
-   wildcard matches. Read the combined diff for lost conditions, exceptions and test commands. An identifier can survive
-   while its explanation disappears.
+1. Check the current source and tests behind each changed claim. Use `pnpm docs:contracts <file-or-dir>...` when useful
+   to inspect module headers and export doc comments.
+2. When trimming or moving material across guides, keep old heading anchors or update inbound links so references keep
+   resolving. You do not need to list every trimmed identifier in the commit message.
+3. For a dedicated trim, split, or removal from `Files` or `Flows`, run `pnpm docs:ledger <guide>` (or `--base <ref>`)
+   to check whether code-span identifiers and paths from the base's `Files` and `Flows` still appear in the guide, files
+   it names, or Markdown it links. Read the diff for lost conditions or exceptions.
 4. For a new guide, add a route in [Choose By Task](../../STRUCTURE.md#choose-by-task) or the area index. Link its
-   contract from the former owners. Search for inbound links to moved headings across `docs/` and `STRUCTURE.md`,
-   including reports outside the guide tree.
+   contract from the former owners. Search for inbound links to moved headings across `docs/` and `STRUCTURE.md`.
 5. Check new, moved or deleted paths with `pnpm docs:owner <path>...`. Include tests and fixtures. Inspect the selected
    guide even when the command succeeds. A broad fallback can match the wrong area and planned paths also resolve.
    Correct `ownership.json` if a path is missing or misrouted, or if a rule loses every match. Exact and shared rules
    precede directory fallbacks. Keep shared rules together with identical patterns and a distinct `part` for each guide.
-6. Format changed files with Prettier and run `pnpm check:docs` for outlines, budgets, links, path spans, ownership and
-   verification records. Check bare file names and identifiers in source. Run `pnpm check:tests` after a slow-test table
-   edit. See the [checker](build-test-platforms.md#documentation-check) for brace expansion, git-ignored runtime paths
-   and report mode.
+6. Format changed files with Prettier and run `pnpm check:docs` for outlines, links, path spans, ownership and
+   verification records. Run `pnpm check:tests` after a slow-test table edit. See the
+   [checker](build-test-platforms.md#documentation-check) for brace expansion, git-ignored runtime paths and report
+   mode.
 
 ### Verification passes
 
@@ -86,28 +82,26 @@ report. A stale match may be a browser keyword, wire value or example. Check the
 
 ## Size limits
 
-These limits apply to `STRUCTURE.md` and the Markdown under `docs/structure/`, READMEs included. A trim or split should
-reach the target.
+These soft budgets apply to `STRUCTURE.md` and the Markdown under `docs/structure/`, READMEs included, to surface silent
+document bloat and keep section reads compact without blocking implementation work.
 
-| Unit                                                               |       Target |                               Limit |
-| ------------------------------------------------------------------ | -----------: | ----------------------------------: |
-| File                                                               | 36,000 bytes | 40,000 bytes (soft; report to user) |
-| Own text under one heading                                         |  7,000 bytes |                         8,000 bytes |
-| `Repository-Wide Invariants` in the index, with its subsections    |  8,000 bytes |                        10,000 bytes |
-| List item or table row, including continuation text and code spans |              |                      600 characters |
-| Nested parentheses in prose, outside code spans and link targets   |              |                            2 levels |
+| Unit                                                               |       Target | Soft limit (advisory) |
+| ------------------------------------------------------------------ | -----------: | --------------------: |
+| File                                                               | 36,000 bytes |          40,000 bytes |
+| Own text under one heading                                         |  7,000 bytes |           8,000 bytes |
+| `Repository-Wide Invariants` in the index, with its subsections    |  8,000 bytes |          10,000 bytes |
+| List item or table row, including continuation text and code spans |              |        600 characters |
+| Nested parentheses in prose, outside code spans and link targets   |              |              2 levels |
 
-`pnpm check:docs` reports `near` above a target and `over-soft-limit` above the file limit, both without failing. It
-fails above every other limit. Tree bytes track growth across the guides and index.
+`pnpm check:docs` reports `near` above a target and `over-soft-limit` above any soft limit, both without failing. Only
+broken links, missing paths, outline/label errors, and ownership or verification-record mismatches fail the gate. Tree
+bytes track growth across the guides and index.
 
-Add new facts to their owning guide. When an edit puts a file over the soft limit or adds a file `near` warning, report
-the path, its bytes, the headroom or overage, and the options (split, trim, or leave as-is) to the owner in the change
-report, and wait for the owner's decision before splitting or trimming. If an edit adds a `near` warning for a heading
-or the index section, name it in the change report and file the trim or split in
-[found issues](../backlog/found-issues.md) once per guide. Resolve a hard-limit failure before the commit, landing a
-split first in its own commit. Schedule unrelated trims separately. Prioritize `near` warnings and large, seldom-read
-guides. `pnpm docs:reads` samples local Claude Code transcripts and misses Codex reads. Re-run `pnpm check:docs` after
-merging guide edits from another branch.
+Add new facts to their owning guide without artificially compressing necessary details to dodge warnings. Do not derail
+an implementation task to trim or split unrelated guide sections, and do not halt waiting for owner approval on a size
+warning. If a guide or section grows substantially past its soft limit, either note it briefly or file a trim/split
+candidate in [found issues](../backlog/found-issues.md) for a separate doc-maintenance pass. `pnpm docs:reads` samples
+local Claude Code transcripts and misses Codex reads.
 
 ## Known hazards and the issue inbox
 

@@ -2,22 +2,22 @@
 
 - Use `pnpm`.
 - For an edit, read the Agent Read Protocol and Repository-Wide Invariants in
-  `STRUCTURE.md`, then the one focused guide from its Choose By Task table.
-  Do not load every guide.
-- Before describing what the code does in an answer, design discussion, or a
-  plan's Current State, follow the Answer Protocol in `STRUCTURE.md`. Read a
-  relevant guide section for each area you describe and verify behavior at the
-  consumer.
-- Read guides over 20,000 bytes section by section, even when the session's
-  instructions say to read files through Bash. Locate terms across guides with
-  `pnpm docs:find <term>` and open the named sections with
-  `pnpm docs:read <guide> [heading...]` or `pnpm docs:read <guide>:<heading>...`.
-  With no heading, `pnpm docs:read <guide>` prints the outline first, with the
-  file's byte count and each section's size.
-- You may use `Read` or `pnpm docs:read <guide> --all` on `STRUCTURE.md`, on
-  guides at most 20,000 bytes, or while editing a guide. Never slice a guide by
-  line range (`sed -n`, `head`, `tail`), which drops adjacent sections and
-  exceptions. Never dump a large guide with `cat`.
+  `STRUCTURE.md`, then the relevant guide(s) for the touched areas from its
+  Choose By Task table (or `pnpm docs:owner <path>`). Avoid loading unrelated
+  guides.
+- Before describing what the code does in an answer or design discussion, follow
+  the Answer Protocol in `STRUCTURE.md`: read a relevant guide section for each
+  area you describe and verify behavior at the consumer.
+- To save context tokens on guides over 20,000 bytes, prefer reading them
+  section by section: locate terms with `pnpm docs:find <term>` and open
+  sections with `pnpm docs:read <guide> [heading...]` or
+  `pnpm docs:read <guide>:<heading>...`. With no heading,
+  `pnpm docs:read <guide>` prints the outline and section sizes.
+- Whole-file `Read` or `pnpm docs:read <guide> --all` is fine on
+  `STRUCTURE.md`, on guides up to 20,000 bytes, while editing a guide, or when a
+  task spans most of that guide. Avoid blind `cat` dumps of large guides or
+  narrow line slices (`sed -n`, `head`, `tail`) that drop adjacent sections and
+  exceptions.
 
 # Search Hygiene
 

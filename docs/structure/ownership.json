@@ -1121,7 +1121,7 @@
     { "match": "util/playwright/**", "guide": "playwright-harness" },
     { "match": "util/agentE2e.mjs", "guide": "playwright-harness" },
     {
-      "match": "util/{agentTest.mjs,agentTestScope.mjs,agentTestReporter.ts,agentTestResults.mjs,requireHuman.mjs,overloadTest.mjs,testInventory.mjs,testFileBudgets.json}",
+      "match": "util/{agentTest.mjs,agentTestScope.mjs,agentTestReporter.ts,agentTestResults.mjs,requireHuman.mjs,overloadTest.mjs,testInventory.mjs}",
       "guide": "test-harness"
     },
     { "match": "src/ts/tests/{mockOverrides,moduleParserMocks}.ts", "guide": "test-harness" },

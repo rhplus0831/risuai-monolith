@@ -43,10 +43,11 @@ See `package.json` for commands and [test-harness](test-harness.md#recipes) for 
 
 ### Documentation check
 
-- `util/docsBudget.mjs` implements `pnpm check:docs` over `STRUCTURE.md` and the guides. See its header and `checkDocs`
-  for failing rules, `nearTarget` for the non-failing `near` and `over-soft-limit` warnings, and the
-  [README](README.md#size-limits) for budgets. Run plain `pnpm check:docs` as the gate. `--report` exits 0 on findings
-  and adds stale-identifier counts from `util/docsLedger.mjs`. It omits `verified` findings.
+- `util/docsBudget.mjs` implements `pnpm check:docs` over `STRUCTURE.md` and the guides. `checkDocs` fails only on
+  structural and reference integrity rules (`sections`, `hazards`, `unresolved-link`, `missing-path`, `self-link`,
+  `label`, `ownership`, `verified`); `nearTarget` emits non-failing `near` and `over-soft-limit` warnings for all size,
+  item-length, and parenthesis-depth soft limits ([README](README.md#size-limits)). Run plain `pnpm check:docs` as the
+  gate. `--report` exits 0 on findings, omits `verified`, and adds stale-identifier counts from `util/docsLedger.mjs`.
 - For code spans naming repository paths, see `pathChecker` and `pathProblem` in `util/docsBudget.mjs` for brace
   expansion, glob matching, and git-ignored runtime paths. Check identifiers and bare file names with targeted `rg`. The
   link check covers relative `.md` links and local heading anchors.

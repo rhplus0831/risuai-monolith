@@ -50,11 +50,10 @@ See the script headers for usage and exit codes.
   static parser before changing runner config shapes.
 - `readSlowTable` and `compareSlowTable` check [slow-test tables](#slow-tests) against tags. `checkProductImports`
   checks for test imports under `src/`, `server/src/` and `shared/`.
-- Write test options inline with literal tag names. A spread or computed key that can override `tags` prevents the
-  scanner from determining which tier will run the test. Put the explicit `tags` property last.
-- `util/testFileBudgets.json` maps repository-relative POSIX paths to positive integer ceilings for oversized Vitest
-  files. Delete a ceiling when the file disappears or fits the [standard budget](#test-file-size).
-- `pnpm check:tests --report` only prints runner totals, Vitest size bands and budget findings (`formatReport`).
+- Keep explicit `tags` properties as string literals (for example `{ tags: ["slow"] }`) so the scanner can determine
+  which tier runs the test. Shared non-tag option objects and spreads are allowed.
+- `pnpm check:tests` prints non-failing `near` and `over-soft-limit` warnings for oversized Vitest files;
+  `pnpm check:tests --report` prints runner totals, Vitest size bands and advisory size summaries (`formatReport`).
 
 ### Fixtures
 
@@ -165,10 +164,10 @@ overrides it. The runner needs Linux `taskset` from util-linux.
 | Test file sizes       | `pnpm check:tests --report`                           |
 
 - [V1](../../STRUCTURE.md#verification) pairs the area's focused tests with `--changed` (static imports, no whole-suite
-  lock) and `pnpm check:changed` for single-area edits. Run `pnpm check` when TypeScript config or dependencies change,
-  and bare `pnpm --silent test:agent` for cross-layer changes (`shared/`, persistence/sync, boot/routing, test tooling)
-  or before advancing `stage`/`main`. `--force` bypasses replay. `--verbose` includes held stderr. See
-  [Human gate](#human-gate) for direct access.
+  lock) and `pnpm check:changed` for single-area edits and type-only `shared/` changes. Run `pnpm check` when TypeScript
+  config or dependencies change, and bare `pnpm --silent test:agent` for runtime cross-layer changes (`shared/` runtime
+  logic, persistence/sync, boot/routing, test tooling) or before advancing `stage`/`main`. `--force` bypasses replay.
+  `--verbose` includes held stderr. See [Human gate](#human-gate) for direct access.
 - In a fresh worktree with a populated pnpm store, `pnpm install --frozen-lockfile --offline --ignore-scripts` suffices
   for `test:agent`.
 - Before tagging a [slow test](#slow-tests), try a test-specific limit such as `createScriptWorkerPool`'s
@@ -224,17 +223,17 @@ guarded path broken only when a new test (such as a timing, race, cache-reuse, o
 
 ### Test file size
 
-Aim for about 300–1,500 lines per Vitest file. `pnpm check:tests` prints a `near` line for a file over
-`TEST_LINES_TARGET` (1,800) that fits its limit. It fails when a Vitest file exceeds its limit. The default is
-`TEST_LINES_BUDGET` (2,500), and a configured [per-file ceiling](#test-inventory) sets that file's limit. Playwright
-specs contribute to the aggregate line count in `--report`.
+Aim for roughly 300–1,500 lines per Vitest file. `pnpm check:tests` prints non-failing advisory lines — `near` above
+`TEST_LINES_TARGET` (1,800) and `over-soft-limit` above `TEST_LINES_BUDGET` (2,500) — without failing the check.
+Playwright specs contribute to the aggregate line count in `--report`.
 
-- Extend an existing related file before creating one under `TEST_LINES_SMALL` (80) lines. A separate small file fits
-  when its `vi.mock()` setup, environment (`node` or `happy-dom`), or one-sided gate scope (`util/agentTestScope.mjs`)
-  has to differ. `--report` lists the files under 80 lines as advice; their count never fails the check.
-- Split a file near the target by cohesive topic, before it reaches the budget: keep the core and every `slow` case in
-  `<base>.test.ts` and move topics to `<base>.<topic>.test.ts`. A part repeats its environment directive, its hoisted
-  mocks, and the enclosing `describe` titles.
+- Prefer extending a cohesive related test file over scattering tiny files under `TEST_LINES_SMALL` (80) lines, unless
+  the new test needs different `vi.mock()` setup, environment (`node` or `happy-dom`), gate scope
+  (`util/agentTestScope.mjs`), or avoids bloating an already large suite. Both large-file and small-file notices are
+  advisory.
+- Do not derail an implementation fix solely to split an existing large test file; file oversized suites in
+  [found issues](../backlog/found-issues.md) for a separate split when needed. When splitting, keep the core and every
+  `slow` case in `<base>.test.ts` and move cohesive topics to `<base>.<topic>.test.ts`.
 - Put setup and fakes the parts share in a helper in a sibling `tests/` directory (STRUCTURE V7 and V8), such as
   `<base>Harness.ts`. Never import one `*.test.ts` from another. Keep browser and server helpers apart, so that no part
   widens its gate scope.

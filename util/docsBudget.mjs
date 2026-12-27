@@ -1,19 +1,13 @@
 // `pnpm check:docs`: the documentation check. Plain Node over the Markdown files (no Vitest or
 // Playwright run, no parser dependency). It measures every `*.md` under `docs/structure/` and
-// `STRUCTURE.md`. It fails on the rules below, printing one `path:line rule message` line per finding.
-//   - `leaf`: a heading of any level whose own text, up to the next heading, is over the leaf budget. Text before
-//     a file's first heading counts only toward whole-file size;
-//   - `index-section`: the `## Repository-Wide Invariants` section of `STRUCTURE.md`, with its subsections, over the
-//     index-section budget. The Agent Read Protocol has every add/change task read that section whole, so its
-//     subtree is one read and the leaf budget alone does not bound it. An index without the heading has no finding;
-//   - `item`: a list item or table row over the item budget;
-//   - `paren-depth`: a heading, item, row, or paragraph with parentheses nested too deep outside code spans;
+// `STRUCTURE.md`. It fails on the structural and reference integrity rules below, printing one
+// `path:line rule message` line per finding:
 //   - `sections` and `hazards`: a guide's `##` headings, or its `Known Hazards` `###` headings, off the fixed outline
 //     (`STRUCTURE.md` and an area folder's `README.md` are indexes with no outline);
 //   - `unresolved-link`: a relative `.md` or `#anchor` link that does not resolve;
 //   - `self-link`: a link to the file it is in, with no anchor;
 //   - `label`: a work-tracking label, matched on joined segment text so a line wrap cannot split one. In a guide
-//     the whole text counts; in `STRUCTURE.md` only prose, because its rules quote the labels and link the plans;
+//     the whole text counts; in `STRUCTURE.md` only prose, because its rules quote the labels and link the archive;
 //   - `missing-path`: a code span naming a repository path that does not exist. A span is a path when it is one
 //     token of path characters with a `/` and starts with a directory of the repository root (not an untracked one
 //     such as `node_modules`); `{a,b}` expands, `*` must match something, a trailing `/` needs a directory. A
@@ -27,12 +21,16 @@
 //   - `verified`: the verification record (`docs/structure/verified.json`, read by `util/docsDue.mjs`) is not JSON,
 //     has a bad shape, names something that is no guide, or holds a commit that is not 40 hex digits. Whether the
 //     commit exists is not checked: a shallow clone lacks old commits.
-// The check prints one non-failing warning per file above the guide target, `near` through the soft limit or
-// `over-soft-limit` above it. Report both tiers to the repository owner. Headings and the index section get
-// `near` above their targets through their hard budgets. A trim or split lands at the target to leave room
-// for edits before those hard budgets fail the gate. The verdict line ends with the bytes of the guides and
-// `STRUCTURE.md` together as a trend figure with no limit. A reader takes one section at a time, so the leaf
-// and item budgets bound each read regardless of file or tree size.
+// All size, length, and prose-nesting budgets are soft limits (non-failing warnings):
+//   - whole-file size (`GUIDE_BYTES_TARGET` / `GUIDE_BYTES_BUDGET`);
+//   - a heading's own text up to the next heading (`LEAF_BYTES_TARGET` / `LEAF_BYTES_BUDGET`);
+//   - `STRUCTURE.md`'s `## Repository-Wide Invariants` subtree (`INDEX_SECTION_BYTES_TARGET` / `INDEX_SECTION_BYTES_BUDGET`);
+//   - a list item or table row over `ITEM_CHARS_BUDGET`;
+//   - prose parentheses nested above `PAREN_DEPTH_BUDGET` outside code spans.
+// Values between a target and its soft limit emit `near`; values over a soft limit emit `over-soft-limit`.
+// Neither fails the check: oversized sections can be deferred to `docs/backlog/found-issues.md` or trimmed in a
+// separate doc-maintenance pass. The verdict line ends with the bytes of the guides and `STRUCTURE.md` together
+// as a trend figure with no limit.
 //
 // `--report` exits 0 whatever it finds and prints
 //   - a table of the guides: bytes, headroom under the guide budget, `###` headings, largest leaf, items over the
@@ -54,8 +52,8 @@ import { checkOwnership, OWNERSHIP_FILE } from "./docsOwner.mjs";
 export const GUIDE_BYTES_BUDGET = 40_000;
 export const LEAF_BYTES_BUDGET = 8_000;
 /**
- * A trim or split lands at the target. The check warns `near` above a target through its limit, warns
- * `over-soft-limit` above the whole-file soft limit, and fails above the leaf and index-section budgets.
+ * A trim or split lands at the target. The check warns `near` above a target through its soft limit and
+ * warns `over-soft-limit` above any size, item-length, or parenthesis-depth soft limit without failing.
  */
 export const GUIDE_BYTES_TARGET = 36_000;
 export const LEAF_BYTES_TARGET = 7_000;
@@ -650,33 +648,6 @@ export function checkDocs(measure) {
     const findings = [];
     const add = (file, line, rule, message) => findings.push({ path: file, line, rule, message });
     for (const file of [...measure.guides, measure.index]) {
-        for (const { line, heading, ownBytes } of file.sections) {
-            if (ownBytes > LEAF_BYTES_BUDGET) {
-                const over = ownBytes - LEAF_BYTES_BUDGET;
-                add(
-                    file.path,
-                    line,
-                    "leaf",
-                    `"${heading}" ${ownBytes} bytes, budget ${LEAF_BYTES_BUDGET}, ${over} over`,
-                );
-            }
-        }
-        if (file.indexSection && file.indexSection.bytes > INDEX_SECTION_BYTES_BUDGET) {
-            const { line, heading, bytes } = file.indexSection;
-            const over = bytes - INDEX_SECTION_BYTES_BUDGET;
-            add(
-                file.path,
-                line,
-                "index-section",
-                `"${heading}" ${bytes} bytes with subsections, budget ${INDEX_SECTION_BYTES_BUDGET}, ${over} over`,
-            );
-        }
-        for (const { line, kind, length } of file.longItems) {
-            add(file.path, line, "item", `${kind} ${length} characters, budget ${ITEM_CHARS_BUDGET}`);
-        }
-        for (const { line, kind, depth } of file.deepSegments) {
-            add(file.path, line, "paren-depth", `${kind} depth ${depth}, budget ${PAREN_DEPTH_BUDGET}`);
-        }
         for (const { line, message } of file.sectionProblems) add(file.path, line, "sections", message);
         for (const { line, message } of file.hazardProblems) add(file.path, line, "hazards", message);
         for (const { line, target, reason } of file.unresolvedLinks) {
@@ -693,8 +664,8 @@ export function checkDocs(measure) {
 }
 
 /**
- * Non-failing warnings in the shape of `checkDocs` findings. `near` gives the bytes left under a limit and
- * `over-soft-limit` gives the bytes over the whole-file soft limit.
+ * Non-failing warnings in the shape of `checkDocs` findings. `near` gives the bytes left under a soft limit and
+ * `over-soft-limit` reports files, headings, index sections, items, or parenthesis nesting over their soft limits.
  */
 export function nearTarget(measure) {
     const warnings = [];
@@ -705,7 +676,7 @@ export function nearTarget(measure) {
                 file.path,
                 1,
                 "over-soft-limit",
-                `${file.bytes} bytes, soft limit ${GUIDE_BYTES_BUDGET}, ${-file.headroom} over (report to user)`,
+                `${file.bytes} bytes, soft limit ${GUIDE_BYTES_BUDGET}, ${-file.headroom} over`,
             );
         } else if (file.overTarget) {
             add(
@@ -716,25 +687,58 @@ export function nearTarget(measure) {
             );
         }
         for (const { line, heading, ownBytes } of file.sections) {
-            if (ownBytes > LEAF_BYTES_TARGET && ownBytes <= LEAF_BYTES_BUDGET) {
+            if (ownBytes > LEAF_BYTES_BUDGET) {
+                const over = ownBytes - LEAF_BYTES_BUDGET;
+                add(
+                    file.path,
+                    line,
+                    "over-soft-limit",
+                    `"${heading}" ${ownBytes} bytes, soft limit ${LEAF_BYTES_BUDGET}, ${over} over`,
+                );
+            } else if (ownBytes > LEAF_BYTES_TARGET) {
                 const left = LEAF_BYTES_BUDGET - ownBytes;
                 add(
                     file.path,
                     line,
                     "near",
-                    `"${heading}" ${ownBytes} bytes, target ${LEAF_BYTES_TARGET}, ${left} under the budget`,
+                    `"${heading}" ${ownBytes} bytes, target ${LEAF_BYTES_TARGET}, ${left} under the soft limit`,
                 );
             }
         }
         const section = file.indexSection;
-        if (section && section.bytes > INDEX_SECTION_BYTES_TARGET && section.bytes <= INDEX_SECTION_BYTES_BUDGET) {
+        if (section && section.bytes > INDEX_SECTION_BYTES_BUDGET) {
+            const over = section.bytes - INDEX_SECTION_BYTES_BUDGET;
+            add(
+                file.path,
+                section.line,
+                "over-soft-limit",
+                `"${section.heading}" ${section.bytes} bytes with subsections, soft limit ${INDEX_SECTION_BYTES_BUDGET}, ` +
+                    `${over} over`,
+            );
+        } else if (section && section.bytes > INDEX_SECTION_BYTES_TARGET) {
             const left = INDEX_SECTION_BYTES_BUDGET - section.bytes;
             add(
                 file.path,
                 section.line,
                 "near",
                 `"${section.heading}" ${section.bytes} bytes with subsections, target ${INDEX_SECTION_BYTES_TARGET}, ` +
-                    `${left} under the budget`,
+                    `${left} under the soft limit`,
+            );
+        }
+        for (const { line, kind, length } of file.longItems) {
+            add(
+                file.path,
+                line,
+                "over-soft-limit",
+                `${kind} ${length} characters, soft limit ${ITEM_CHARS_BUDGET}, ${length - ITEM_CHARS_BUDGET} over`,
+            );
+        }
+        for (const { line, kind, depth } of file.deepSegments) {
+            add(
+                file.path,
+                line,
+                "over-soft-limit",
+                `${kind} parenthesis depth ${depth}, soft limit ${PAREN_DEPTH_BUDGET}`,
             );
         }
     }

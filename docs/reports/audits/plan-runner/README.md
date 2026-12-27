@@ -1,5 +1,7 @@
 # Plan-Runner Audits
 
+> Historical archive: `docs/plan/` was retired on 2026-12-27. This folder retains the pre-implementation design audits of earlier plans recorded below.
+
 Before the plan-runner skill schedules a plan's slices, a read-only Sol session reads the
 plan against the code and the orchestrator writes its findings here as
 `<plan-basename>-<YYYY-MM-DD>.md`: the plan path, the commit audited, the mode (`full`, or
