@@ -73,9 +73,10 @@ Both use JWT and the authenticated limiter.
 - `POST /api/llm/request` starts a standalone SSE request with an epoch. `POST /api/llm/request/:id/answer` answers a
   callback. See `registerLlmRoutes` in `server/src/routes/llm.ts`, `shared/llm/request.ts` and the
   [server request layer](llm-requests.md#server-request-layer).
-- `POST /api/tokens/count` counts for a `TabTokenScope`. `POST /api/tokens/encode` serves the playground. They share
-  eight slots, taken after auth and before body reads, and require no epoch. See `registerTokenRoutes` in
-  `server/src/routes/tokens.ts` for caps and [tokenizers](tokenizers.md#flows) for cancellation and shared counts.
+- `POST /api/tokens/count` counts for a `TabTokenScope`. `POST /api/tokens/encode` serves the playground.
+  `POST /api/tokens/voyage-count` counts Voyage embedding texts. They share eight slots, taken after auth and before
+  body reads, and require no epoch. See `registerTokenRoutes` in `server/src/routes/tokens.ts` for caps and
+  [tokenizers](tokenizers.md#flows) for cancellation and shared counts.
 
 ## Flows
 

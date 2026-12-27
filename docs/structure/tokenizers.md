@@ -19,10 +19,14 @@
   `createTokenizers` creates the in-thread set used by workers and standalone tools. This set also supports explicit
   `load` for `loadAll.ts`. `LOADERS` points to the file-backed payloads under `server/assets/token` via
   `server/src/prompt/tokenizers/payloads.ts`. The tiktoken loaders use package data.
-- `server/src/prompt/tokenizers/workerHost.ts` `createWorkerTokenizers`, `LONG_TEXT_UNITS`, `LONG_WORKER_IDLE_MS`: the
-  server context's set, which sends each `count` or `encode` to one of two worker threads
-  (`server/src/prompt/tokenizers/worker.ts`, each owning a `createTokenizers` set). An encode answers a `Uint32Array`.
-  `encode` and `count` of the `Tokenizers` type take an optional signal.
+- `server/src/prompt/tokenizers/workerHost.ts` `createWorkerTokenizers`, `WorkerTokenizers`, `LONG_TEXT_UNITS`,
+  `LONG_WORKER_IDLE_MS`: the server context's set, which sends each `count`, `encode`, or internal `countVoyage` call to
+  one of two worker threads (`server/src/prompt/tokenizers/worker.ts`, each owning a `createTokenizers` set plus the
+  lazy Voyage embedding loader). An encode answers a `Uint32Array`. `encode` and `count` of the `Tokenizers` type take
+  an optional signal.
+- `server/src/prompt/tokenizers/voyage.ts` `loadVoyageTokenizer`: loads the vendored Apache-2.0 Voyage embedding
+  tokenizer (`server/assets/token/voyage/tokenizer.json`, see `SOURCE.md`) through `loadWebTokenizer`'s shared queue. It
+  is separate from `TokenizerFamily` and frozen `browser-ids.json`.
 - `server/src/prompt/tokens.ts` `createTokenCounter`, `isTokenizerTextRefusal`, `GOOGLE_COUNT_MAX_CONCURRENT`: the
   server counter; the routes are `server/src/routes/tokens.ts`. `countLocal` is the same choice without any cache and
   without Google's endpoint (a `googleCloud` choice counts with `gemmaSentencePiece`); the streamed reply's output meter
@@ -40,7 +44,8 @@
 
 - `src/ts/tokenizer.ts` captures `tabTokenScope` or `jobTokenScope` and keys it with `tokenScopeKey`. Use `countTokens`
   for text, `countTokensInScope` for a captured scope and `ChatTokenizer` for messages. `countTokensBatchInScope` counts
-  translator history for input hooks (`src/ts/process/inputHooks.ts`).
+  translator history for input hooks (`src/ts/process/inputHooks.ts`). `countVoyageTokens` and `countVoyageTokensBatch`
+  count Voyage embedding batches through `/api/tokens/voyage-count` with a 1,500-entry prefix-keyed LRU.
 - `tokenCountInput` captures CBS expansion and scope synchronously. `tokenizeAccurate` expands and counts. Pass reactive
   inputs to `createTokenCountField` in `src/ts/tokenCountField.ts` because the delayed count runs untracked. See
   [editor token counts](ui-theming.md#editor-token-counts).

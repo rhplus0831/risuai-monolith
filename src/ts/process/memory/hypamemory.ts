@@ -6,11 +6,20 @@ import { auxFetchJson } from "../../network/auxFetch";
 import localforage from "localforage";
 import { globalFetch } from "src/ts/globalApi.svelte";
 import { runEmbedding } from "../transformers";
+import { countVoyageTokensBatch } from "src/ts/tokenizer";
+import {
+    batchByTokenBudget,
+    countEmbeddingTokensBatch,
+    countUtf8Bytes,
+    usesVoyageTokenizer,
+} from "../../../../shared/embeddingBatch.ts";
 import { textHash } from "../../../../shared/textHash.ts";
 import { isContextModel, getContextProvider } from "./contextualEmbedding";
 import {
     type HypaModel,
+    VOYAGE_CONTEXT_MODELS,
     VOYAGE_EMBEDDING_MODELS,
+    isVoyageContextModel,
     isVoyageEmbeddingModel,
     voyageKeyMissing,
 } from "../../../../shared/memory.ts";
@@ -62,8 +71,8 @@ export const localModels = {
  * The Voyage `/v1/embeddings` request for a `VOYAGE_EMBEDDING_MODELS` model (Voyage 4 Large, 4, and
  * 4 Lite), with the stored key added by the server through `auxFetchJson`. `inputType` is `document`
  * for stored texts and `query` for a search; the two give different vectors. The answer has the OpenAI shape
- * (`data[].embedding`). It sends what it is given and counts no tokens: `HypaProcesser.getEmbeds`
- * (including `embedDocuments`) and `HypaProcessorV2`'s API batches pass at most 50 texts.
+ * (`data[].embedding`). `HypaProcesser.getEmbeds` splits arrays by token budget (using the Voyage
+ * tokenizer via the server) and at most 50 texts per request.
  */
 export async function voyageEmbeds(model: string, input: string[] | string, inputType: "query" | "document") {
     if (!auxSecretSet("voyageApiKey")) {
@@ -103,19 +112,17 @@ export class HypaProcesser {
     }
 
     async embedDocuments(texts: string[]): Promise<VectorArray[]> {
-        const subPrompts = chunkArray(texts, 50);
-
-        const embeddings: VectorArray[] = [];
-
-        for (let i = 0; i < subPrompts.length; i += 1) {
-            const input = subPrompts[i];
-
-            const data = await this.getEmbeds(input, "document");
-
-            embeddings.push(...data);
+        if (texts.length === 0) return [];
+        if (Object.keys(localModels.models).includes(this.model)) {
+            const subPrompts = chunkArray(texts, 50);
+            const embeddings: VectorArray[] = [];
+            for (let i = 0; i < subPrompts.length; i += 1) {
+                const data = await this.getEmbeds(subPrompts[i], "document");
+                embeddings.push(...data);
+            }
+            return embeddings;
         }
-
-        return embeddings;
+        return await this.getEmbeds(texts, "document");
     }
 
     /**
@@ -124,17 +131,14 @@ export class HypaProcesser {
      * `runEmbedding`); else `custom` (`hypaCustomSettings`, through `auxFetchJson` when keyed, else
      * `globalFetch`), OpenAI (`auxFetchJson("openai-embeddings")` with the server's stored memory key),
      * or a Voyage `/v1/embeddings` model (`voyageEmbeds`).
+     * API arrays split by token budget (`MAX_EMBEDDING_TOKENS_PER_REQUEST`, Voyage tokenizer for Voyage
+     * models and custom `voyage-*`, UTF-8 bytes otherwise) and at most 50 texts per request.
+     * Contextual browser requests also cap at 50 groups and 50 chunks in `contextualEmbedding.ts` to
+     * stay under `/proxy2`'s 16 MiB response inspection limit while keeping groups intact.
      * A failed answer of the custom, OpenAI, or `/v1/embeddings` branch throws its body's JSON text (a
      * string, not an `Error`); the contextual provider throws an `Error`.
      */
     async getEmbeds(input: string[] | string, inputType: "query" | "document" = "query"): Promise<VectorArray[]> {
-        if (Array.isArray(input) && input.length > 50) {
-            const embeddings: VectorArray[] = [];
-            for (const batch of chunkArray(input, 50)) {
-                embeddings.push(...(await this.getEmbeds(batch, inputType)));
-            }
-            return embeddings;
-        }
         if (isContextModel(this.model)) {
             const provider = getContextProvider(this.model);
             const inputs: string[] = Array.isArray(input) ? input : [input];
@@ -146,11 +150,33 @@ export class HypaProcesser {
             return results.map((group) => group[0]);
         }
         if (Object.keys(localModels.models).includes(this.model)) {
+            if (Array.isArray(input) && input.length > 50) {
+                const embeddings: VectorArray[] = [];
+                for (const batch of chunkArray(input, 50)) {
+                    embeddings.push(...(await this.getEmbeds(batch, inputType)));
+                }
+                return embeddings;
+            }
             const inputs: string[] = Array.isArray(input) ? input : [input];
             // The model choice syncs across devices. Both backends use the same q8 weights.
             const useGPU = localModels.gpuModels.includes(this.model) && "gpu" in navigator && !!navigator.gpu;
             return runEmbedding(inputs, localModels.models[this.model], useGPU ? "webgpu" : "wasm");
         }
+        if (Array.isArray(input) && input.length > 1) {
+            const counts = usesVoyageTokenizer(this.model, settings.secrets.hypaCustomSettings?.model)
+                ? await countEmbeddingTokensBatch(input, (unique) => countVoyageTokensBatch(unique))
+                : input.map(countUtf8Bytes);
+            const batches = batchByTokenBudget(input, counts, 50);
+            const embeddings: VectorArray[] = [];
+            for (const batch of batches) {
+                embeddings.push(...(await this.embedApiBatch(batch, inputType)));
+            }
+            return embeddings;
+        }
+        return await this.embedApiBatch(input, inputType);
+    }
+
+    private async embedApiBatch(input: string[] | string, inputType: "query" | "document"): Promise<VectorArray[]> {
         let gf = null;
         if (this.model === "custom") {
             const target = this.customTarget();
@@ -210,6 +236,7 @@ export class HypaProcesser {
     }
 
     private embeddingSpaceKey() {
+        if (isVoyageContextModel(this.model)) return VOYAGE_CONTEXT_MODELS[this.model].cacheKeySuffix;
         if (this.model !== "custom") return this.model;
         const model = settings.secrets.hypaCustomSettings?.model?.trim();
         const url = new URL(this.customTarget());
@@ -274,7 +301,7 @@ export class HypaProcesser {
                 similarity: sim(query, vector.embedding),
                 index,
             }))
-            .sort((a, b) => (a.similarity > b.similarity ? -1 : 0));
+            .sort((a, b) => b.similarity - a.similarity);
 
         const result: [string, number][] = searches.map((search) => [
             memoryVectors[search.index].content,

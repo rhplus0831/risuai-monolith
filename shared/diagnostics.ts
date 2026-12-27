@@ -470,6 +470,7 @@ export const ROUTE_TEMPLATES = [
     "/api/ooc/answer",
     "/api/tokens/count",
     "/api/tokens/encode",
+    "/api/tokens/voyage-count",
     "/api/request-history",
     "/api/request-history/share",
     "/api/request-history/shares",

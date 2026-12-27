@@ -25,6 +25,10 @@ import { maskSecrets } from "../../../../../shared/llmSecrets.ts";
 vi.mock("src/ts/plugins/plugins.svelte", async () =>
     (await import("src/ts/plugins/tests/pluginsMock")).createPluginLoaderMock(),
 );
+vi.mock("src/ts/tokenizer", () => ({
+    countVoyageTokens: async (text: string) => text.length,
+    countVoyageTokensBatch: async (texts: readonly string[]) => texts.map((text) => text.length),
+}));
 
 const requests = vi.hoisted(() => [] as { input_type: string; input: string[] | string }[]);
 const cacheRead = vi.hoisted(() => vi.fn(async () => null));

@@ -242,13 +242,18 @@ function createLane(name: LaneName, workerData: TokenizerWorkerData, startWorker
     return { call, dispose };
 }
 
+/** Worker-backed tokenizer set with an internal count-only handle for the Voyage embedding tokenizer. */
+export type WorkerTokenizers = Tokenizers & {
+    countVoyage(text: string, signal?: AbortSignal): Promise<number>;
+};
+
 /** Routes each text by length and serializes calls independently on each worker. */
 export function createWorkerTokenizers({
     rootDir,
     latch,
     startWorker = startTokenizerWorker,
     idleTimer = startIdleTimer,
-}: TokenizerWorkerData & { startWorker?: StartWorker; idleTimer?: IdleTimer }): Tokenizers {
+}: TokenizerWorkerData & { startWorker?: StartWorker; idleTimer?: IdleTimer }): WorkerTokenizers {
     const data = { rootDir, latch };
     const ordinary = createLane("ordinary", data, startWorker, idleTimer);
     const long = createLane("long", data, startWorker, idleTimer);
@@ -308,6 +313,7 @@ export function createWorkerTokenizers({
     return {
         count: (family, text, signal) => sharedCall({ op: "count", family, text }, signal),
         encode: (family, text, signal) => sharedCall({ op: "encode", family, text }, signal),
+        countVoyage: (text, signal) => sharedCall({ op: "count", family: "voyage", text }, signal),
         dispose: () => {
             disposed = true;
             return (disposal ??= Promise.all([ordinary.dispose(), long.dispose()]).then(() => {}));

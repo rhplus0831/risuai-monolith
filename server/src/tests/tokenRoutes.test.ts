@@ -21,6 +21,7 @@ import {
     registerTokenRoutes,
     TOKEN_COUNT_PATH,
     TOKEN_ENCODE_PATH,
+    TOKEN_VOYAGE_COUNT_PATH,
 } from "../routes/tokens.ts";
 import type { AppEnv } from "../types.ts";
 import { allowListenerOrigin, createSigner, json } from "./testSupport.ts";
@@ -115,6 +116,7 @@ afterAll(async () => {
 const routes = [
     { name: "count", route: TOKEN_COUNT_PATH, body: { scope: tabScope, texts: [mixed] } },
     { name: "encode", route: TOKEN_ENCODE_PATH, body: { tokenizer: "tik", text: mixed } },
+    { name: "voyage-count", route: TOKEN_VOYAGE_COUNT_PATH, body: { texts: [mixed] } },
 ];
 
 function deferred<T>() {
@@ -330,7 +332,9 @@ describe("token routes", () => {
         const expected =
             name === "count"
                 ? { counts: [browserIds("cl100k_base", "mixed").length] }
-                : { ids: browserIds("cl100k_base", "mixed") };
+                : name === "voyage-count"
+                  ? { counts: [expect.any(Number)] }
+                  : { ids: browserIds("cl100k_base", "mixed") };
         // Multibyte text makes the byte cap distinct from a JavaScript string-length cap.
         // An understated Content-Length must not bypass the received-byte check.
         for (const extraHeaders of [{}, { "content-length": "1" }]) {
@@ -579,6 +583,28 @@ describe("token routes", () => {
         expect(response.status).toBe(200);
         expect(await response.json()).toEqual({ ids: browserIds(family, "mixed") });
     });
+
+    it("voyage-count validates texts, enforces MAX_TOKEN_TEXTS, deduplicates, and counts with the vendored tokenizer", async () => {
+        const invalid = await context.app.request(TOKEN_VOYAGE_COUNT_PATH, json({ texts: [123] }, headers));
+        expect(invalid.status).toBe(400);
+
+        const tooMany = await context.app.request(
+            TOKEN_VOYAGE_COUNT_PATH,
+            json({ texts: Array(MAX_TOKEN_TEXTS + 1).fill("a") }, headers),
+        );
+        expect(tooMany.status).toBe(413);
+
+        const response = await context.app.request(
+            TOKEN_VOYAGE_COUNT_PATH,
+            json({ texts: ["hello world", "", "hello world"] }, headers),
+        );
+        expect(response.status).toBe(200);
+        const body = (await response.json()) as { counts: number[] };
+        expect(body.counts).toHaveLength(3);
+        expect(body.counts[0]).toBeGreaterThan(0);
+        expect(body.counts[1]).toBe(0);
+        expect(body.counts[2]).toBe(body.counts[0]);
+    }, 60_000);
 });
 
 it.each(routes)(

@@ -32,6 +32,7 @@ const MAX_BATCH_TEXT_BYTES = 1024 * 1024;
 // Leave room for cancellable counts and playground encodes under the server's shared limit of eight.
 const MAX_BATCH_REQUESTS = 4;
 const countCache = new LRUMap<string, number>(MAX_CACHE_SIZE);
+const voyageCountCache = new LRUMap<string, number>(MAX_CACHE_SIZE);
 const textEncoder = new TextEncoder();
 
 type PendingCount = {
@@ -312,6 +313,59 @@ export const tokenizerList = [
     ["glm4", "GLM4"],
     ["glm5", "GLM5"],
 ] as const;
+
+function voyageCountCacheKey(text: string): string {
+    // Disjoint prefixes prevent a short literal text from colliding with a SHA-256 digest.
+    if (text.length <= MAX_INLINE_KEY_UNITS) return `t:${text}`;
+    const hash = new Sha256();
+    hash.update(text);
+    return `h:${Buffer.from(hash.digestSync()).toString("hex")}`;
+}
+
+/** Counts unique Voyage embedding tokenizer misses sequentially in bounded chunks with an LRU cache. */
+export async function countVoyageTokensBatch(texts: readonly string[], signal?: AbortSignal): Promise<number[]> {
+    signal?.throwIfAborted();
+    if (texts.length === 0) return [];
+    const counts = new Map<string, number>();
+    const missing: { text: string; cacheKey: string }[] = [];
+    for (const text of new Set(texts)) {
+        const cacheKey = voyageCountCacheKey(text);
+        const cached = voyageCountCache.get(cacheKey);
+        if (cached === undefined) missing.push({ text, cacheKey });
+        else counts.set(text, cached);
+    }
+    for (const chunk of tokenCountChunks(missing)) {
+        signal?.throwIfAborted();
+        const { body, status } = await requestTokenJson(
+            "/api/tokens/voyage-count",
+            { texts: chunk.map((entry) => entry.text) },
+            signal,
+        );
+        signal?.throwIfAborted();
+        if (
+            !body ||
+            typeof body !== "object" ||
+            !("counts" in body) ||
+            !Array.isArray(body.counts) ||
+            body.counts.length !== chunk.length ||
+            !body.counts.every(isTokenNumber)
+        ) {
+            throw new Error(`Malformed Voyage token counts (status ${status})`);
+        }
+        chunk.forEach(({ text, cacheKey }, index) => {
+            const count = (body.counts as number[])[index];
+            voyageCountCache.set(cacheKey, count);
+            counts.set(text, count);
+        });
+    }
+    signal?.throwIfAborted();
+    return texts.map((text) => counts.get(text)!);
+}
+
+/** Counts one text with the server's vendored Voyage embedding tokenizer. */
+export async function countVoyageTokens(text: string, signal?: AbortSignal): Promise<number> {
+    return (await countVoyageTokensBatch([text], signal))[0];
+}
 
 /** Requests playground token ids from `/api/tokens/encode`; failed requests or malformed id arrays reject. */
 export async function encodeWithTokenizer(

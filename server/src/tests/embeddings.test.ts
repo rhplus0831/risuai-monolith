@@ -118,11 +118,13 @@ function env(options: {
     db?: Partial<EmbeddingEnv["db"]>;
     supaMemoryKey?: string;
     signal?: AbortSignal;
+    countVoyageTokens?: (text: string, signal?: AbortSignal) => Promise<number>;
 }): EmbeddingEnv {
     const service = createEmbeddings({
         cache: options.cache ?? cache(),
         transformers: options.transformers ?? fakeTransformers(),
         fetchImpl: options.fetch ?? fakeFetch({ calls: [] }),
+        countVoyageTokens: options.countVoyageTokens,
     });
     return service.forJob({
         db: {
@@ -397,13 +399,20 @@ describe("HypaProcesser over the providers", () => {
         expect(vectors).toEqual(groups.map((group) => group.map((chunk) => [Number(chunk)])));
     });
 
-    it("calls Voyage Context 4 under its own model id and key suffix", async () => {
+    it("calls Voyage Context 4 under its own model id, 2048-dim options, and key suffix", async () => {
         const calls: Call[] = [];
         const e = env({ fetch: fakeFetch({ calls }), db: { hypaModel: "voyageContext4" } });
         await new HypaProcesser(e).addText(["a"]);
         expect(calls[0].url).toBe("https://api.voyageai.com/v1/contextualizedembeddings");
-        expect(calls[0].body).toEqual({ model: "voyage-context-4", inputs: [["a"]], input_type: "document" });
-        expect(e.cache.get("a|voyageContext4")).toEqual(vector("a"));
+        expect(calls[0].body).toEqual({
+            model: "voyage-context-4",
+            inputs: [["a"]],
+            input_type: "document",
+            output_dimension: 2048,
+            output_dtype: "float",
+        });
+        expect(e.cache.get("a|voyageContext4|dim:2048")).toEqual(vector("a"));
+        expect(e.cache.get("a|voyageContext4")).toBeNull();
         const keyless = env({ fetch: fakeFetch({ calls }), db: { hypaModel: "voyageContext4", voyageApiKey: "" } });
         await expect(new HypaProcesser(keyless).addText(["c"])).rejects.toThrow(
             "Voyage Context 4 requires a Voyage API Key",
@@ -1540,13 +1549,25 @@ describe("HypaProcessorV2", () => {
         const e = env({ cache: shared, fetch: fakeFetch({ calls }), db: { hypaModel: "voyageContext4" } });
         const processor = new HypaProcessorV2<Meta>(e);
         await processor.addTexts([{ id: "d1", content: "same text" }]);
-        expect(calls[0].body).toEqual({ model: "voyage-context-4", inputs: [["same text"]], input_type: "document" });
-        expect(shared.get("same text|voyageContext4|voyageContext4|chunk-cache-v2|index:0")).toEqual(
+        expect(calls[0].body).toEqual({
+            model: "voyage-context-4",
+            inputs: [["same text"]],
+            input_type: "document",
+            output_dimension: 2048,
+            output_dtype: "float",
+        });
+        expect(shared.get("same text|voyageContext4|voyageContext4|dim:2048|chunk-cache-v2|index:0")).toEqual(
             vector("same text"),
         );
         await processor.similaritySearchScoredBatch(["same text"]);
-        expect(calls[1].body).toEqual({ inputs: [["same text"]], model: "voyage-context-4", input_type: "query" });
-        expect(shared.get("same text|voyageContext4|voyageContext4|query")).toEqual(vector("same text"));
+        expect(calls[1].body).toEqual({
+            inputs: [["same text"]],
+            model: "voyage-context-4",
+            input_type: "query",
+            output_dimension: 2048,
+            output_dtype: "float",
+        });
+        expect(shared.get("same text|voyageContext4|voyageContext4|dim:2048|query")).toEqual(vector("same text"));
         // Query first, in a fresh cache: the document is still asked for.
         const queryFirst = env({ fetch: fakeFetch({ calls }), db: { hypaModel: "voyageContext4" } });
         const other = new HypaProcessorV2<Meta>(queryFirst);
@@ -2031,4 +2052,107 @@ describe("service-wide cold embedding flights", () => {
         await pending;
         expect([keyA, keyB].map((key) => h.shared.get(key))).toEqual([vector("a"), vector("b")]);
     });
+});
+
+describe("embedding sorting and token-budget batching", () => {
+    it("sorts HypaProcesser similarities strictly descending with subtraction", () => {
+        const e = env({ db: { hypaModel: "voyageContext4" } });
+        const processor = new HypaProcesser(e);
+        processor.vectors = [
+            { content: "a", embedding: [2] },
+            { content: "b", embedding: [10] },
+            { content: "c", embedding: [-5] },
+            { content: "d", embedding: [10] },
+            { content: "e", embedding: [6] },
+        ];
+        expect(processor.similaritySearchVectorWithScore([1])).toEqual([
+            ["b", 10],
+            ["d", 10],
+            ["e", 6],
+            ["a", 2],
+            ["c", -5],
+        ]);
+    });
+
+    it("splits HypaProcesser and HypaProcessorV2 requests by token budget across Voyage, custom voyage-*, and OpenAI", async () => {
+        const countsByText: Record<string, number> = {
+            a: 60_000,
+            b: 60_000,
+            c: 10_000,
+            huge: 150_000,
+        };
+        const counted: string[] = [];
+        const calls: Call[] = [];
+        const countVoyageTokens = async (text: string) => {
+            counted.push(text);
+            return countsByText[text] ?? 1;
+        };
+
+        // Voyage regular embeddings in HypaProcesser (including oversized item alone).
+        const voyageEnv = env({ fetch: fakeFetch({ calls }), db: { hypaModel: "voyage4" }, countVoyageTokens });
+        await new HypaProcesser(voyageEnv).addText(["huge", "a", "b", "c"]);
+        expect(calls.map((call) => call.body.input)).toEqual([["huge"], ["a"], ["b", "c"]]);
+
+        // Custom model starting with voyage-* uses the Voyage tokenizer.
+        calls.length = 0;
+        counted.length = 0;
+        const customVoyageEnv = env({
+            fetch: fakeFetch({ calls }),
+            db: {
+                hypaModel: "custom",
+                hypaCustomSettings: { url: "http://embed.test/v1/", key: ` ${CUSTOM_KEY} `, model: " Voyage-3-Large " },
+            },
+            countVoyageTokens,
+        });
+        await new HypaProcesser(customVoyageEnv).embedDocuments(["a", "b", "c"]);
+        expect(calls.map((call) => call.body.input)).toEqual([["a"], ["b", "c"]]);
+        expect(counted).toEqual(["a", "b", "c"]);
+
+        // Non-Voyage OpenAI uses UTF-8 byte lengths instead of the Voyage tokenizer.
+        calls.length = 0;
+        counted.length = 0;
+        const openAiEnv = env({ fetch: fakeFetch({ calls }), db: { hypaModel: "openai3small" }, countVoyageTokens });
+        const longA = "x".repeat(70_000);
+        const longB = "y".repeat(70_000);
+        await new HypaProcesser(openAiEnv).embedDocuments([longA, longB, "short"]);
+        expect(calls.map((call) => call.body.input)).toEqual([[longA], [longB, "short"]]);
+        expect(counted).toEqual([]);
+
+        // HypaProcessorV2 splits both regular API items and contextual groups before rate limiting.
+        calls.length = 0;
+        const v2VoyageEnv = env({ fetch: fakeFetch({ calls }), db: { hypaModel: "voyage4" }, countVoyageTokens });
+        await new HypaProcessorV2<{ group: string }>(v2VoyageEnv).addTexts([
+            { id: "1", content: "a" },
+            { id: "2", content: "b" },
+            { id: "3", content: "c" },
+        ]);
+        expect(calls.map((call) => call.body.input)).toEqual([["a"], ["b", "c"]]);
+
+        calls.length = 0;
+        const v2CtxEnv = env({ fetch: fakeFetch({ calls }), db: { hypaModel: "voyageContext4" }, countVoyageTokens });
+        const g1 = { group: "1" };
+        const g2 = { group: "2" };
+        const g3 = { group: "3" };
+        await new HypaProcessorV2<{ group: string }>(v2CtxEnv).addTexts([
+            { id: "1", content: "a", metadata: g1 },
+            { id: "2", content: "b", metadata: g2 },
+            { id: "3", content: "c", metadata: g3 },
+        ]);
+        expect(calls.map((call) => call.body.inputs)).toEqual([[["a"]], [["b"], ["c"]]]);
+        expect(calls[0].body).toMatchObject({ output_dimension: 2048, output_dtype: "float" });
+    });
+
+    it("loads and counts with the vendored Voyage tokenizer payload via worker tokenizers", async () => {
+        const { createWorkerTokenizers } = await import("../prompt/tokenizers/workerHost.ts");
+        const repoRoot = path.resolve(import.meta.dirname, "../../..");
+        const tokenizers = createWorkerTokenizers({ rootDir: repoRoot });
+        try {
+            const empty = await tokenizers.countVoyage("");
+            const hello = await tokenizers.countVoyage("hello world");
+            expect(empty).toBe(0);
+            expect(hello).toBeGreaterThan(0);
+        } finally {
+            await tokenizers.dispose();
+        }
+    }, 60_000);
 });

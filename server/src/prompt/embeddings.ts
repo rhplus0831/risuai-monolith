@@ -1,7 +1,16 @@
 import os from "node:os";
 import { createHash } from "node:crypto";
+import { LRUMap } from "mnemonist";
 import type { Database } from "../../../shared/database.ts";
 import { customEmbeddingRoute } from "../../../shared/auxTargets.ts";
+import {
+    batchByTokenBudget,
+    batchContextualGroupsByBudget,
+    countEmbeddingTokensBatch,
+    countUtf8Bytes,
+    MAX_EMBEDDING_TOKENS_PER_REQUEST,
+    usesVoyageTokenizer,
+} from "../../../shared/embeddingBatch.ts";
 import { SECRET_QUERY_FIELDS } from "../../../shared/logRedaction.ts";
 import { textHash } from "../../../shared/textHash.ts";
 import {
@@ -10,6 +19,7 @@ import {
     VOYAGE_EMBEDDING_MODELS,
     isVoyageContextModel,
     isVoyageEmbeddingModel,
+    voyageContextOutputOptions,
     voyageKeyMissing,
 } from "../../../shared/memory.ts";
 import { type BatchResult, TaskCanceledError, TaskRateLimiter } from "../../../shared/taskRateLimiter.ts";
@@ -88,6 +98,8 @@ export type EmbeddingEnv = {
     flights?: EmbeddingFlights;
     /** Winning asset indexes by digest of the vector generation, embedding space, ordered names and query. */
     assetMatches?: ReturnType<typeof createStringCache>;
+    /** Optional Voyage embedding tokenizer counter; omitted callers fall back to UTF-8 byte lengths. */
+    countVoyageTokens?: (text: string, signal?: AbortSignal) => Promise<number>;
     signal: AbortSignal;
     fetchImpl: typeof fetch;
     /** Removes the embedding keys from a text. */
@@ -111,9 +123,11 @@ export function createEmbeddings(options: {
     cache: VectorCache;
     transformers: TransformersService;
     fetchImpl?: typeof fetch;
+    countVoyageTokens?: (text: string, signal?: AbortSignal) => Promise<number>;
 }): EmbeddingsService {
     const flights: EmbeddingFlights = new Map();
     const assetMatches = createStringCache({ maxBytes: 1024 ** 2 });
+    const voyageTokenCounts = new LRUMap<string, number>(1500);
     return {
         forJob({ db, supaMemoryKey, signal }) {
             // A value of whitespace only is no credential (no request sends it), and as a secret it would
@@ -130,6 +144,18 @@ export function createEmbeddings(options: {
                 generation: options.cache.generation(),
                 flights,
                 assetMatches,
+                countVoyageTokens: options.countVoyageTokens
+                    ? async (text, countSignal = signal) => {
+                          const key =
+                              text.length <= 512 ? `t:${text}` : `h:${createHash("sha256").update(text).digest("hex")}`;
+                          const cached = voyageTokenCounts.get(key);
+                          if (cached !== undefined) return cached;
+                          const count = await options.countVoyageTokens!(text, countSignal);
+                          countSignal.throwIfAborted();
+                          voyageTokenCounts.set(key, count);
+                          return count;
+                      }
+                    : undefined,
                 transformers: {
                     ...options.transformers,
                     async runEmbedding(texts, model, signal = env.signal, kind = "query") {
@@ -612,30 +638,59 @@ const VOYAGE_API_URL = "https://api.voyageai.com/v1/contextualizedembeddings";
 const MAX_CHUNKS_PER_REQUEST = 16000;
 const MAX_INPUTS_PER_REQUEST = 1000;
 
-function batchContextualGroups<T>(groups: T[][]): T[][][] {
-    const batches: T[][][] = [];
-    let currentBatch: T[][] = [];
-    let currentChunkCount = 0;
+function countTextsForModel(
+    env: EmbeddingEnv,
+    model: HypaModel,
+    customModelName: string | undefined,
+    texts: readonly string[],
+): number[] | Promise<number[]> {
+    checkAborted(env);
+    if (texts.length === 0) return [];
+    if (usesVoyageTokenizer(model, customModelName) && env.countVoyageTokens) {
+        return countEmbeddingTokensBatch(texts, async (unique) => {
+            const counts: number[] = [];
+            for (const text of unique) {
+                checkAborted(env);
+                counts.push(await env.countVoyageTokens!(text, env.signal));
+                checkAborted(env);
+            }
+            return counts;
+        });
+    }
+    return texts.map(countUtf8Bytes);
+}
 
-    for (const group of groups) {
-        if (
-            currentBatch.length > 0 &&
-            (currentBatch.length + 1 > MAX_INPUTS_PER_REQUEST ||
-                currentChunkCount + group.length > MAX_CHUNKS_PER_REQUEST)
-        ) {
-            batches.push(currentBatch);
-            currentBatch = [];
-            currentChunkCount = 0;
+function sumGroupCounts(groups: readonly (readonly string[])[], flatCounts: readonly number[]): number[] {
+    let offset = 0;
+    return groups.map((group) => {
+        let sum = 0;
+        for (let i = 0; i < group.length; i++) {
+            sum += flatCounts[offset++];
         }
-        currentBatch.push(group);
-        currentChunkCount += group.length;
-    }
+        return sum;
+    });
+}
 
-    if (currentBatch.length > 0) {
-        batches.push(currentBatch);
-    }
+function countGroupTokens(
+    env: EmbeddingEnv,
+    model: string,
+    groups: readonly (readonly string[])[],
+): number[] | Promise<number[]> {
+    if (groups.length <= 1) return groups.map(() => 0);
+    const flatCounts = countTextsForModel(env, model as HypaModel, undefined, groups.flat());
+    return Array.isArray(flatCounts)
+        ? sumGroupCounts(groups, flatCounts)
+        : flatCounts.then((counts) => sumGroupCounts(groups, counts));
+}
 
-    return batches;
+function batchContextualGroups<T>(groups: T[][], groupTokenCounts: readonly number[]): T[][][] {
+    return batchContextualGroupsByBudget(
+        groups,
+        groupTokenCounts,
+        MAX_INPUTS_PER_REQUEST,
+        MAX_CHUNKS_PER_REQUEST,
+        MAX_EMBEDDING_TOKENS_PER_REQUEST,
+    );
 }
 
 class VoyageContextProvider implements ContextualEmbeddingProvider {
@@ -660,7 +715,13 @@ class VoyageContextProvider implements ContextualEmbeddingProvider {
 
     async embedDocumentGroups(groups: string[][]): Promise<VectorArray[][]> {
         const apiKey = this.getApiKey();
-        const batches = batchContextualGroups(groups);
+        if (groups.length === 0) return [];
+        const groupCountsOrPromise = countGroupTokens(this.env, this.model, groups);
+        const groupTokenCounts = Array.isArray(groupCountsOrPromise)
+            ? groupCountsOrPromise
+            : await groupCountsOrPromise;
+        const batches = batchContextualGroups(groups, groupTokenCounts);
+        const outputOptions = voyageContextOutputOptions(this.model);
         const allResults: VectorArray[][] = new Array(groups.length);
 
         let groupOffset = 0;
@@ -670,7 +731,7 @@ class VoyageContextProvider implements ContextualEmbeddingProvider {
                 "voyage-context",
                 VOYAGE_API_URL,
                 "Bearer " + apiKey,
-                { model: this.modelId, inputs: batch, input_type: "document" },
+                { model: this.modelId, inputs: batch, input_type: "document", ...outputOptions },
                 "inputs",
                 "contextual-document",
                 batch,
@@ -707,34 +768,50 @@ class VoyageContextProvider implements ContextualEmbeddingProvider {
 
     async embedQueries(queries: string[]): Promise<VectorArray[]> {
         const apiKey = this.getApiKey();
-        const results = await httpEmbeddingElements(
-            this.env,
-            "voyage-context",
-            VOYAGE_API_URL,
-            "Bearer " + apiKey,
-            { inputs: queries.map((text) => [text]), model: this.modelId, input_type: "query" },
-            "inputs",
-            "query",
-            queries,
-            (inputs) => inputs.map((text) => [text]),
-            (data, inputs) => {
-                if (!data?.data) throw new Error(errorText(data));
-                const vectors = Array.isArray(data.data)
-                    ? data.data.map((group: { data: { embedding: VectorArray }[] }) => group?.data?.[0]?.embedding)
-                    : null;
-                return checkVectors<VectorArray>(vectors, inputs.length).map((vector) => [vector]);
-            },
-        );
-        checkAborted(this.env);
-        return checkVectors(
-            results.map((group) => group[0]),
-            queries.length,
-        );
+        if (queries.length === 0) return [];
+        let batches: string[][];
+        if (queries.length > 1) {
+            const countsOrPromise = countTextsForModel(this.env, this.model as HypaModel, undefined, queries);
+            const counts = Array.isArray(countsOrPromise) ? countsOrPromise : await countsOrPromise;
+            batches = batchByTokenBudget(queries, counts, MAX_INPUTS_PER_REQUEST);
+        } else {
+            batches = [queries];
+        }
+        const outputOptions = voyageContextOutputOptions(this.model);
+        const allResults: VectorArray[] = [];
+        for (const batch of batches) {
+            const results = await httpEmbeddingElements(
+                this.env,
+                "voyage-context",
+                VOYAGE_API_URL,
+                "Bearer " + apiKey,
+                { inputs: batch.map((text) => [text]), model: this.modelId, input_type: "query", ...outputOptions },
+                "inputs",
+                "query",
+                batch,
+                (inputs) => inputs.map((text) => [text]),
+                (data, inputs) => {
+                    if (!data?.data) throw new Error(errorText(data));
+                    const vectors = Array.isArray(data.data)
+                        ? data.data.map((group: { data: { embedding: VectorArray }[] }) => group?.data?.[0]?.embedding)
+                        : null;
+                    return checkVectors<VectorArray>(vectors, inputs.length).map((vector) => [vector]);
+                },
+            );
+            checkAborted(this.env);
+            allResults.push(
+                ...checkVectors(
+                    results.map((group) => group[0]),
+                    batch.length,
+                ),
+            );
+        }
+        return allResults;
     }
 
     getCacheKeySuffix(contextTexts?: string[]): string {
         const ctxPart = contextTexts && contextTexts.length > 1 ? `|ctx:${contextHash(contextTexts)}` : "";
-        return `|${this.model}${ctxPart}`;
+        return `|${VOYAGE_CONTEXT_MODELS[this.model].cacheKeySuffix}${ctxPart}`;
     }
 }
 
@@ -751,6 +828,7 @@ export function embeddingSpaceKey(
     model: HypaModel = env.db.hypaModel || "MiniLM",
     customEmbeddingUrl = env.db.hypaCustomSettings?.url?.trim() || "",
 ): string {
+    if (isVoyageContextModel(model)) return VOYAGE_CONTEXT_MODELS[model].cacheKeySuffix;
     if (model !== "custom") return model;
     const customModel = env.db.hypaCustomSettings?.model?.trim();
     const suffix = customModel ? `-${customModel}` : "";
@@ -805,7 +883,8 @@ async function openAIEmbeds(
 
 /**
  * Voyage `/v1/embeddings` has different document and query vectors, cached separately. Both
- * processors send at most 50 texts per call; sharing can only shrink that physical batch.
+ * processors cap batches at 50 texts and `MAX_EMBEDDING_TOKENS_PER_REQUEST` tokens (unless one text
+ * exceeds the budget); sharing can only shrink that physical batch.
  */
 async function voyageEmbeds(
     env: EmbeddingEnv,
@@ -852,29 +931,20 @@ export class HypaProcesser {
     }
 
     async embedDocuments(texts: string[]): Promise<VectorArray[]> {
-        const subPrompts = chunkArray(texts, 50);
-
-        const embeddings: VectorArray[] = [];
-
-        for (let i = 0; i < subPrompts.length; i += 1) {
-            const input = subPrompts[i];
-
-            const data = await this.getEmbeds(input, "document");
-
-            embeddings.push(...data);
-        }
-
-        return embeddings;
-    }
-
-    async getEmbeds(input: string[] | string, inputType: "query" | "document" = "query"): Promise<VectorArray[]> {
-        if (Array.isArray(input) && input.length > 50) {
+        if (texts.length === 0) return [];
+        if (Object.keys(localModels.models).includes(this.model)) {
+            const subPrompts = chunkArray(texts, 50);
             const embeddings: VectorArray[] = [];
-            for (const batch of chunkArray(input, 50)) {
-                embeddings.push(...(await this.getEmbeds(batch, inputType)));
+            for (let i = 0; i < subPrompts.length; i += 1) {
+                const data = await this.getEmbeds(subPrompts[i], "document");
+                embeddings.push(...data);
             }
             return embeddings;
         }
+        return await this.getEmbeds(texts, "document");
+    }
+
+    async getEmbeds(input: string[] | string, inputType: "query" | "document" = "query"): Promise<VectorArray[]> {
         if (isContextModel(this.model)) {
             const provider = getContextProvider(this.env, this.model)!;
             const inputs: string[] = Array.isArray(input) ? input : [input];
@@ -889,9 +959,35 @@ export class HypaProcesser {
             );
         }
         if (Object.keys(localModels.models).includes(this.model)) {
+            if (Array.isArray(input) && input.length > 50) {
+                const embeddings: VectorArray[] = [];
+                for (const batch of chunkArray(input, 50)) {
+                    embeddings.push(...(await this.getEmbeds(batch, inputType)));
+                }
+                return embeddings;
+            }
             const inputs: string[] = Array.isArray(input) ? input : [input];
             return await localEmbeds(this.env, this.model, inputs, inputType);
         }
+        if (Array.isArray(input) && input.length > 1) {
+            const countsOrPromise = countTextsForModel(
+                this.env,
+                this.model,
+                this.env.db.hypaCustomSettings?.model,
+                input,
+            );
+            const counts = Array.isArray(countsOrPromise) ? countsOrPromise : await countsOrPromise;
+            const batches = batchByTokenBudget(input, counts, 50);
+            const embeddings: VectorArray[] = [];
+            for (const batch of batches) {
+                embeddings.push(...(await this.embedApiBatch(batch, inputType)));
+            }
+            return embeddings;
+        }
+        return await this.embedApiBatch(input, inputType);
+    }
+
+    private async embedApiBatch(input: string[] | string, inputType: "query" | "document"): Promise<VectorArray[]> {
         if (this.model === "custom") {
             return customEmbeds(this.env, this.customEmbeddingUrl, input, inputType);
         }
@@ -1004,13 +1100,12 @@ export class HypaProcesser {
         checkAborted(this.env);
         const memoryVectors = this.vectors;
         const sim = similarity;
-        // The client's comparator, kept as it is (it returns 0 where a comparator returns 1).
         const searches = memoryVectors
             .map((vector, index) => ({
                 similarity: sim(query, vector.embedding),
                 index,
             }))
-            .sort((a, b) => (a.similarity > b.similarity ? -1 : 0));
+            .sort((a, b) => b.similarity - a.similarity);
 
         const result: [string, number][] = searches.map((search) => [
             memoryVectors[search.index].content,
@@ -1202,7 +1297,15 @@ export class HypaProcessorV2<TMetadata> {
             }
 
             if (groupsToEmbed.length > 0) {
-                const batches = batchContextualGroups(groupsToEmbed);
+                const groupCountsOrPromise = countGroupTokens(
+                    this.env,
+                    this.options.model,
+                    groupsToEmbed.map((group) => group.map((item) => item.content)),
+                );
+                const groupTokenCounts = Array.isArray(groupCountsOrPromise)
+                    ? groupCountsOrPromise
+                    : await groupCountsOrPromise;
+                const batches = batchContextualGroups(groupsToEmbed, groupTokenCounts);
                 const embeddingTasks = batches.map((batch) => async () => {
                     checkAborted(this.env);
                     // Another job may have warmed these groups while this task waited for its slot.
@@ -1307,8 +1410,23 @@ export class HypaProcessorV2<TMetadata> {
             return ebdTexts.map((item) => resultMap.get(item.id)!);
         }
 
-        const chunks = this.chunkArray([...misses.keys()], this.getOptimalChunkSize());
+        const missKeys = [...misses.keys()];
         const contentsOf = (keys: string[]) => keys.map((key) => misses.get(key)![0].content);
+        let chunks: string[][];
+        if (this.isLocalModel()) {
+            chunks = this.chunkArray(missKeys, this.getOptimalChunkSize());
+        } else if (missKeys.length > 1) {
+            const countsOrPromise = countTextsForModel(
+                this.env,
+                this.options.model,
+                this.env.db.hypaCustomSettings?.model,
+                contentsOf(missKeys),
+            );
+            const counts = Array.isArray(countsOrPromise) ? countsOrPromise : await countsOrPromise;
+            chunks = batchByTokenBudget(missKeys, counts, this.getOptimalChunkSize());
+        } else {
+            chunks = [missKeys];
+        }
         const storeResults = (keys: string[], embeddings: EmbeddingVector[]) => {
             embeddings.forEach((embedding, index) => {
                 const key = keys[index];
@@ -1421,11 +1539,14 @@ export class HypaProcessorV2<TMetadata> {
         inputType: "query" | "document" = "document",
         chunkIndex?: number,
     ): string {
-        const space = embeddingSpaceKey(this.env, this.options.model, this.options.customEmbeddingUrl);
-
         const ctxProvider = isContextModel(this.options.model)
             ? getContextProvider(this.env, this.options.model)
             : null;
+        // Contextual suffixes carry the model and any dimension tag (e.g. `|voyageContext4|dim:2048`),
+        // so keep the prefix at the bare model name to avoid repeating `|dim:2048`.
+        const space = ctxProvider
+            ? this.options.model
+            : embeddingSpaceKey(this.env, this.options.model, this.options.customEmbeddingUrl);
         const ctxSuffix = ctxProvider ? ctxProvider.getCacheKeySuffix(contextTexts) : "";
 
         const querySuffix =

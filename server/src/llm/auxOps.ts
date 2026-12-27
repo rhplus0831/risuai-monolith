@@ -407,8 +407,8 @@ export const AUX_OPS: Record<AuxOpName, AuxOp> = {
         secret: (s) => s.secrets.voyageApiKey,
         inject: { header: "authorization", prefix: "Bearer " },
     },
-    // Body: grouped text JSON, normally <=1,000 groups/16,000 chunks; an oversized group stays whole
-    // (src/ts/process/memory/contextualEmbedding.ts, batchGroups). No byte maximum recorded by the caller.
+    // Body: grouped text JSON, normally <=50 groups/50 chunks/110,000 tokens; an oversized group stays whole
+    // (src/ts/process/memory/contextualEmbedding.ts, embedDocumentGroups). No byte maximum recorded by the caller.
     "voyage-contextual-embeddings": {
         response: "json",
         origin: "https://api.voyageai.com",

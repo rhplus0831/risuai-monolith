@@ -1,6 +1,8 @@
 import { on } from "node:events";
 import { parentPort, workerData } from "node:worker_threads";
 import { createTokenizers, type TokenizerFamily } from "./index.ts";
+import { loadVoyageTokenizer } from "./voyage.ts";
+import type { WebTokenizer } from "./webTokenizers.ts";
 
 /**
  * Owns one tokenizer set and handles each `{ id, op, family, text }` call in turn.
@@ -15,7 +17,8 @@ export type TokenizerWorkerData = {
     latch?: Int32Array;
 };
 
-export type TokenizerRequest = { family: TokenizerFamily; op: "count" | "encode"; text: string };
+export type WorkerTokenizerFamily = TokenizerFamily | "voyage";
+export type TokenizerRequest = { family: WorkerTokenizerFamily; op: "count" | "encode"; text: string };
 export type TokenizerWorkerCall = TokenizerRequest & { id: number };
 export type TokenizerWorkerMessage =
     { type: "held"; id: number } | { id: number; value: number | Uint32Array } | { id: number; error: string };
@@ -23,6 +26,14 @@ export type TokenizerWorkerMessage =
 const port = parentPort!;
 const { rootDir, latch } = workerData as TokenizerWorkerData;
 const tokenizers = createTokenizers({ rootDir });
+let voyagePromise: Promise<WebTokenizer> | null = null;
+function loadVoyage(): Promise<WebTokenizer> {
+    voyagePromise ??= loadVoyageTokenizer(rootDir).catch((error: unknown) => {
+        voyagePromise = null;
+        throw error;
+    });
+    return voyagePromise;
+}
 const post = (message: TokenizerWorkerMessage, transfer?: ArrayBuffer[]) => port.postMessage(message, transfer);
 
 async function answer(call: TokenizerWorkerCall): Promise<void> {
@@ -34,6 +45,14 @@ async function answer(call: TokenizerWorkerCall): Promise<void> {
         }
     }
     try {
+        if (family === "voyage") {
+            if (call.op !== "count") {
+                throw new Error("Voyage tokenizer supports count only");
+            }
+            const voyage = await loadVoyage();
+            post({ id, value: voyage.encode(call.text).length });
+            return;
+        }
         switch (call.op) {
             case "count":
                 post({ id, value: await tokenizers.count(family, call.text) });

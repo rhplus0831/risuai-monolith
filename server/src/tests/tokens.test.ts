@@ -6,7 +6,12 @@ import path from "node:path";
 import { Tiktoken } from "@dqbd/tiktoken";
 import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { tokenCountCacheKey } from "../data/tokenCountCache.ts";
-import { createWorkerTokenizers, LONG_TEXT_UNITS, type TokenizerWorkerPort } from "../prompt/tokenizers/workerHost.ts";
+import {
+    createWorkerTokenizers,
+    LONG_TEXT_UNITS,
+    type TokenizerWorkerPort,
+    type WorkerTokenizers,
+} from "../prompt/tokenizers/workerHost.ts";
 import type { TokenizerWorkerCall } from "../prompt/tokenizers/worker.ts";
 import {
     createTokenizers,
@@ -1259,8 +1264,9 @@ it("varies token encode responses on Accept-Encoding and preserves no-store", as
     const worker = vi.spyOn(tokenizerWorkers, "createWorkerTokenizers").mockReturnValue({
         encode: async () => Uint32Array.of(7, 11, 13),
         count: async () => 3,
+        countVoyage: async () => 0,
         dispose: async () => {},
-    } satisfies Tokenizers);
+    } satisfies WorkerTokenizers);
     onTestFinished(() => worker.mockRestore());
     const client = await createResourceTestClient();
     onTestFinished(client.close);

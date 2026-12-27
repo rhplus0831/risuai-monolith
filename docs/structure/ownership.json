@@ -682,7 +682,7 @@
     { "match": "src/lib/Others/StructuredMemory/**", "guide": "structured-memory" },
     { "match": "src/lib/Setting/Pages/StructuredMemoryPrompts.svelte", "guide": "structured-memory" },
     {
-      "match": "src/ts/process/memory/{hypamemory,contextualEmbedding,embeddingAuxCredentials.test}.ts",
+      "match": "src/ts/process/memory/{hypamemory,contextualEmbedding,contextualEmbedding.test,embeddingAuxCredentials.test}.ts",
       "guide": "embeddings"
     },
     { "match": "src/ts/process/memory/**", "guide": "memory" },
@@ -702,6 +702,10 @@
       "guide": "embeddings",
       "shared": true,
       "part": "HypaModel and the Voyage model tables"
+    },
+    {
+      "match": "shared/embeddingBatch{,.test}.ts",
+      "guide": "embeddings"
     },
     { "match": "shared/{chatMemory,taskRateLimiter,hypaV3Presets,legacyHypa}.ts", "guide": "memory" },
     { "match": "src/ts/process/transformers{,.test}.ts", "guide": "embeddings" },

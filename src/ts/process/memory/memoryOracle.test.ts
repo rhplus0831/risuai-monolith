@@ -63,7 +63,11 @@ vi.mock("src/ts/stores.svelte", async () => {
         hypaV3ProgressStore: { ...stores.hypaV3ProgressStore, set: (payload) => current.progress(payload) },
     });
 });
-vi.mock("src/ts/tokenizer", () => ({ tokenize: async (text: string) => countTokens(text) }));
+vi.mock("src/ts/tokenizer", () => ({
+    tokenize: async (text: string) => countTokens(text),
+    countVoyageTokens: async (text: string) => countTokens(text),
+    countVoyageTokensBatch: async (texts: readonly string[]) => texts.map((text) => countTokens(text)),
+}));
 vi.mock("src/ts/process/transformers", () => ({
     runEmbedding: (texts: string[], model: string) => current.embed(texts, model),
 }));
@@ -678,22 +682,28 @@ describe("the tab's Voyage embedding processors", () => {
             "query",
         ]);
         expect([...world.log.cacheKeys]).toEqual([
-            "same text|voyageContext4|voyageContext4",
-            "same text|voyageContext4|voyageContext4|query",
+            "same text|voyageContext4|voyageContext4|dim:2048",
+            "same text|voyageContext4|voyageContext4|dim:2048|query",
         ]);
     });
 
-    it("Voyage Context 4 uses its model id and names itself in the cache key", async () => {
+    it("Voyage Context 4 uses its model id, 2048-dim options, and |dim:2048 cache key", async () => {
         const world = voyageWorld("voyageContext4");
         const { HypaProcesser } = await import("./hypamemory");
         await new HypaProcesser().addText(["a"]);
         expect(world.log.http).toEqual([
             {
                 url: "https://api.voyageai.com/v1/contextualizedembeddings",
-                body: { model: "voyage-context-4", inputs: [["a"]], input_type: "document" },
+                body: {
+                    model: "voyage-context-4",
+                    inputs: [["a"]],
+                    input_type: "document",
+                    output_dimension: 2048,
+                    output_dtype: "float",
+                },
             },
         ]);
-        expect([...world.log.cacheKeys]).toEqual(["a|voyageContext4"]);
+        expect([...world.log.cacheKeys]).toEqual(["a|voyageContext4|dim:2048"]);
     });
 });
 

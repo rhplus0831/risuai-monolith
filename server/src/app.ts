@@ -130,7 +130,7 @@ import { createTranslationRunner } from "./translation/runner.ts";
 import { createTransformService } from "./prompt/transform.ts";
 import { registerLlmRoutes } from "./routes/llm.ts";
 import { OOC_ANSWER_PATH, registerOocRoutes } from "./routes/ooc.ts";
-import { registerTokenRoutes, TOKEN_COUNT_PATH, TOKEN_ENCODE_PATH } from "./routes/tokens.ts";
+import { registerTokenRoutes, TOKEN_COUNT_PATH, TOKEN_ENCODE_PATH, TOKEN_VOYAGE_COUNT_PATH } from "./routes/tokens.ts";
 import { isCredentialRoute, registerLlmSecretRoutes } from "./routes/llmSecrets.ts";
 import { limitedBody } from "./routes/limitedBody.ts";
 import { registerProxyRoutes } from "./routes/proxy.ts";
@@ -675,7 +675,11 @@ export function createServerContext(options: {
                 storageMaintenance = undefined;
             });
     }
-    const embeddings = createEmbeddings({ cache: vectorCache, transformers });
+    const embeddings = createEmbeddings({
+        cache: vectorCache,
+        transformers,
+        countVoyageTokens: (text, signal) => tokenizers.countVoyage(text, signal),
+    });
     const claudeObserver = createClaudeObserver();
     resources.onWithdrawn((withdrawal) => claudeObserver.withdraw(withdrawal));
     const llmRequests = createLlmRequests({
@@ -1042,7 +1046,10 @@ export function createServerContext(options: {
             fileImportRoute === ASSET_SCAN_PATH ||
             fileImportRoute === ASSET_SWEEP_PATH ||
             c.req.path.startsWith(`${ASSET_PREVIEW_PATH}/`);
-        const tokenRoute = fileImportRoute === TOKEN_COUNT_PATH || fileImportRoute === TOKEN_ENCODE_PATH;
+        const tokenRoute =
+            fileImportRoute === TOKEN_COUNT_PATH ||
+            fileImportRoute === TOKEN_ENCODE_PATH ||
+            fileImportRoute === TOKEN_VOYAGE_COUNT_PATH;
         // The login, the password set, and the subscription writes end in a durable write that dispose
         // must wait for, so they are refused and tracked like resource handlers.
         const stateWrite =
@@ -1178,6 +1185,7 @@ export function createServerContext(options: {
                     CHAT_HISTORY_POST_PATHS.includes(route) ||
                     route === TOKEN_COUNT_PATH ||
                     route === TOKEN_ENCODE_PATH ||
+                    route === TOKEN_VOYAGE_COUNT_PATH ||
                     route === ASSET_MISSING_PATH ||
                     route === RESOURCE_READ_PATH ||
                     route === LOGIN_PATH ||
@@ -1400,6 +1408,7 @@ export function createServerContext(options: {
     registerTokenRoutes(app, {
         counter: tokenCounter,
         tokenizers,
+        countVoyage: (text, signal) => tokenizers.countVoyage(text, signal),
         googleAccessToken: () => {
             const secrets = llmSecretsKind
                 ? (resources.get(llmSecretsKind, SINGLETON_RESOURCE_ID)?.data as Pick<Database, "google"> | undefined)

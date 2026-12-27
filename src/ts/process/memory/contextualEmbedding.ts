@@ -1,16 +1,30 @@
 import { auxSecretSet } from "../../storage/auxSecrets";
 import { auxFetchJson } from "../../network/auxFetch";
+import { countVoyageTokensBatch } from "src/ts/tokenizer";
+import {
+    batchByTokenBudget,
+    batchContextualGroupsByBudget,
+    countEmbeddingTokensBatch,
+    MAX_EMBEDDING_TOKENS_PER_REQUEST,
+} from "../../../../shared/embeddingBatch.ts";
 import { contextHash, type VectorArray } from "./hypamemory";
-import { VOYAGE_CONTEXT_MODELS, isVoyageContextModel, voyageKeyMissing } from "../../../../shared/memory.ts";
+import {
+    VOYAGE_CONTEXT_MODELS,
+    isVoyageContextModel,
+    voyageContextOutputOptions,
+    voyageKeyMissing,
+} from "../../../../shared/memory.ts";
 
 /**
  * The tab's contextual embedding providers: a document is embedded with its group (the other chunks
  * of the same summary) as context. The Voyage contextual models (Context 3 and 4, by
  * `VOYAGE_CONTEXT_MODELS`, with the stored key added by the server through `auxFetchJson`) are the only
- * providers. Document groups are batched at most 1,000 groups and 16,000 chunks per request, except that one group over
- * the chunk limit is sent whole; queries go in one request, unbatched. Nothing counts tokens, and the
- * answer's counts are not checked here (the server's port in `server/src/prompt/embeddings.ts`
- * checks a document answer's).
+ * providers. Document groups are batched at most 50 groups, 50 chunks, and 110,000 tokens per request
+ * (counted with the server's Voyage tokenizer), except that one group over the chunk or token limit
+ * is sent whole. Queries are batched at most 50 inputs and 110,000 tokens. The 50-vector cap keeps
+ * decoded 2,048-dim JSON answers well below `/proxy2`'s 16 MiB inspection limit (the server's port
+ * in `server/src/prompt/embeddings.ts` calls Voyage directly with 1,000 groups / 16,000 chunks and
+ * also checks a document answer's counts).
  */
 
 /**
@@ -35,8 +49,9 @@ export function getContextProvider(model: string): ContextualEmbeddingProvider |
 }
 
 const VOYAGE_API_URL = "https://api.voyageai.com/v1/contextualizedembeddings";
-const MAX_CHUNKS_PER_REQUEST = 16000;
-const MAX_INPUTS_PER_REQUEST = 1000;
+// Keep decoded JSON responses safely below `/proxy2`'s 16 MiB inspection cap (AUX_INSPECTION_LIMIT_BYTES).
+const MAX_CHUNKS_PER_REQUEST = 50;
+const MAX_INPUTS_PER_REQUEST = 50;
 
 class VoyageContextProvider implements ContextualEmbeddingProvider {
     readonly modelId: string;
@@ -56,7 +71,16 @@ class VoyageContextProvider implements ContextualEmbeddingProvider {
 
     async embedDocumentGroups(groups: string[][]): Promise<VectorArray[][]> {
         this.requireApiKey();
-        const batches = this.batchGroups(groups);
+        if (groups.length === 0) return [];
+        const groupTokenCounts = await this.countGroupTokens(groups);
+        const batches = batchContextualGroupsByBudget(
+            groups,
+            groupTokenCounts,
+            MAX_INPUTS_PER_REQUEST,
+            MAX_CHUNKS_PER_REQUEST,
+            MAX_EMBEDDING_TOKENS_PER_REQUEST,
+        );
+        const outputOptions = voyageContextOutputOptions(this.model);
         const allResults: VectorArray[][] = new Array(groups.length);
 
         let groupOffset = 0;
@@ -69,6 +93,7 @@ class VoyageContextProvider implements ContextualEmbeddingProvider {
                     model: this.modelId,
                     inputs: batch,
                     input_type: "document",
+                    ...outputOptions,
                 },
             }).catch((error) => ({ ok: false, data: `${error}`, status: 400 }));
 
@@ -91,52 +116,56 @@ class VoyageContextProvider implements ContextualEmbeddingProvider {
 
     async embedQueries(queries: string[]): Promise<VectorArray[]> {
         this.requireApiKey();
-        const response = await auxFetchJson("voyage-contextual-embeddings", VOYAGE_API_URL, {
-            headers: {
-                "Content-Type": "application/json",
-            },
-            body: {
-                inputs: queries.map((s) => [s]),
-                model: this.modelId,
-                input_type: "query",
-            },
-        }).catch((error) => ({ ok: false, data: `${error}`, status: 400 }));
+        if (queries.length === 0) return [];
+        const batches =
+            queries.length > 1
+                ? batchByTokenBudget(
+                      queries,
+                      await countEmbeddingTokensBatch(queries, (unique) => countVoyageTokensBatch(unique)),
+                      MAX_INPUTS_PER_REQUEST,
+                  )
+                : [queries];
+        const outputOptions = voyageContextOutputOptions(this.model);
+        const allResults: VectorArray[] = [];
+        for (const batch of batches) {
+            const response = await auxFetchJson("voyage-contextual-embeddings", VOYAGE_API_URL, {
+                headers: {
+                    "Content-Type": "application/json",
+                },
+                body: {
+                    inputs: batch.map((s) => [s]),
+                    model: this.modelId,
+                    input_type: "query",
+                    ...outputOptions,
+                },
+            }).catch((error) => ({ ok: false, data: `${error}`, status: 400 }));
 
-        if (!response.ok || !response.data.data) {
-            throw new Error(JSON.stringify(response.data));
+            if (!response.ok || !response.data.data) {
+                throw new Error(JSON.stringify(response.data));
+            }
+
+            allResults.push(
+                ...response.data.data.map((group: { data: { embedding: VectorArray }[] }) => group.data[0].embedding),
+            );
         }
-
-        return response.data.data.map((group: { data: { embedding: VectorArray }[] }) => group.data[0].embedding);
+        return allResults;
     }
 
     getCacheKeySuffix(contextTexts?: string[]): string {
         const ctxPart = contextTexts && contextTexts.length > 1 ? `|ctx:${contextHash(contextTexts)}` : "";
-        return `|${this.model}${ctxPart}`;
+        return `|${VOYAGE_CONTEXT_MODELS[this.model].cacheKeySuffix}${ctxPart}`;
     }
 
-    private batchGroups(groups: string[][]): string[][][] {
-        const batches: string[][][] = [];
-        let currentBatch: string[][] = [];
-        let currentChunkCount = 0;
-
-        for (const group of groups) {
-            if (
-                currentBatch.length > 0 &&
-                (currentBatch.length + 1 > MAX_INPUTS_PER_REQUEST ||
-                    currentChunkCount + group.length > MAX_CHUNKS_PER_REQUEST)
-            ) {
-                batches.push(currentBatch);
-                currentBatch = [];
-                currentChunkCount = 0;
+    private async countGroupTokens(groups: string[][]): Promise<number[]> {
+        if (groups.length <= 1) return groups.map(() => 0);
+        const flatCounts = await countEmbeddingTokensBatch(groups.flat(), (unique) => countVoyageTokensBatch(unique));
+        let offset = 0;
+        return groups.map((group) => {
+            let sum = 0;
+            for (let i = 0; i < group.length; i++) {
+                sum += flatCounts[offset++];
             }
-            currentBatch.push(group);
-            currentChunkCount += group.length;
-        }
-
-        if (currentBatch.length > 0) {
-            batches.push(currentBatch);
-        }
-
-        return batches;
+            return sum;
+        });
     }
 }

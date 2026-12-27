@@ -18,15 +18,21 @@ See [memory](memory.md) for algorithms and tasks, [auxiliary credentials](networ
   `contextHash`. It re-exports `HypaModel` from `shared/memory.ts`.
 - `src/ts/process/memory/contextualEmbedding.ts`: `ContextualEmbeddingProvider`, `isContextModel`, `getContextProvider`.
 - `shared/memory.ts` `VOYAGE_CONTEXT_MODELS` and `VOYAGE_EMBEDDING_MODELS` (by `hypaModel` value), with
-  `isVoyageContextModel`, `isVoyageEmbeddingModel`, and `voyageKeyMissing`: both copies and the settings options read
-  them.
+  `isVoyageContextModel`, `isVoyageEmbeddingModel`, `voyageContextOutputOptions`, and `voyageKeyMissing`: both copies
+  and the settings options read them. `voyageContext4` sends `output_dimension: 2048` and `output_dtype: "float"` and
+  uses cache suffix `voyageContext4|dim:2048`.
+- `shared/embeddingBatch.ts`: `MAX_EMBEDDING_TOKENS_PER_REQUEST` (110,000), `countUtf8Bytes`, `usesVoyageTokenizer`,
+  `countEmbeddingTokensBatch`, `batchByTokenBudget`, and `batchContextualGroupsByBudget`. Both processors split API
+  batches by token budget (Voyage tokenizer for Voyage models and custom `voyage-*`, UTF-8 bytes otherwise), sending any
+  single oversized item or contextual group alone.
 - `src/ts/process/transformers.ts`: the tab's Transformers.js wrappers (`runEmbedding`, `runVITS`, `runTransformers`).
   Each embedding has its own buffer for individual IndexedDB writes. Embedding and VITS each share one reference-counted
   pipeline (`createPipelineHolder`). A call for another model or embedding device replaces it. An idle old pipeline is
   disposed before the new one loads, and one in use after its last call ends. Text generation reuses one idle pipeline
   for the same model and device for up to five minutes. Overlapping calls use separate generators.
-- `server/src/prompt/embeddings.ts` binds an `EmbeddingEnv` to each run through `createEmbeddings` and `forJob`. Both
-  server processors use the job's stored memory key for OpenAI. See the header for provider and redaction rules and
+- `server/src/prompt/embeddings.ts` binds an `EmbeddingEnv` to each run through `createEmbeddings` and `forJob` (with an
+  optional `countVoyageTokens` handle backed by a 1,500-entry LRU; omitted callers fall back to UTF-8 byte lengths).
+  Both server processors use the job's stored memory key for OpenAI. See the header for provider and redaction rules and
   `shareEmbeddingElements` for [in-flight sharing](#embedding-flights).
 - `server/src/data/vectorCache.ts` opens the shared SQLite cache through `createVectorCache`. `getMany` returns
   independent vectors in input order, with null for each miss. The cache keeps decoded vectors by key digest and batches
@@ -135,8 +141,10 @@ switch or inference failure. Besides embeddings, jobs use it for summaries, imag
 - Focused:
   - `pnpm --silent test:agent server/src/tests/{embeddings,vectorCache,transformers,transformersWorker}.test.ts` for the
     server.
-  - `pnpm --silent test:agent src/ts/process/memory/embeddingAuxCredentials.test.ts` for the tab's keyed embedding
-    requests, document order, duplicate inputs and cache trimming.
+  - `pnpm --silent test:agent shared/embeddingBatch.test.ts` for shared token-budget batching and Voyage dispatch.
+  - `pnpm --silent test:agent src/ts/process/memory/{embeddingAuxCredentials,contextualEmbedding}.test.ts` for the tab's
+    keyed embedding requests, contextual token-budget batching, Voyage Context 4 options, document order, duplicate
+    inputs and cache trimming.
   - `pnpm --silent test:agent src/ts/process/transformers.test.ts` for the tab's embedding buffers, generation cache and
     recovery after failed model switches, with stub pipelines.
   - `src/ts/process/memory/memoryOracle.test.ts` and `src/lib/Setting/Pages/MemorySettings.structuredMemory.test.ts`
@@ -154,9 +162,6 @@ switch or inference failure. Besides embeddings, jobs use it for summaries, imag
 
 - Unconfirmed: `gpt2-large-conversational` is listed in `shared/llm/models.ts`, but its model files were not checked on
   the browser mirror or the server's default Transformers host. If absent, selecting it fails during model loading.
-- Unconfirmed: both `HypaProcesser` copies use a comparator that returns only `-1` or `0`. The 2026-11-14 measurement
-  matched a stable descending sort for 10,000 generated inputs on Node 24, and three sends retrieved the expected top
-  three.
 
 ### Limitations
 
@@ -171,9 +176,12 @@ switch or inference failure. Besides embeddings, jobs use it for summaries, imag
   merged into one call: each sends the texts no live flight holds. A job that joins another job's HTTP call waits
   without its own timing wrapper measuring an embedding fetch. Decision: owner, 2026-12-03 (runtime seam remediation
   plan, Q3).
-- No API embedding batch (`HypaProcesser.getEmbeds`, `HypaProcessorV2`) counts tokens before sending, so long inputs can
-  exceed provider limits; contextual batches likewise count inputs and chunks, not tokens. Decision: owner, 2026-11-10
-  (known-issues review): the provider reports the overflow.
+- Embedding API batches split at `MAX_EMBEDDING_TOKENS_PER_REQUEST` (110,000 tokens via the vendored Voyage tokenizer
+  for Voyage models and custom `voyage-*`, or UTF-8 bytes as a conservative estimate for other API models), keeping a
+  single oversized item or contextual group whole. Decision: owner, 2026-12-27 (supersedes the 2026-11-10
+  unbounded-token limitation). Non-Voyage byte estimates are approximate; an oversized single input can still fail.
+- Browser contextual requests also cap at 50 groups and 50 chunks to stay under `/proxy2`'s 16 MiB response inspection
+  limit. Server contextual requests call Voyage directly with 1,000 groups and 16,000 chunks.
 - The custom embedding URL is fetched directly by the server with no local-target restriction. Only an authenticated tab
   writes `hypaCustomSettings`, no card or module supplies the URL, and a local embedding server is a supported setup.
   Decision: owner, 2026-11-10 (known-issues review): the same trust as `/proxy`.

@@ -51,16 +51,46 @@ export type HypaModel =
     | "voyage4"
     | "voyage4Lite";
 
+/** Configuration for a contextual Voyage embedding model, keyed by `hypaModel` value. */
+export interface VoyageContextModelConfig {
+    readonly id: string;
+    readonly name: string;
+    readonly cacheKeySuffix: string;
+    readonly outputDimension?: number;
+    readonly outputDtype?: "float";
+}
+
 /**
- * The Voyage models, by `hypaModel` value: the API model id and the name the settings show. All use
- * `voyageApiKey`. The contextual ones answer `/v1/contextualizedembeddings` (a vector per chunk, with
- * the chunk's group as its context); the others `/v1/embeddings` (a vector per text, with
- * `input_type` query or document; the Voyage 4 models share one embedding space).
+ * The Voyage models, by `hypaModel` value: the API model id, the name the settings show, the
+ * contextual cache key suffix, and optional output options. All use `voyageApiKey`. The contextual
+ * ones answer `/v1/contextualizedembeddings` (a vector per chunk, with the chunk's group as its
+ * context); the others `/v1/embeddings` (a vector per text, with `input_type` query or document; the
+ * Voyage 4 models share one embedding space).
  */
-export const VOYAGE_CONTEXT_MODELS: Record<string, { id: string; name: string }> = {
-    voyageContext3: { id: "voyage-context-3", name: "Voyage Context 3" },
-    voyageContext4: { id: "voyage-context-4", name: "Voyage Context 4" },
+export const VOYAGE_CONTEXT_MODELS: Record<string, VoyageContextModelConfig> = {
+    voyageContext3: {
+        id: "voyage-context-3",
+        name: "Voyage Context 3",
+        cacheKeySuffix: "voyageContext3",
+    },
+    voyageContext4: {
+        id: "voyage-context-4",
+        name: "Voyage Context 4",
+        cacheKeySuffix: "voyageContext4|dim:2048",
+        outputDimension: 2048,
+        outputDtype: "float",
+    },
 };
+
+/** Optional request body fields controlling a contextual Voyage model's output format and dimension. */
+export function voyageContextOutputOptions(model: string): { output_dimension?: number; output_dtype?: "float" } {
+    const config = VOYAGE_CONTEXT_MODELS[model];
+    if (!config) return {};
+    return {
+        ...(config.outputDimension !== undefined ? { output_dimension: config.outputDimension } : {}),
+        ...(config.outputDtype !== undefined ? { output_dtype: config.outputDtype } : {}),
+    };
+}
 
 /** The Voyage `/v1/embeddings` models (see `VOYAGE_CONTEXT_MODELS`). */
 export const VOYAGE_EMBEDDING_MODELS: Record<string, { id: string; name: string }> = {

@@ -14,6 +14,8 @@ import {
     countTokens,
     countTokensBatchInScope,
     countTokensInScope,
+    countVoyageTokens,
+    countVoyageTokensBatch,
     encodeWithTokenizer,
     getCharToken,
     getChatToken,
@@ -487,6 +489,47 @@ describe("server token counts", () => {
         expect(mocks.authFetch.mock.calls[0][1]?.signal).toBe(controller.signal);
         controller.abort(reason);
         await expect(encoding).rejects.toBe(reason);
+    });
+
+    it("deduplicates, chunks, caches, and validates Voyage token counts", async () => {
+        mocks.authFetch.mockImplementation(async (path, init) => {
+            expect(path).toBe("/api/tokens/voyage-count");
+            const body = JSON.parse(String(init?.body)) as { texts: string[] };
+            return Response.json({ counts: body.texts.map((text) => text.length) });
+        });
+
+        expect(await countVoyageTokens("voyage-alpha")).toBe(12);
+        // Cached hit skips authFetch.
+        expect(await countVoyageTokens("voyage-alpha")).toBe(12);
+        expect(mocks.authFetch).toHaveBeenCalledTimes(1);
+
+        // Collision-proof prefix for texts starting with "h:".
+        const literal = "h:0".repeat(3);
+        const longText = "z".repeat(600);
+        expect(await countVoyageTokensBatch([literal, longText, literal])).toEqual([
+            literal.length,
+            longText.length,
+            literal.length,
+        ]);
+
+        // Over 256 unique texts splits across chunks sequentially.
+        mocks.authFetch.mockClear();
+        const many = Array.from({ length: 260 }, (_, i) => `v-batch-${i}`);
+        const manyCounts = await countVoyageTokensBatch(many);
+        expect(manyCounts).toEqual(many.map((text) => text.length));
+        expect(mocks.authFetch).toHaveBeenCalledTimes(2);
+        expect(JSON.parse(String(mocks.authFetch.mock.calls[0][1]?.body)).texts).toHaveLength(256);
+        expect(JSON.parse(String(mocks.authFetch.mock.calls[1][1]?.body)).texts).toHaveLength(4);
+
+        // Malformed response rejects.
+        mocks.authFetch.mockResolvedValueOnce(Response.json({ counts: ["bad"] }));
+        await expect(countVoyageTokens("voyage-bad-response")).rejects.toThrow("Malformed Voyage token counts");
+
+        // Abort before request rejects with signal reason.
+        const controller = new AbortController();
+        const reason = new Error("voyage canceled");
+        controller.abort(reason);
+        await expect(countVoyageTokensBatch(["voyage-aborted"], controller.signal)).rejects.toBe(reason);
     });
 });
 

@@ -24,6 +24,8 @@ import { limitedBody } from "./limitedBody.ts";
 export const TOKEN_COUNT_PATH = "/api/tokens/count";
 /** Playground endpoint sharing the count route's authenticated body cap. */
 export const TOKEN_ENCODE_PATH = "/api/tokens/encode";
+/** Voyage embedding tokenizer count endpoint sharing the token routes' caps and slot limit. */
+export const TOKEN_VOYAGE_COUNT_PATH = "/api/tokens/voyage-count";
 /** Both token routes bound the actual UTF-8 body bytes after authentication, independent of declared length. */
 export const MAX_TOKEN_BODY_BYTES = 2 * 1024 * 1024;
 /** Bounds a count batch, including repeated texts; exceeding it is 413. */
@@ -52,6 +54,7 @@ async function readTokenBody(c: Context<AppEnv>): Promise<JsonBodyResult> {
  * Count bodies { scope: TabTokenScope, texts } answer { counts, fallback?: true }; a fallback batch must not be cached.
  * Encode bodies { tokenizer, text }
  * answer { ids } using `shared/tokenizerChoice.ts` playgroundFamily for the tab's tokenizer family.
+ * Voyage count bodies { texts } answer { counts } using the vendored Voyage embedding tokenizer.
  * Requests hold no maintenance lease, so shutdown does not wait for remote Google counts.
  */
 export function registerTokenRoutes(
@@ -59,6 +62,7 @@ export function registerTokenRoutes(
     arg: {
         counter: TokenCounter;
         tokenizers: Tokenizers;
+        countVoyage?: (text: string, signal?: AbortSignal) => Promise<number>;
         googleAccessToken: () => string | undefined;
         auth: AuthStore;
         limiter: MiddlewareHandler<AppEnv>;
@@ -66,7 +70,7 @@ export function registerTokenRoutes(
         shuttingDown: () => boolean;
     },
 ) {
-    const { counter, tokenizers, googleAccessToken, auth, limiter, maintenance, shuttingDown } = arg;
+    const { counter, tokenizers, countVoyage, googleAccessToken, auth, limiter, maintenance, shuttingDown } = arg;
     const assertOpen = () => {
         if (shuttingDown()) {
             throw new MaintenanceError("The server is shutting down");
@@ -175,6 +179,46 @@ export function registerTokenRoutes(
             }
             if (isTokenizerTextRefusal(error)) {
                 return c.json({ error: error.message }, 400);
+            }
+            throw error;
+        }
+    });
+
+    app.post(TOKEN_VOYAGE_COUNT_PATH, noStore, limiter, authenticated, admit, limitBody, async (c) => {
+        const read = await readTokenBody(c);
+        if (!read.ok) {
+            return read.response;
+        }
+        const { texts } = read.body;
+        if (!Array.isArray(texts) || !texts.every((text) => typeof text === "string")) {
+            return c.json({ error: "texts must be an array of strings" }, 400);
+        }
+        if (texts.length > MAX_TOKEN_TEXTS) {
+            return c.json({ error: "Too many texts" }, 413);
+        }
+        if (!countVoyage) {
+            return c.json({ error: "Voyage token counting is not configured" }, 501);
+        }
+        const signal = c.req.raw.signal;
+        try {
+            assertOpen();
+            const counted = new Map<string, number>();
+            for (const text of texts) {
+                if (signal.aborted) {
+                    break;
+                }
+                if (!counted.has(text)) {
+                    counted.set(text, await countVoyage(text, signal));
+                }
+            }
+            signal.throwIfAborted();
+            return c.json({ counts: texts.map((text) => counted.get(text)!) });
+        } catch (error) {
+            if (shuttingDown()) {
+                throw new MaintenanceError("The server is shutting down");
+            }
+            if (signal.aborted) {
+                return c.json({ error: "The request was aborted" }, 400);
             }
             throw error;
         }
