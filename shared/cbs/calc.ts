@@ -7,94 +7,120 @@ export type CalcVariables = {
     getGlobalChatVar: (key: string) => string;
 };
 
-/** A token `parseFloat` reads a number from, zero in any spelling (`0.0`, `-0`, `.0`, `0e5`) included. */
-function isNumericToken(token: string) {
-    return !Number.isNaN(parseFloat(token));
+function operatorPrecedence(code: number): number {
+    switch (code) {
+        case 43 /* + */:
+        case 45 /* - */:
+            return 2;
+        case 42 /* * */:
+        case 47 /* / */:
+        case 37 /* % */:
+            return 3;
+        case 94 /* ^ */:
+            return 4;
+        case 60 /* < */:
+        case 62 /* > */:
+        case 124 /* | */:
+        case 38 /* & */:
+        case 8804 /* ≤ */:
+        case 8805 /* ≥ */:
+        case 61 /* = */:
+        case 8800 /* ≠ */:
+            return 1;
+        case 33 /* ! */:
+            return 5;
+        default:
+            return 0;
+    }
 }
 
-function toRPN(expression: string) {
-    let outputQueue = "";
-    let operatorStack: string[] = [];
-    let operators: { [key: string]: { precedence: number; associativity: string } } = {
-        "+": { precedence: 2, associativity: "Left" },
-        "-": { precedence: 2, associativity: "Left" },
-        "*": { precedence: 3, associativity: "Left" },
-        "/": { precedence: 3, associativity: "Left" },
-        "^": { precedence: 4, associativity: "Left" },
-        "%": { precedence: 3, associativity: "Left" },
-        "<": { precedence: 1, associativity: "Left" },
-        ">": { precedence: 1, associativity: "Left" },
-        "|": { precedence: 1, associativity: "Left" },
-        "&": { precedence: 1, associativity: "Left" },
-        "≤": { precedence: 1, associativity: "Left" },
-        "≥": { precedence: 1, associativity: "Left" },
-        "=": { precedence: 1, associativity: "Left" },
-        "≠": { precedence: 1, associativity: "Left" },
-        "!": { precedence: 5, associativity: "Right" },
-    };
-    const operatorsKeys = Object.keys(operators);
+const WHITESPACE_TEST_RE = /\s/;
+const WHITESPACE_RE = /\s+/g;
+const CHAT_VAR_RE = /\$([a-zA-Z0-9_]+)/g;
+const GLOBAL_VAR_RE = /\@([a-zA-Z0-9_]+)/g;
+const AND_RE = /&&/g;
+const OR_RE = /\|\|/g;
+const LTE_RE = /<=/g;
+const GTE_RE = />=/g;
+const EQ_RE = /==/g;
+const NEQ_RE = /!=/g;
+const NULL_RE = /null/gi;
 
-    expression = expression.replace(/\s+/g, "");
-    let expression2 = [];
+/** A token `parseFloat` reads a number from, zero in any spelling (`0.0`, `-0`, `.0`, `0e5`) included. */
+function pushRpnToken(token: string, output: string[], operatorStack: string[]) {
+    if (!Number.isNaN(parseFloat(token))) {
+        output.push(token);
+        return;
+    }
+    if (token.length === 1) {
+        const prec = operatorPrecedence(token.charCodeAt(0));
+        if (prec !== 0) {
+            pushRpnOperator(token, prec, output, operatorStack);
+        }
+    }
+}
 
-    let lastToken = "";
+function pushRpnOperator(token: string, prec: number, output: string[], operatorStack: string[]) {
+    const isRight = prec === 5;
+    while (operatorStack.length > 0) {
+        const top = operatorStack[operatorStack.length - 1];
+        const topPrec = operatorPrecedence(top.charCodeAt(0));
+        if ((isRight && prec < topPrec) || (!isRight && prec <= topPrec)) {
+            output.push(operatorStack.pop()!);
+        } else {
+            break;
+        }
+    }
+    operatorStack.push(token);
+}
+
+function toRPN(expression: string): string[] {
+    if (WHITESPACE_TEST_RE.test(expression)) {
+        expression = expression.replace(WHITESPACE_RE, "");
+    }
+    const output: string[] = [];
+    const operatorStack: string[] = [];
+    let tokenStart = 0;
 
     for (let i = 0; i < expression.length; i++) {
-        const char = expression[i];
-        if (char === "-" && (i === 0 || operatorsKeys.includes(expression[i - 1]) || expression[i - 1] === "(")) {
-            lastToken += char;
-        } else if (operatorsKeys.includes(char)) {
-            if (lastToken !== "") {
-                expression2.push(lastToken);
-            } else {
-                expression2.push("0");
-            }
-            lastToken = "";
-            expression2.push(char);
-        } else {
-            lastToken += char;
+        const code = expression.charCodeAt(i);
+        const prec = operatorPrecedence(code);
+        if (prec === 0) {
+            continue;
         }
+        if (
+            code === 45 /* - */ &&
+            (i === 0 ||
+                operatorPrecedence(expression.charCodeAt(i - 1)) !== 0 ||
+                expression.charCodeAt(i - 1) === 40) /* ( */
+        ) {
+            continue;
+        }
+        pushRpnToken(i > tokenStart ? expression.slice(tokenStart, i) : "0", output, operatorStack);
+        pushRpnOperator(expression[i], prec, output, operatorStack);
+        tokenStart = i + 1;
     }
 
-    if (lastToken !== "") {
-        expression2.push(lastToken);
-    } else {
-        expression2.push("0");
-    }
-
-    expression2.forEach((token) => {
-        if (isNumericToken(token)) {
-            outputQueue += token + " ";
-        } else if (operatorsKeys.includes(token)) {
-            while (
-                operatorStack.length > 0 &&
-                ((operators[token].associativity === "Left" &&
-                    operators[token].precedence <= operators[operatorStack[operatorStack.length - 1]].precedence) ||
-                    (operators[token].associativity === "Right" &&
-                        operators[token].precedence < operators[operatorStack[operatorStack.length - 1]].precedence))
-            ) {
-                outputQueue += operatorStack.pop() + " ";
-            }
-
-            operatorStack.push(token);
-        }
-    });
+    pushRpnToken(tokenStart < expression.length ? expression.slice(tokenStart) : "0", output, operatorStack);
 
     while (operatorStack.length > 0) {
-        outputQueue += operatorStack.pop() + " ";
+        output.push(operatorStack.pop()!);
     }
 
-    return outputQueue.trim();
+    return output;
 }
 
-function calculateRPN(expression: string) {
-    let stack: number[] = [];
+function calculateRPN(tokens: string[]): number {
+    const stack: number[] = [];
 
-    expression.split(" ").forEach((token) => {
-        if (isNumericToken(token)) {
-            stack.push(parseFloat(token));
+    for (let i = 0; i < tokens.length; i++) {
+        const token = tokens[i];
+        const num = parseFloat(token);
+        if (!Number.isNaN(num)) {
+            stack.push(num);
         } else {
-            let [b, a] = [stack.pop()!, stack.pop()!];
+            const b = stack.pop()!;
+            const a = stack.pop()!;
             switch (token) {
                 case "+":
                     stack.push(a + b);
@@ -143,43 +169,38 @@ function calculateRPN(expression: string) {
                     break;
             }
         }
-    });
+    }
 
     if (stack.length === 0) {
         return 0;
     }
 
-    return stack.pop();
+    return stack.pop()!;
 }
 
-function executeRPNCalculation(text: string, vars: CalcVariables) {
-    text = text
-        .replace(/\$([a-zA-Z0-9_]+)/g, (_, p1) => {
+function executeRPNCalculation(text: string, vars: CalcVariables): number {
+    if (text.includes("$")) {
+        text = text.replace(CHAT_VAR_RE, (_, p1) => {
             const v = vars.getChatVar(p1);
             const parsed = parseFloat(v);
-            if (isNaN(parsed)) {
-                return "0";
-            }
-            return parsed.toString();
-        })
-        .replace(/\@([a-zA-Z0-9_]+)/g, (_, p1) => {
+            return Number.isNaN(parsed) ? "0" : parsed.toString();
+        });
+    }
+    if (text.includes("@")) {
+        text = text.replace(GLOBAL_VAR_RE, (_, p1) => {
             const v = vars.getGlobalChatVar(p1);
             const parsed = parseFloat(v);
-            if (isNaN(parsed)) {
-                return "0";
-            }
-            return parsed.toString();
-        })
-        .replace(/&&/g, "&")
-        .replace(/\|\|/g, "|")
-        .replace(/<=/g, "≤")
-        .replace(/>=/g, "≥")
-        .replace(/==/g, "=")
-        .replace(/!=/g, "≠")
-        .replace(/null/gi, "0");
-    const expression = toRPN(text);
-    const evaluated = calculateRPN(expression);
-    return evaluated;
+            return Number.isNaN(parsed) ? "0" : parsed.toString();
+        });
+    }
+    if (text.includes("&&")) text = text.replace(AND_RE, "&");
+    if (text.includes("||")) text = text.replace(OR_RE, "|");
+    if (text.includes("<=")) text = text.replace(LTE_RE, "≤");
+    if (text.includes(">=")) text = text.replace(GTE_RE, "≥");
+    if (text.includes("==")) text = text.replace(EQ_RE, "=");
+    if (text.includes("!=")) text = text.replace(NEQ_RE, "≠");
+    if (text.includes("n") || text.includes("N")) text = text.replace(NULL_RE, "0");
+    return calculateRPN(toRPN(text));
 }
 
 /**
@@ -187,19 +208,34 @@ function executeRPNCalculation(text: string, vars: CalcVariables) {
  * `@name` reads as its `parseFloat` (a numeric prefix: `12cats` reads 12), 0 when that is NaN; `null` in any case
  * reads 0, and an empty expression answers 0.
  */
-export function calcString(text: string, vars: CalcVariables) {
-    let depthText: string[] = [""];
+export function calcString(text: string, vars: CalcVariables): number {
+    if (!text.includes("(")) {
+        return executeRPNCalculation(text, vars);
+    }
+    const depthText: string[] = [""];
+    let start = 0;
 
     for (let i = 0; i < text.length; i++) {
-        if (text[i] === "(") {
+        const code = text.charCodeAt(i);
+        if (code === 40 /* ( */) {
+            if (i > start) {
+                depthText[depthText.length - 1] += text.slice(start, i);
+            }
             depthText.push("");
-        } else if (text[i] === ")" && depthText.length > 1) {
-            let result = executeRPNCalculation(depthText.pop()!, vars);
+            start = i + 1;
+        } else if (code === 41 /* ) */ && depthText.length > 1) {
+            if (i > start) {
+                depthText[depthText.length - 1] += text.slice(start, i);
+            }
+            const result = executeRPNCalculation(depthText.pop()!, vars);
             depthText[depthText.length - 1] += result;
-        } else {
-            depthText[depthText.length - 1] += text[i];
+            start = i + 1;
         }
     }
 
-    return executeRPNCalculation(depthText.join(""), vars);
+    if (start < text.length) {
+        depthText[depthText.length - 1] += text.slice(start);
+    }
+
+    return executeRPNCalculation(depthText.length === 1 ? depthText[0] : depthText.join(""), vars);
 }

@@ -245,6 +245,68 @@ describe("the clock", () => {
         expect(ev.risuChatParser("{{char}}")).toBe("Sel");
     });
 
+    it("stops scanning inside an open frame at the first expired clock check before reaching EOF", () => {
+        const text = "{{" + "x".repeat(100_000);
+        let armed = false;
+        let reads = 0;
+        const ev = evaluator({ maxWork: 1_000_000, maxMs: 5, now: () => (armed && ++reads >= 3 ? 10 : 0) });
+        ev.risuChatParser("{{user}}");
+        armed = true;
+        reads = 0;
+        const origCharCodeAt = String.prototype.charCodeAt;
+        let maxIndex = -1;
+        vi.spyOn(String.prototype, "charCodeAt").mockImplementation(function (this: string, index: number) {
+            if (this === text && index > maxIndex) {
+                maxIndex = index;
+            }
+            return origCharCodeAt.call(this, index);
+        });
+        expect(limitError(() => ev.risuChatParser(text)).reason).toBe("time");
+        expect(reads).toBe(3);
+        expect(maxIndex).toBeGreaterThanOrEqual(4096);
+        expect(maxIndex).toBeLessThan(5000);
+    });
+
+    it("bounds top-level plain-run indexOf searches to the next clock check when the deadline expires", () => {
+        const literalBraces = "{{user}}" + "{a".repeat(20_000);
+        let armed = false;
+        let reads = 0;
+        const ev = evaluator({ maxWork: 1_000_000, maxMs: 5, now: () => (armed && ++reads >= 5 ? 10 : 0) });
+        ev.risuChatParser("{{user}}");
+        armed = true;
+        reads = 0;
+        const origIndexOf = String.prototype.indexOf;
+        let braceSearches = 0;
+        let maxWindowLength = 0;
+        vi.spyOn(String.prototype, "indexOf").mockImplementation(function (
+            this: string,
+            searchString: string,
+            position?: number,
+        ) {
+            if (searchString === "{" && this.length > 100) {
+                braceSearches++;
+                if (this.length > maxWindowLength) {
+                    maxWindowLength = this.length;
+                }
+            }
+            return origIndexOf.call(this, searchString, position);
+        });
+        expect(limitError(() => ev.risuChatParser(literalBraces)).reason).toBe("time");
+        expect(reads).toBe(5);
+        expect(maxWindowLength).toBeLessThanOrEqual(4096);
+        expect(braceSearches).toBeLessThan(2500);
+        // Also ensure a long brace-free run never calls indexOf on the entire uncharged suffix.
+        reads = 0;
+        braceSearches = 0;
+        maxWindowLength = 0;
+        const plainSuffix = "{{user}}" + "a".repeat(40_000);
+        expect(limitError(() => ev.risuChatParser(plainSuffix)).reason).toBe("time");
+        expect(reads).toBe(5);
+        expect(maxWindowLength).toBeLessThanOrEqual(4096);
+        // One window finds the opening {{, and one 4086-char window hits the expired clock check.
+        expect(braceSearches).toBe(2);
+    });
+
     it("never runs without limits: an evaluator without them does not read the clock", () => {
         const now = vi.spyOn(performance, "now");
         const ev = evaluator(undefined);

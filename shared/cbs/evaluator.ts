@@ -364,14 +364,17 @@ export function parseDict(p1: string): { [key: string]: unknown } {
  * arguments; strings nested in an object or array element keep their `::`.
  */
 export function makeArray(p1: unknown[]): string {
-    return JSON.stringify(
-        p1.map((f) => {
-            if (typeof f === "string") {
-                return f.replace(/::/g, "\\u003A\\u003A");
+    let copied: unknown[] | null = null;
+    for (let i = 0; i < p1.length; i++) {
+        const f = p1[i];
+        if (typeof f === "string" && f.includes("::")) {
+            if (!copied) {
+                copied = p1.slice();
             }
-            return f;
-        }),
-    );
+            copied[i] = f.replace(/::/g, "\\u003A\\u003A");
+        }
+    }
+    return JSON.stringify(copied ?? p1);
 }
 
 function blockStartMatcher(
@@ -797,8 +800,28 @@ function parse(ev: Evaluator, da: string, arg: CbsParseArg = {}): string {
 
 /** Text with no CBS constructs; must stay in step with parseText's scanner. */
 export function isCbsPlainText(text: string): boolean {
-    return !text.includes("{{") && !text.includes("{#") && !/<(user|char|bot)>/i.test(text);
+    return !text.includes("{{") && !text.includes("{#") && (!text.includes("<") || !/<(user|char|bot)>/i.test(text));
 }
+
+function spendPlainWork(budget: CbsBudget, length: number): void {
+    let remaining = length;
+    while (remaining > 0) {
+        const units = Math.min(remaining, Math.max(1, Math.ceil(budget.nextClock - budget.work)));
+        spendCbsWork(budget, units);
+        remaining -= units;
+    }
+}
+
+const isPureBlockType = (type: blockMatch): boolean =>
+    type === "ignore" ||
+    type === "pure" ||
+    type === "each" ||
+    type === "function" ||
+    type === "pure-display" ||
+    type === "escape";
+
+const canFormDelimiter = (last: number, first: number): boolean =>
+    (last === 123 && (first === 123 || first === 35)) || ((last === 125 || last === 35) && first === 125);
 
 function parseText(ev: Evaluator, da: string, arg: CbsParseArg, budget: CbsBudget | null): string {
     const chatID = arg.chatID ?? -1;
@@ -827,17 +850,13 @@ function parseText(ev: Evaluator, da: string, arg: CbsParseArg, budget: CbsBudge
     // but still costs one unit per code unit, including in a nested parse with work already spent.
     if (typeof da === "string" && isCbsPlainText(da)) {
         if (budget) {
-            let remaining = da.length;
-            while (remaining > 0) {
-                const units = Math.min(remaining, Math.ceil(budget.nextClock - budget.work));
-                spendCbsWork(budget, units);
-                remaining -= units;
-            }
+            spendPlainWork(budget, da.length);
         }
         return da;
     }
 
     let pointer = 0;
+    // Tail-based frame stack: the active frame is `nested[nested.length - 1]`.
     const nested: string[] = [""];
     // The kind of each open frame, indexed by `nested.length` after its push. A read past the capacity is no kind.
     let stackType = new Uint8Array(512);
@@ -849,7 +868,7 @@ function parseText(ev: Evaluator, da: string, arg: CbsParseArg, budget: CbsBudge
         }
         stackType[nested.length] = type;
     };
-    let pureModeNest: Map<number, boolean> = new Map();
+    let pureModeDepth = 0;
     let blockNestType: Map<
         number,
         {
@@ -858,7 +877,7 @@ function parseText(ev: Evaluator, da: string, arg: CbsParseArg, budget: CbsBudge
             funcArg?: string[];
             mode?: string;
         }
-    > = new Map();
+    > | null = null;
     let tempVar: { [key: string]: string } = {};
     let functions: Map<
         string,
@@ -866,7 +885,9 @@ function parseText(ev: Evaluator, da: string, arg: CbsParseArg, budget: CbsBudge
             data: string;
             arg: string[];
         }
-    > = arg.functions ?? new Map();
+    > | null = arg.functions ?? null;
+    let tailStack: string[] | null = null;
+    let virtualDaLength = 0;
 
     const matcherObj = {
         chatID: chatID,
@@ -892,107 +913,129 @@ function parseText(ev: Evaluator, da: string, arg: CbsParseArg, budget: CbsBudge
         noteLorebook: arg.noteLorebook,
         callStack,
         getNested: () => {
-            return nested;
+            return nested.length === 1 ? nested : nested.slice().reverse();
         },
         setNestedRoot: (val: string) => {
-            nested[0] = val;
+            nested[nested.length - 1] = val;
         },
     };
 
-    da = da.replace(/\<(user|char|bot)\>/gi, "{{$1}}");
+    if (da.includes("<")) {
+        da = da.replace(/\<(user|char|bot)\>/gi, "{{$1}}");
+    }
+    virtualDaLength = da.length;
 
-    const isPureMode = () => {
-        return pureModeNest.size > 0;
-    };
     const [hide, show] = arg.plainValues ? [hideCbs, showCbs] : [sameText, sameText];
 
     while (pointer < da.length) {
-        if (budget) {
-            spendCbsWork(budget, 1);
-        }
-        switch (da[pointer]) {
-            case "{": {
-                if (da[pointer + 1] !== "{" && da[pointer + 1] !== "#") {
-                    nested[0] += da[pointer];
+        const start = pointer;
+        const scanEnd = budget
+            ? Math.min(da.length, pointer + Math.max(1, Math.ceil(budget.nextClock - budget.work)))
+            : da.length;
+        const canClose = nested.length > 1 && stackType[nested.length] === 1;
+        if (canClose) {
+            while (pointer < scanEnd) {
+                const code = da.charCodeAt(pointer);
+                if (code === 123 /* { */) {
+                    const next = da.charCodeAt(pointer + 1);
+                    if (next === 123 || next === 35) break;
+                } else if ((code === 125 /* } */ || code === 35) /* # */ && da.charCodeAt(pointer + 1) === 125) {
                     break;
                 }
                 pointer++;
-                nested.unshift("");
+            }
+        } else {
+            const hasWindow = scanEnd < da.length;
+            const search = hasWindow ? da.slice(pointer, scanEnd) : da;
+            const offset = hasWindow ? pointer : 0;
+            while (pointer < scanEnd) {
+                const found = search.indexOf("{", pointer - offset);
+                if (found === -1) {
+                    pointer = scanEnd;
+                    break;
+                }
+                const brace = found + offset;
+                const next = da.charCodeAt(brace + 1);
+                if (next === 123 /* { */ || next === 35 /* # */) {
+                    pointer = brace;
+                    break;
+                }
+                pointer = brace + 1;
+            }
+        }
+        if (pointer > start) {
+            if (budget) {
+                spendCbsWork(budget, pointer - start);
+            }
+            nested[nested.length - 1] += start === 0 && pointer === da.length ? da : da.slice(start, pointer);
+            if (pointer === scanEnd) {
+                if (pointer >= da.length && tailStack && tailStack.length > 0) {
+                    da = tailStack.pop()!;
+                    pointer = 0;
+                }
+                continue;
+            }
+        }
+        if (budget) {
+            spendCbsWork(budget, 1);
+        }
+        switch (da.charCodeAt(pointer)) {
+            case 123 /* { */: {
+                pointer++;
+                nested.push("");
                 setStackType(1);
                 if (budget) {
-                    // `unshift` moves the whole stack.
+                    // Keep the depth charge so huge unclosed inputs still stop at maxWork.
                     spendCbsWork(budget, nested.length >> 8);
                     checkCbsClock(budget);
                 }
                 break;
             }
-            case "#": {
+            case 35 /* # */: {
                 //legacy if statement, deprecated
-                if (da[pointer + 1] !== "}" || nested.length === 1 || stackType[nested.length] !== 1) {
-                    nested[0] += da[pointer];
-                    break;
-                }
                 pointer++;
-                const dat = nested.shift()!;
+                const dat = nested.pop()!;
                 const mc = legacyBlockMatcher(dat, show);
-                nested[0] += mc ?? `{#${dat}#}`;
+                nested[nested.length - 1] += mc ?? `{#${dat}#}`;
                 break;
             }
-            case "}": {
-                if (da[pointer + 1] !== "}" || nested.length === 1 || stackType[nested.length] !== 1) {
-                    nested[0] += da[pointer];
-                    break;
-                }
+            case 125 /* } */: {
                 pointer++;
-                const dat = nested.shift()!;
+                const dat = nested.pop()!;
                 if (budget) {
                     checkCbsClock(budget);
                 }
                 if (dat.startsWith("#") || dat.startsWith(":")) {
-                    if (isPureMode()) {
-                        nested[0] += `{{${dat}}}`;
+                    if (pureModeDepth > 0) {
+                        nested[nested.length - 1] += `{{${dat}}}`;
                         if (dat !== ":else") {
-                            nested.unshift("");
+                            nested.push("");
                             setStackType(6);
                         }
                         break;
                     }
                     const matchResult = blockStartMatcher(ev, show(dat), matcherObj);
                     if (matchResult.type === "nothing") {
-                        nested[0] += `{{${dat}}}`;
+                        nested[nested.length - 1] += `{{${dat}}}`;
                         break;
                     } else {
-                        nested.unshift("");
+                        nested.push("");
                         setStackType(5);
-                        blockNestType.set(nested.length, matchResult);
-                        if (
-                            matchResult.type === "ignore" ||
-                            matchResult.type === "pure" ||
-                            matchResult.type === "each" ||
-                            matchResult.type === "function" ||
-                            matchResult.type === "pure-display" ||
-                            matchResult.type === "escape"
-                        ) {
-                            pureModeNest.set(nested.length, true);
+                        (blockNestType ??= new Map()).set(nested.length, matchResult);
+                        if (isPureBlockType(matchResult.type)) {
+                            pureModeDepth++;
                         }
                         break;
                     }
                 }
                 if (dat.startsWith("/") && !dat.startsWith("//")) {
                     if (stackType[nested.length] === 5) {
-                        const blockType = blockNestType.get(nested.length)!;
-                        if (
-                            blockType.type === "ignore" ||
-                            blockType.type === "pure" ||
-                            blockType.type === "each" ||
-                            blockType.type === "function" ||
-                            blockType.type === "pure-display" ||
-                            blockType.type === "escape"
-                        ) {
-                            pureModeNest.delete(nested.length);
+                        const blockType = blockNestType!.get(nested.length)!;
+                        if (isPureBlockType(blockType.type)) {
+                            pureModeDepth--;
                         }
-                        blockNestType.delete(nested.length);
-                        const dat2 = nested.shift()!;
+                        blockNestType!.delete(nested.length);
+                        const dat2 = nested.pop()!;
                         const matchResult = blockEndMatcher(dat2, blockType, matcherObj, arg.plainValues);
                         if (blockType.type === "each") {
                             const asIndex = blockType.type2!.lastIndexOf(" as ");
@@ -1016,19 +1059,39 @@ function parseText(ev: Evaluator, da: string, arg: CbsParseArg, budget: CbsBudge
                                 }
                                 added += matchResult.replaceAll(slot, value);
                             }
-                            da =
-                                da.substring(0, pointer + 1) +
-                                (blockType.mode === "keep" ? added : added.trim()) +
-                                da.substring(pointer + 1);
+                            const inserted = blockType.mode === "keep" ? added : added.trim();
+                            virtualDaLength += inserted.length;
+                            if (inserted.length > 0) {
+                                const restStart = pointer + 1;
+                                const lastCode = inserted.charCodeAt(inserted.length - 1);
+                                if (restStart < da.length) {
+                                    const rest = da.slice(restStart);
+                                    if (canFormDelimiter(lastCode, rest.charCodeAt(0))) {
+                                        da = inserted + rest;
+                                    } else {
+                                        (tailStack ??= []).push(rest);
+                                        da = inserted;
+                                    }
+                                } else if (
+                                    tailStack &&
+                                    tailStack.length > 0 &&
+                                    canFormDelimiter(lastCode, tailStack[tailStack.length - 1].charCodeAt(0))
+                                ) {
+                                    da = inserted + tailStack.pop()!;
+                                } else {
+                                    da = inserted;
+                                }
+                                pointer = -1;
+                            }
                             if (budget) {
-                                // The splice makes the next read copy the whole text.
-                                spendCbsWork(budget, da.length >> 7);
+                                // Keep charging the equivalent spliced text length.
+                                spendCbsWork(budget, virtualDaLength >> 7);
                                 checkCbsClock(budget);
                             }
                             break;
                         }
                         if (blockType.type === "function") {
-                            functions.set(blockType.funcArg![0], {
+                            (functions ??= new Map()).set(blockType.funcArg![0], {
                                 data: matchResult,
                                 arg: blockType.funcArg!.slice(1),
                             });
@@ -1039,25 +1102,27 @@ function parseText(ev: Evaluator, da: string, arg: CbsParseArg, budget: CbsBudge
                                 // The escapes double the braces at most.
                                 spendCbsWork(budget, matchResult.length);
                             }
-                            nested[0] += matchResult.replaceAll("{{", "\\{\\{").replaceAll("}}", "\\}\\}");
+                            nested[nested.length - 1] += matchResult
+                                .replaceAll("{{", "\\{\\{")
+                                .replaceAll("}}", "\\}\\}");
                             break;
                         }
                         if (matchResult === "") {
                             break;
                         }
-                        nested[0] += matchResult;
+                        nested[nested.length - 1] += matchResult;
                         break;
                     }
                     if (stackType[nested.length] === 6) {
-                        const sft = nested.shift()!;
-                        nested[0] += sft + `{{${dat}}}`;
+                        const sft = nested.pop()!;
+                        nested[nested.length - 1] += sft + `{{${dat}}}`;
                         break;
                     }
                 }
                 if (dat.startsWith("call::")) {
                     const argData = dat.split("::").slice(1);
                     const funcName = argData[0];
-                    const func = functions.get(funcName);
+                    const func = functions?.get(funcName);
                     if (func) {
                         let data = func.data;
                         for (let i = 0; i < argData.length; i++) {
@@ -1066,26 +1131,26 @@ function parseText(ev: Evaluator, da: string, arg: CbsParseArg, budget: CbsBudge
                             }
                             data = data.replaceAll(`{{arg::${i}}}`, argData[i]);
                         }
-                        nested[0] += parse(ev, data, {
+                        nested[nested.length - 1] += parse(ev, data, {
                             ...arg,
                             forStorage: matcherObj.storing(),
-                            functions,
+                            functions: functions!,
                             callStack,
                         });
                         break;
                     }
                 }
-                const mc = isPureMode() ? null : matcher(ev, show(dat), matcherObj, tempVar);
+                const mc = pureModeDepth > 0 ? null : matcher(ev, show(dat), matcherObj, tempVar);
                 if (budget && mc) {
                     spendCbsWork(budget, typeof mc === "string" ? mc.length : (mc.text?.length ?? 0));
                     checkCbsClock(budget);
                 }
                 if (!mc && mc !== "") {
-                    nested[0] += `{{${dat}}}`;
+                    nested[nested.length - 1] += `{{${dat}}}`;
                 } else if (typeof mc === "string") {
-                    nested[0] += hide(mc);
+                    nested[nested.length - 1] += hide(mc);
                 } else {
-                    nested[0] += hide(mc.text);
+                    nested[nested.length - 1] += hide(mc.text);
                     tempVar = mc.var;
                     if (tempVar["__force_return__"]) {
                         return hide(tempVar["__return__"] ?? "null");
@@ -1093,25 +1158,25 @@ function parseText(ev: Evaluator, da: string, arg: CbsParseArg, budget: CbsBudge
                 }
                 break;
             }
-            default: {
-                nested[0] += da[pointer];
-                break;
-            }
         }
         pointer++;
+        while (pointer >= da.length && tailStack && tailStack.length > 0) {
+            da = tailStack.pop()!;
+            pointer = 0;
+        }
     }
     if (nested.length === 1) {
         return nested[0];
     }
-    let result = "";
+    const parts: string[] = [];
     while (nested.length > 1) {
         if (budget) {
-            // `shift` moves the whole stack.
+            // Keep the depth charge so huge unclosed inputs still stop at maxWork.
             spendCbsWork(budget, 1 + (nested.length >> 8));
         }
-        let dat = stackType[nested.length] === 1 ? "{{" : "<";
-        dat += nested.shift();
-        result = dat + result;
+        const prefix = stackType[nested.length] === 1 ? "{{" : "<";
+        parts.push(prefix + nested.pop());
     }
-    return nested[0] + result;
+    parts.push(nested[0]);
+    return parts.reverse().join("");
 }

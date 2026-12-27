@@ -167,10 +167,11 @@ tests.
 - A pass whose result is stored as the message (`forStorage`: `editinput`, `editoutput` and the CBS pass over the chat)
   keeps `{{comment:...}}` and `{{hidden_key:...}}` in it, except inside another call's arguments. The display shows the
   comment and the lore scan reads the key. Upstream deletes both when it sends.
-- The evaluator has quadratic paths in nesting, `#each` and `filter`. The cooperative budget bounds total work across
-  branches of a `call::` fan-out, while the call stack limit bounds nesting. A budget error terminates server jobs that
-  hit it. Decision: the limits are policy (`server/src/jobs/cbsHost.ts`); the `call::` trade-off is pinned in
-  `server/src/tests/cbsCallDepth.test.ts`.
+- Nesting (`push`/`pop`), `#each` tail queuing (rejoining delimiter boundaries) and `filter` deduplication (`Map`) no
+  longer run quadratic array shifts, prefix copies or `indexOf` scans. The budget still keeps the original depth,
+  spliced-length and `filter` lookup charges so runaway inputs and `call::` fan-outs still hit `maxWork`, while the call
+  stack limits nesting. A budget error terminates server jobs that hit it. Decision: the limits are policy
+  (`server/src/jobs/cbsHost.ts`); `call::` is pinned in `server/src/tests/cbsCallDepth.test.ts`.
 
 ### Gotchas
 

@@ -458,3 +458,50 @@ describe("number and code block macros", () => {
         expect(parse(written)).toBe(`<pre-hljs-placeholder lang="cpp">${code}</pre-hljs-placeholder>`);
     });
 });
+
+describe("optimized runtime edge cases", () => {
+    const parse = (text: string, db: Database = parity.database) =>
+        createNodeCbsEvaluator(db, { selectedCharID: 0 }).risuChatParser(text);
+
+    it("keeps lone unary and operator tokens in calcString identical to the shunting-yard contract", () => {
+        expect(parse("{{? -}} {{? --}} {{? +-}} {{? (-)}} {{? 1-+2}} {{? 1--2}}")).toBe("NaN 0 NaN 0 3 3");
+        expect(parse("{{? null==0}} {{? NULL!=1}}")).toBe("1 1");
+    });
+
+    it("rejoins #each tails when an emitted boundary can form a CBS delimiter", () => {
+        expect(parse('{{#each ["{"] as a}}{{slot::a}}{{/each}}{user}}')).toBe("User");
+        expect(parse('{{#each ["x"] as a}}{{#each ["{"] as b}}{{slot::b}}{{/each}}{{/each}}{char}}')).toBe("Sel");
+        expect(parse('{{#each ["{"] as a}}{{slot::a}}{{/each}}#if 1}}ok{{/if}}')).toBe("{{if 1}}ok{{/if}}");
+        expect(parse('{{#each ["a"] as a}}{{#if 1}}{{slot::a}}{{/if}}{{/each}}{{char}}')).toBe("aSel");
+        expect(parse('{{#each ["{"] as a}}{{slot::a}}{{/each}}{{#each [""] as b}}{{slot::b}}{{/each}}{user}}')).toBe(
+            '{{{{each [""] as b}}{{slot::b}}{{/each}}{user}}',
+        );
+    });
+
+    it("keeps filter type distinction, order, and mode behavior", () => {
+        const list = '["",0,-0,"0",1,"1",true,false,null,"","a","b","a"]';
+        expect(parse(`{{filter::${list}::all}}`)).toBe('[0,"0",1,"1",true,false,null,"a","b"]');
+        expect(parse(`{{filter::${list}::unique}}`)).toBe('["",0,"0",1,"1",true,false,null,"a","b"]');
+        expect(parse(`{{filter::${list}::nonempty}}`)).toBe('[0,0,"0",1,"1",true,false,null,"a","b","a"]');
+    });
+
+    it("keeps tonumber whitespace and surrogate handling and crypt shift wrapping", () => {
+        expect(parse("{{tonumber::a1😀.2\uD83D3\uDE00\u00a0\t\n}}")).toBe("1.23\u00a0\t\n");
+        expect(parse("{{crypt::ab::65536}}")).toBe("ab");
+        expect(parse("{{crypt::ab::-1}}")).toBe("`a");
+    });
+
+    it("filters chardisplayasset through the Set path when there are more than eight exclusions", () => {
+        const db = clone(parity.database) as Database;
+        const sel = db.characters[0] as character;
+        sel.prebuiltAssetCommand = true;
+        sel.prebuiltAssetExclude = Array.from({ length: 12 }, (_, i) => `ex-${i}`);
+        sel.additionalAssets = [
+            ["keep-0", "ok-0", "png"],
+            ["drop-1", "ex-1", "png"],
+            ["drop-11", "ex-11", "png"],
+            ["keep-1", "ok-1", "png"],
+        ];
+        expect(parse("{{chardisplayasset}}", db)).toBe('["keep-0","keep-1"]');
+    });
+});

@@ -8,6 +8,9 @@ import type { CbsCharacter, CBSRegisterArg, matcherArg } from "./types.ts";
 
 export type { CBSRegisterArg, CbsConditions, matcherArg, RegisterCallback } from "./types.ts";
 
+const utf8Encoder = new TextEncoder();
+const utf8Decoder = new TextDecoder();
+
 /**
  * The CBS function registry, shared by the client and the server. The application state (the
  * database, the chat variables, the selection, the modules, the trigger, the viewport, the browser
@@ -1219,11 +1222,30 @@ export function registerCBS(arg: CBSRegisterArg) {
     registerFunction({
         name: "tonumber",
         callback: (str, matcherArg, args, vars) => {
-            return [...args[0]]
-                .filter((v) => {
-                    return !isNaN(Number(v)) || v === ".";
-                })
-                .join("");
+            const input = args[0];
+            let out = "";
+            let start = -1;
+            for (let i = 0; i < input.length; i++) {
+                const code = input.charCodeAt(i);
+                const keep =
+                    (code >= 48 && code <= 57) ||
+                    code === 46 ||
+                    code === 32 ||
+                    (code >= 9 && code <= 13) ||
+                    (code > 127 && !isNaN(Number(input[i])));
+                if (keep) {
+                    if (start === -1) {
+                        start = i;
+                    }
+                } else if (start !== -1) {
+                    out += input.slice(start, i);
+                    start = -1;
+                }
+            }
+            if (start !== -1) {
+                out += input.slice(start);
+            }
+            return out;
         },
         alias: [],
         description:
@@ -1620,16 +1642,23 @@ export function registerCBS(arg: CBSRegisterArg) {
                 return makeArray([]);
             }
 
+            const assets = selchar?.additionalAssets ?? [];
+            if (assets.length === 0) {
+                return makeArray([]);
+            }
             const excludes = selchar.prebuiltAssetExclude ?? [];
-            const arr = (selchar?.additionalAssets ?? []).filter((f) => {
-                return !excludes.includes(f[1]);
-            });
-
-            return makeArray(
-                arr.map((f) => {
-                    return f[0];
-                }),
-            );
+            if (excludes.length === 0) {
+                return makeArray(assets.map((f) => f[0]));
+            }
+            const excludeSet = excludes.length > 8 ? new Set(excludes) : null;
+            const out: string[] = [];
+            for (let i = 0; i < assets.length; i++) {
+                const asset = assets[i];
+                if (excludeSet ? !excludeSet.has(asset[1]) : !excludes.includes(asset[1])) {
+                    out.push(asset[0]);
+                }
+            }
+            return makeArray(out);
         },
         alias: [],
         description:
@@ -1784,29 +1813,28 @@ export function registerCBS(arg: CBSRegisterArg) {
         name: "filter",
         callback: (str, matcherArg, args, vars) => {
             const array = parseArray(args[0]);
-            const filterTypes = ["all", "nonempty", "unique"];
-            let filterType = filterTypes.indexOf(args[1]);
-            if (filterType === -1) {
-                filterType = 0;
+            const filterType = args[1] === "nonempty" ? 1 : args[1] === "unique" ? 2 : 0;
+            if (filterType === 1) {
+                return makeArray(array.filter((f) => f !== ""));
             }
-            // `indexOf` per element: each search is charged by how far it went.
-            const firstIndexOf = (f: unknown) => {
-                const at = array.indexOf(f);
-                spend(1 + (at === -1 ? array.length : at) / 64);
-                return at;
-            };
-            return makeArray(
-                array.filter((f, i) => {
-                    switch (filterType) {
-                        case 0:
-                            return f !== "" && i === firstIndexOf(f);
-                        case 1:
-                            return f !== "";
-                        case 2:
-                            return i === firstIndexOf(f);
-                    }
-                }),
-            );
+            // Keep the original per-lookup distance charge so long distinct lists still hit maxWork.
+            const seen = new Map<unknown, number>();
+            const out: unknown[] = [];
+            for (let i = 0; i < array.length; i++) {
+                const f = array[i];
+                if (filterType === 0 && f === "") {
+                    continue;
+                }
+                const first = seen.get(f);
+                if (first === undefined) {
+                    seen.set(f, i);
+                    spend(1 + i / 64);
+                    out.push(f);
+                } else {
+                    spend(1 + first / 64);
+                }
+            }
+            return makeArray(out);
         },
         alias: [],
         description:
@@ -2126,7 +2154,7 @@ export function registerCBS(arg: CBSRegisterArg) {
     registerFunction({
         name: "xor",
         callback: (str, matcherArg, args, vars) => {
-            const buf = new TextEncoder().encode(args[0]);
+            const buf = utf8Encoder.encode(args[0]);
             for (let i = 0; i < buf.length; i++) {
                 buf[i] ^= 0xff;
             }
@@ -2144,7 +2172,7 @@ export function registerCBS(arg: CBSRegisterArg) {
             for (let i = 0; i < buf.length; i++) {
                 buf[i] ^= 0xff;
             }
-            return new TextDecoder().decode(buf);
+            return utf8Decoder.decode(buf);
         },
         alias: ["xordecode", "xord"],
         description:
@@ -2159,18 +2187,16 @@ export function registerCBS(arg: CBSRegisterArg) {
                 shift = 32768;
             }
 
+            const input = args[0];
+            const len = input.length;
             let result = "";
-            for (let i = 0; i < args[0].length; i++) {
-                const charCode = args[0].charCodeAt(i);
-                if (charCode > 65535) {
-                    result += args[0][i];
-                    continue;
+            for (let offset = 0; offset < len; offset += 4096) {
+                const end = Math.min(offset + 4096, len);
+                const chunk: number[] = new Array(end - offset);
+                for (let i = offset; i < end; i++) {
+                    chunk[i - offset] = input.charCodeAt(i) + shift;
                 }
-                let shiftedCode = charCode + shift;
-                if (shiftedCode > 65535) {
-                    shiftedCode -= 65536;
-                }
-                result += String.fromCharCode(shiftedCode);
+                result += String.fromCharCode(...chunk);
             }
             return result;
         },
