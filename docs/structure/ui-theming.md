@@ -18,8 +18,8 @@ Look for component contracts in their `<script>` headers and module contracts in
 ### Sidebar
 
 - `src/lib/SideBars/Sidebar.svelte`: the character rail and folders (`RISU_SIDEBAR_DRAG_TYPE`, `checkCharOrder`), pane
-  selection and `--sidebar-gutter` contract, and chat status badges. `CharConfig` and `DevTool` load on first use. The
-  `memory` badge comes from memory tasks and `health` comes from
+  selection and `--sidebar-gutter` / `--sidebar-gutter-size` contracts, and chat status badges. `CharConfig` and
+  `DevTool` load on first use. The `memory` badge comes from memory tasks and `health` comes from
   [Structured Memory](structured-memory/read.md#the-health-badge).
 - Plugin buttons registered at `hamburger` appear on the rail when `menuSideBar` is enabled and in the top or bottom
   hamburger menu otherwise. All three placements use `additionalHamburgerMenu`.
@@ -108,6 +108,12 @@ Look for component contracts in their `<script>` headers and module contracts in
 - `App` mounts `src/lib/Others/PromptCacheInspectorModal.svelte`. The meter and alerts call `openPromptInspector` in
   `src/ts/promptInspector.svelte.ts`. At `lg` and up the diff columns scroll independently above their minimum height.
   Otherwise the body scrolls. Set `shrink-0` on flex-column children with `overflow` to prevent clipping.
+- `src/lib/Others/OnboardingModal.svelte`, `src/lib/Others/OnboardingFloatingButton.svelte`,
+  `src/lib/SideBars/OnboardingEditor.svelte`, and `src/ts/onboarding.ts`: character onboarding forms and custom HTML
+  (`getActiveOnboarding` excludes groups; answers and `onboardingDone` write through `chatStore` with prototype-safe
+  `Object.create(null)`/`Object.hasOwn`/`SvelteMap`). `OnboardingModal` toggles `x-risu-selected` for DOMPurify-prefixed
+  choices; custom HTML runs through [`parseOnboardingHTML`](cbs-rendering/display.md#client-host-and-renderer) and
+  disables or falls back under `SafeModeStore`.
 - HypaV3 modal/progress UI is chat-specific; its data and task fences belong to [memory](memory.md).
 
 ### Editor drafts
@@ -233,6 +239,11 @@ Look for component contracts in their `<script>` headers and module contracts in
   `src/ts/gui/animation.ts` `updateAnimationSpeed` and `src/ts/gui/guisize.ts` `updateGuisize` apply the other display
   values. Boot calls these together ([app shell](app-shell.md#boot)); `src/ts/gui/displayApply.ts`
   `applyDisplaySettings` runs all four for the writers named under Flows.
+- `aurora` (`src/ts/gui/auroraArt.ts` `startAuroraArt`, `html.risu-aurora`, `html.risu-aurora-light`,
+  `html.risu-aurora-font`): deterministic night/dawn halftone sky canvas with `matchMedia` DPR redraws, cleanup, and
+  missing-API guards. Desktop sets `--sidebar-gutter-size: 1rem` on `.sidebar-layout-slot`; `.risu-sidebar-overlay`
+  resets it to `0rem` via descendant selectors. Corner roundness scaling (`--risu-radius-scale`) is not implemented, so
+  Aurora uses default radii.
 - Native controls, prose inversion and built-in chat text colors share the dark fallback for an unknown palette type.
 - A message row takes its text colors for the surface it is drawn on, which `messageSurface` names. The bubbles of
   `mobilechat` and `cardboard` are light under every palette. The cards of `metatron` and the screen between a picture
@@ -367,8 +378,10 @@ Look for component contracts in their `<script>` headers and module contracts in
 
 - Focused:
   `pnpm --silent test:agent src/lib/ChatScreens src/lib/SideBars src/lib/UI src/lib/Others src/lib/Mobile src/ts/gui`,
-  plus `src/ts/{tokenCountField,stores.popupEditorSession}.test.ts` for the logic outside those folders
-  (`src/lib/UI/GUI/MultiLangInput.test.ts` covers `MultiLangInput` resyncing, tab pruning, and `+` filtering).
+  plus `src/ts/{onboarding,tokenCountField,stores.popupEditorSession}.test.ts` for the logic outside those folders
+  (`src/ts/gui/auroraArt.test.ts` covers sky rendering, DPR redraws, and cleanup;
+  `src/lib/Others/Onboarding.svelte.test.ts` covers modal/floating-button safe mode and HTML bindings;
+  `src/lib/UI/GUI/MultiLangInput.test.ts` covers `MultiLangInput` resyncing, tab pruning, and `+` filtering).
 - `slow`: none in this guide's paths.
 - Run browser specs by path with `pnpm --silent test:agent --e2e <spec>`. `e2e/personaBinding.spec.ts` covers the
   binding panel and Chat Settings dialog, `e2e/readersCharacters.spec.ts` covers sidebar folders and character

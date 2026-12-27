@@ -57,8 +57,9 @@ Read the module header or the named entrypoint with its code.
 
 ### Character editor
 
-- `src/lib/SideBars/CharConfig.svelte` edits the head, even on a pinned chat. See its header and `createBaseV2` for
-  private cards, [editor token counts](ui-theming.md#editor-token-counts) for `shownTab` and
+- `src/lib/SideBars/CharConfig.svelte` edits the head, even on a pinned chat; tab 4 mounts
+  [`OnboardingEditor.svelte`](ui-theming.md#dialogs-popovers-and-portals). See its header and `createBaseV2` for private
+  cards, [editor token counts](ui-theming.md#editor-token-counts) for `shownTab` and
   [Web Push](network-jobs.md#web-push) for `customNotificationMessage`.
 - After `importRegex([])`, `CharConfig` rechecks the character and appends to its current `customscript`. Cancel, trash
   or deletion stops the write. Convert to module uses `addModule` to validate before insertion.
@@ -300,7 +301,8 @@ launch-queue files. It passes the cached response's `Blob` to the card, preset a
   portrait, cleared on CharX module import for `moduleNoneImage`.
 - Import maps valid `extensions.depth_prompt` to the native field. `createBaseV2` omits emotions and additional assets
   but preserves regex lore keys via `use_regex`. `createBaseV3` includes both asset lists. Both carry
-  `structuredMemoryInstructions` in `extensions.risuai`.
+  `structuredMemoryInstructions` and `onboarding` in `extensions.risuai`; card import reads `onboarding` through
+  `normalizeOnboarding` (`shared/onboarding.ts`).
 - V3 maps `x-risu-vits` assets by name in `extensions.risuai.vits`. `exportCharacterCard` bypasses `compressExportImage`
   for VITS and gives its JSON files a `.bin` suffix in CharX. Readers skip non-card `.json` entries. Import rebuilds
   `vits` and throws on missing mapped assets.

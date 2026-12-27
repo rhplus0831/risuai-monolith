@@ -481,7 +481,10 @@
     { "match": "src/ts/tokenizer.test.ts", "guide": "tokenizers" },
     { "match": "src/ts/globalApiNativeFetch.test.ts", "guide": "network-jobs" },
     { "match": "src/ts/chatLoadPages.test.ts", "guide": "chat-screen" },
-    { "match": "src/ts/{stores.popupEditorSession,tokenCountField}.test.ts", "guide": "ui-theming" },
+    {
+      "match": "src/ts/{onboarding.{ts,test.ts},{stores.popupEditorSession,tokenCountField}.test.ts}",
+      "guide": "ui-theming"
+    },
     {
       "match": "src/ts/network/requestHistory.test.ts",
       "guide": "diagnostics"
@@ -650,7 +653,7 @@
       "guide": "chat-screen"
     },
     {
-      "match": "src/lib/ChatScreens/DefaultChatScreen.{controls,foreignProgress,screenshot}.test.ts",
+      "match": "src/lib/ChatScreens/DefaultChatScreen.{controls,foreignProgress,onboarding,screenshot}.test.ts",
       "guide": "chat-screen"
     },
     {

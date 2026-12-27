@@ -72,6 +72,9 @@
   the settings-only copy carries it. When it is `true`, prompt assembly, memory tasks, and Structured Memory leave out
   the greeting ([assembly](server-generation.md#prompt-job-execution), [memory](memory.md#memory-writes),
   [citations](structured-memory/records.md#invariants)).
+- `Chat.onboardingDone` is an optional boolean that `chatMetaError` type-checks. Checkpoints capture it
+  (`CHECKPOINT_CHAT_FIELDS`) and the settings-only copy drops it (`SETTINGS_COPY_CHAT_FIELDS`). See
+  [onboarding](ui-theming.md#dialogs-popovers-and-portals).
 - `shared/ooc.ts` validates [OOC sessions](ooc-session.md). See [map merges](chat-store.md#map-merges) for `oocLog`
   first-answer rules and memo writes.
 - `Chat.memos` holds `ChatMemo` records outside summaries. `MAX_CHAT_MEMOS` caps additions. Concurrent writes and

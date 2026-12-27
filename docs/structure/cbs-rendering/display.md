@@ -11,8 +11,12 @@ edits.
 
 - `src/ts/parser/parser.svelte.ts`: the client host of the evaluator and the renderer (module header; `risuChatParser`,
   `risuChatParserScoped`, `risuChatParserForDisplay`, `isDisplayCbsHistoryFree`, `CLIENT_CBS_LIMITS`, `ParseMarkdown`,
-  `renderMarkdown`/`renderHighlightableMarkdown`, `trimMarkdown`, `trimMarkdownSharingStyles`, `parseMarkdownSafe`;
-  assets: `parseAdditionalAssets`, `assetRegex`, `resetAssetsCache`, `syncAssetsCache`, `getClosestMatch`).
+  `renderMarkdown`/`renderHighlightableMarkdown`, `trimMarkdown`, `trimMarkdownSharingStyles`, `parseMarkdownSafe`,
+  `parseOnboardingHTML`; assets: `parseAdditionalAssets`, `assetRegex`, `resetAssetsCache`, `syncAssetsCache`,
+  `getClosestMatch`).
+- `parseOnboardingHTML` uses `onboardingPurifyConfig` (adding only the four onboarding binding attributes), scopes
+  `<style>` to `.chattext`, filters `@import` hosts, closes remote media, and returns `""` while `SafeModeStore` is
+  active.
 - `src/ts/parser/chatStyles.ts`: the chat screen's shared row stylesheets (module header; `ChatStyleRegistry`,
   `ChatStyle`, `setChatStyleRegistry`/`getChatStyleRegistry`); `src/lib/ChatScreens/ChatRowStyles.svelte` holds a row's
   uses by value, so an equal re-render keeps them. See [Shared styles](#shared-styles).

@@ -15,13 +15,19 @@ message jumps, navigation, greeting controls, automatic suggestions and screensh
 ### Chat screen
 
 - `src/lib/ChatScreens/ChatScreen.svelte` selects the layout from the theme and the
-  [effective character](characters-modules.md#character-versions), applies the custom background and isolates the chat's
-  stacking context under [popups](ui-theming.md#dialogs-popovers-and-portals). Within it the bars above the transcript
-  lie over the emotion window (`ResizeBox.svelte`) and beside the side menu's arrow (`chat-screen-bars` in
-  `src/styles.css`).
+  [effective character](characters-modules.md#character-versions), applies the custom background, adds
+  `risu-main-stage`/`risu-stage-chat` for Aurora, and isolates the chat's stacking context under
+  [popups](ui-theming.md#dialogs-popovers-and-portals). Within it the bars above the transcript lie over the emotion
+  window (`ResizeBox.svelte`) and beside the side menu's arrow (`chat-screen-bars` in `src/styles.css`).
 - `src/lib/ChatScreens/DefaultChatScreen.svelte`: home/playground/closed-chat selection, composers and menus, and the
   [transcript window](#transcript-window) (`loadPages`, `windowEnd`, `pageHistory`, `onTrim`). Its header defines the
-  `chat-screen-content-width` contract with `src/styles.css`, which also styles the `metatron` cards.
+  `chat-screen-content-width` contract with `src/styles.css`, which also styles the `metatron` cards and Aurora markers
+  (`.risu-chat-composer`, `.risu-chat-input-bar`, `.risu-chat-menu-toggle`, `chatPinnedToBottom`/`.risu-chat-pinned`,
+  `fitChatMenu`/`--risu-chat-menu-room`).
+- For [onboarding](ui-theming.md#dialogs-popovers-and-portals), `DefaultChatScreen.svelte` auto-launches
+  `onboardingModalStore.open` once per `chatKey` (`autoLaunchedOnboardingChats`) on open, loaded, empty, non-playground
+  chats with settled effective card state, and mounts the pending banner (`.risu-card`), menu item, and
+  `OnboardingFloatingButton`.
 - Until the selected chat loads, the screen shows loading or `selectedLoad.error` with `retrySelectedChatLoad`.
 - `src/lib/ChatScreens/ClosedChatScreen.svelte` reopens the last selected chat.
 - `src/lib/ChatScreens/messageJump.ts`: `runMessageJump`. See [Message jumps](#message-jumps).
@@ -352,7 +358,9 @@ the in-memory [section store](dynamic-prompt.md#dynamic-section-placement).
   `authFetch` answers for count and history checks. The memory suite controls title reads.
 - `DefaultChatScreen.controls.test.ts` and `DefaultChatScreen.foreignProgress.test.ts` mock the screen's children. The
   controls and `DefaultChatScreen.drafts.test.ts` suites cover sends from a detached window. `tests/ChatsStub.svelte`
-  supplies the transcript's follow, reveal, hold and new-message interfaces.
+  supplies the transcript's follow, reveal, hold and new-message interfaces. `ChatScreen.test.ts` covers Aurora stage
+  classes; `DefaultChatScreen.onboarding.test.ts` covers auto-launch, dismissal, completed chats, and existing-chat
+  banner fallback.
 - `installScreenJournal` in `src/lib/ChatScreens/tests/draftBrowser.ts` gives screenshot and foreign-progress cases
   fresh journals. [`mountComposer`](chat-pipeline.md#tests) closes the journal on reload and keeps IndexedDB, Web Locks
   and simulated time.

@@ -24,8 +24,9 @@ This guide covers boot, screen selection, home, URL history, global stores, plat
   entry releases its reference to the pending read once the app takes it or the import fails. A stylesheet preload
   listener can otherwise retain the original boot data after records are replaced or deleted.
 - `src/App.svelte` documents [screen selection](#screen-selection), overlays, file drops and the keep-alive gesture. Its
-  module script uses `lazyComponent` (`src/ts/gui/lazyComponent.svelte.ts`) for settings, the grid, Remote Host and many
-  overlays.
+  module script uses `lazyComponent` (`src/ts/gui/lazyComponent.svelte.ts`) for settings, the grid, Remote Host,
+  `onboardingModalScreen` (`onboardingModalStore`), and many overlays. Its Aurora `$effect` toggles `html.risu-aurora*`
+  and runs [`startAuroraArt`](ui-theming.md#theme); the narrow-screen sidebar wrapper carries `risu-sidebar-overlay`.
 - `src/ts/keepAliveAudio.ts` `createKeepAliveAudio`: "Keep Session Alive: Via Sound"
   (`settings.ui.keepSessionAlive === "sound"`); its header documents the audio requirements.
 

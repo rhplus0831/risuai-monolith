@@ -24,6 +24,9 @@ and [prompt templates](chat-pipeline.md#prompt-and-templates) for execution.
   and `shared/togglePresets.ts` define record schemas and normalizers. See also `shared/settings.ts`, `shared/prompt.ts`
   and `shared/llm.ts` ([models](llm-requests.md)) for field types.
 - `shared/recordPatch.ts`, `shared/mutationValidation.ts`: patch validation/application and mutation errors.
+- `shared/onboarding.ts` (`normalizeOnboarding`, `normalizeCharacterOnboardingRecord`) owns
+  [character onboarding](ui-theming.md#dialogs-popovers-and-portals) defaults, duplicate-ID validation, and binding
+  attribute names; `onboarding` sits in `CHARACTER_SHAPE_FIELDS` and `CARD_SNAPSHOT_FIELDS`.
 - `shared/ooc.ts` validates [stored OOC data](ooc-session.md#shared-records). `shared/inputHooks.ts` owns the schema and
   defaults for [input hooks](chat-pipeline.md).
 - `shared/itemFolders.ts` defines `ItemFolder`, `normalizeItemFolders` and membership readers for the five folder
