@@ -343,3 +343,32 @@ it("speaks with the next voice although the previous one fails to release", asyn
     expect(broken.dispose).toHaveBeenCalledOnce();
     expect(next).toHaveBeenCalledExactlyOnceWith("two", {});
 });
+
+it("skips pre-aborted runTransformers calls and interrupts active generation via stopping_criteria", async () => {
+    const { runTransformers } = await import("./transformers");
+    const preAborted = new AbortController();
+    preAborted.abort();
+    await expect(runTransformers("hi", "model", {}, "wasm", preAborted.signal)).rejects.toMatchObject({
+        name: "AbortError",
+    });
+    expect(pipeline).not.toHaveBeenCalled();
+
+    const controller = new AbortController();
+    let seenStopper: { interrupted: boolean } | undefined;
+    const gen = Object.assign(
+        vi.fn(async (_text: string, config: { stopping_criteria?: Array<{ interrupted: boolean }> }) => {
+            seenStopper = config.stopping_criteria?.[0];
+            expect(seenStopper?.interrupted).toBe(false);
+            controller.abort();
+            expect(seenStopper?.interrupted).toBe(true);
+            return [{ generated_text: "late" }];
+        }),
+        { dispose: vi.fn(async () => {}) },
+    );
+    pipeline.mockResolvedValueOnce(gen);
+
+    await expect(runTransformers("hi", "model", {}, "wasm", controller.signal)).rejects.toMatchObject({
+        name: "AbortError",
+    });
+    expect(gen.dispose).toHaveBeenCalledOnce();
+});

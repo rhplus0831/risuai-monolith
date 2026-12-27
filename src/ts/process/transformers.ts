@@ -83,28 +83,58 @@ async function releaseGenerator(generator: TextGenerationPipeline) {
 /**
  * Text generation for `requestWebLLM` returns the first output, prompt included. Reuse one idle
  * pipeline for five minutes. Overlapping requests keep exclusive use of their own generators,
- * and only the latest request can leave its generator in the cache.
+ * and only the latest request can leave its generator in the cache. An optional `abortSignal`
+ * stops loading/generation via `InterruptableStoppingCriteria` and rejects with `AbortError`.
  */
 export const runTransformers = async (
     baseText: string,
     model: string,
     config: TextGenerationConfig,
     device: GeneratorSlot["device"] = "wasm",
+    abortSignal?: AbortSignal | null,
 ) => {
+    const throwIfAborted = () => {
+        if (abortSignal?.aborted) {
+            throw new DOMException("Aborted", "AbortError");
+        }
+    };
+    throwIfAborted();
     await initTransformers();
-    const { pipeline } = await import("@huggingface/transformers");
+    throwIfAborted();
+    const { pipeline, InterruptableStoppingCriteria, StoppingCriteriaList } = await import("@huggingface/transformers");
+    throwIfAborted();
     const previous = generation;
     const current: GeneratorSlot = { model, device };
     generation = current;
     let generator: TextGenerationPipeline | undefined;
-    if (previous?.idle) {
-        clearTimeout(previous.idle.timer);
-        if (previous.model === model && previous.device === device) generator = previous.idle.generator;
-        else await releaseGenerator(previous.idle.generator);
-    }
-    generator ??= await pipeline("text-generation", model, { device });
+    let removeAbort: (() => void) | undefined;
     try {
-        const output = (await generator(baseText, config)) as TextGenerationOutput;
+        if (previous?.idle) {
+            clearTimeout(previous.idle.timer);
+            if (previous.model === model && previous.device === device) generator = previous.idle.generator;
+            else await releaseGenerator(previous.idle.generator);
+        }
+        throwIfAborted();
+        generator ??= await pipeline("text-generation", model, { device });
+        throwIfAborted();
+        let runConfig = config;
+        if (abortSignal) {
+            const stopper = new InterruptableStoppingCriteria();
+            const onAbort = () => stopper.interrupt();
+            abortSignal.addEventListener("abort", onAbort, { once: true });
+            removeAbort = () => abortSignal.removeEventListener("abort", onAbort);
+            const existing = config.stopping_criteria;
+            const stopping_criteria = !existing
+                ? [stopper]
+                : existing instanceof StoppingCriteriaList
+                  ? [...existing, stopper]
+                  : Array.isArray(existing)
+                    ? [...existing, stopper]
+                    : [existing, stopper];
+            runConfig = { ...config, stopping_criteria };
+        }
+        const output = (await generator(baseText, runConfig)) as TextGenerationOutput;
+        throwIfAborted();
         if (generation === current) {
             const timer = setTimeout(() => {
                 generation = undefined;
@@ -114,7 +144,11 @@ export const runTransformers = async (
         }
         return output[0];
     } finally {
-        if (!current.idle) await releaseGenerator(generator);
+        removeAbort?.();
+        if (!current.idle) {
+            if (generation === current) generation = undefined;
+            if (generator) await releaseGenerator(generator);
+        }
     }
 };
 

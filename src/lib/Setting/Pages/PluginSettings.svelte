@@ -10,6 +10,7 @@
         FolderPlusIcon,
         FolderInputIcon,
         PencilIcon,
+        ArrowUpDownIcon,
     } from "@lucide/svelte";
     import { language } from "src/lang";
     import { alertConfirm, alertConfirmWithCheckbox, alertError, alertInput, alertSelect } from "src/ts/alert";
@@ -39,6 +40,7 @@
         setAllowPluginPrivateNetwork,
     } from "src/ts/plugins/apiV3/permissionStore";
     import PluginDataSettings from "./PluginDataSettings.svelte";
+    import PluginOrderModal from "src/lib/Others/PluginOrderModal.svelte";
     import { uninstallPluginWithStorage } from "src/ts/storage/resourceSync.svelte";
     import { deleteOwnedPluginStorage } from "src/ts/storage/pluginStorageStore.svelte";
     import { recordValueIdentity } from "src/ts/storage/records.svelte";
@@ -90,6 +92,7 @@
     const pluginsOff = safeBootOff("plugins");
     const showParams = new SvelteSet<symbol>();
     let showPluginData = $state(false);
+    let showOrder = $state(false);
     let changingPermissions = $state(false);
     let privateNetworkAllowed = $state(allowPluginPrivateNetwork());
     let savingPrivateNetwork = $state(false);
@@ -1050,5 +1053,27 @@
         >
             <CodeXmlIcon />
         </button>
+
+        {#if (settings.plugins?.filter((p) => p.version === "3.0").length ?? 0) > 1}
+            <button
+                type="button"
+                onclick={() => {
+                    showOrder = true;
+                }}
+                class="hover:text-textcolor cursor-pointer"
+                aria-label={language.pluginLoadOrder}
+                title={language.pluginLoadOrder}
+            >
+                <ArrowUpDownIcon />
+            </button>
+        {/if}
     </div>
+    {#if showOrder}
+        <PluginOrderModal
+            onclose={() => {
+                showOrder = false;
+            }}
+            onapply={requestPluginReload}
+        />
+    {/if}
 {/if}

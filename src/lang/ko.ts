@@ -1316,6 +1316,7 @@ export const languageKorean = {
         sendChat: "사용자를 대신해 채팅 메시지 전송",
         inlay: "채팅 속 이미지와 미디어(인레이) 읽기 및 추가",
         globalStyle: "채팅 패널의 스타일을 앱 전체에 적용",
+        embedding: "임베딩 및 유사도 검색 사용",
     },
     pluginServerPermissionName: "{host} 서버에 연결",
     pluginRemovalChanged: "저장 중 플러그인 데이터가 변경되었습니다. 플러그인을 확인한 뒤 다시 삭제해 주세요.",
@@ -2874,6 +2875,8 @@ export const languageKorean = {
     notCharxWarn:
         "이 캐릭터는 여러 개의 미디어 에셋을 포함하고 있습니다. 호환성과 안정성을 위해 CharX 포맷으로 내보내는 것을 권장합니다.",
     noPlugins: "설치된 플러그인이 없습니다.",
+    pluginLoadOrder: "플러그인 로드 순서",
+    pluginLoadOrderDesc: "위에 있는 플러그인부터 로드됩니다. 끌어서 순서를 바꾸고 적용하면 플러그인을 다시 불러옵니다.",
     legacyTranslation: "레거시 번역 방식",
     clipboardSuccess: "클립보드에 복사되었습니다.",
     translateContent: "내용 번역",
@@ -5060,6 +5063,8 @@ export const languageKorean = {
         '플러그인 "{}"에서 사용자를 대신해 채팅 메시지를 보내려고 합니다. 실제 AI 응답 요청이 발생합니다.\n\n허용할까요?',
     globalStyleConsent:
         '플러그인 "{}"에서 채팅 패널 스타일을 앱 전체에 적용하려고 합니다. 앱 전체의 모양이 바뀔 수 있습니다.\n\nNO를 누르면 스타일 없이 패널만 표시됩니다. 허용할까요?',
+    embeddingConsent:
+        '플러그인 "{}"에서 설정된 임베딩 서비스를 사용해 임베딩 및 유사도 검색을 실행하려고 합니다. 외부 API 요청이 발생할 수 있습니다.\n\n허용할까요?',
     createFolderOnBranch: "채팅 분기 시 자동으로 폴더 생성",
     goToChat: "채팅으로 이동",
     duplicatePluginFoundUpdateIt: "같은 이름의 플러그인이 이미 설치되어 있습니다. 기존 플러그인을 업데이트할까요?",

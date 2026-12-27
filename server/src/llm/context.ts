@@ -13,7 +13,7 @@ import type { Transport } from "./transport.ts";
 
 /** What a plugin provider answered (`pluginHooks.providers` in the tab). */
 export type PluginProviderAnswer =
-    | { success: boolean; content: string }
+    | { success: boolean; content: string; noRetry?: boolean }
     | { success: true; stream: ReadableStream<StreamResponseChunk> }
     | { none: true };
 

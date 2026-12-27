@@ -41,6 +41,13 @@ export type PluginProviderOptions = {
     tokenizerFunc?: (content: string) => number[] | Promise<number[]>;
 };
 
+export type PluginProviderResult = {
+    success: boolean;
+    content: string | ReadableStream<string>;
+    /** On a failed result, true tells request retries not to retry the request. */
+    noRetry?: boolean;
+};
+
 export type EditFunction = (content: string) => string | null | undefined | Promise<string | null | undefined>;
 export type ReplacerFunction = (content: OpenAIChat[], type: string) => OpenAIChat[] | Promise<OpenAIChat[]>;
 export type AfterRequestReplacerFunction = (content: string, type: string) => string | Promise<string>;
@@ -79,10 +86,7 @@ export function createPluginHookSets(): PluginHookSets {
 export const pluginHooks = {
     providers: new Map<
         string,
-        (
-            arg: PluginProviderArgument,
-            abortSignal?: AbortSignal,
-        ) => Promise<{ success: boolean; content: string | ReadableStream<string> }>
+        (arg: PluginProviderArgument, abortSignal?: AbortSignal) => Promise<PluginProviderResult>
     >(),
     providerOptions: new Map<string, PluginProviderOptions>(),
     ...createPluginHookSets(),

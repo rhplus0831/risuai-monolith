@@ -93,6 +93,12 @@ await Risuai.addProvider("MyProvider", async (args, abortSignal) => {
 - `min_p`, `repetition_penalty`, `top_k`, `top_p`
 - `mode` — always `"v3"` in this callback
 
+**`ProviderResponse` fields:**
+
+- `success` — `false` reports a failure; `content` is then shown as the error message
+- `content` — generated text, or a `ReadableStream<string>` for streaming
+- `noRetry` — optional; set to `true` on a failed response (`success: false`) to skip request retries when retrying cannot fix the error (both tab-direct requests and server-job callbacks honor it)
+
 `temperature` is already scaled for the provider. A successful streaming provider returns a
 `ReadableStream<string>` of text chunks, which Risuai appends to build the reply. For server jobs, the
 total text limit is 4,194,304 UTF-16 code units for both streamed and buffered replies.
@@ -105,9 +111,10 @@ The host also accepts an `options.model` descriptor and uses its
 
 ## Model Requests and Chat Sends
 
-`runLLMModel({ messages, mode, staticModel?, allowPlugins? })` makes a standalone model request without
+`runLLMModel({ messages, mode, staticModel?, allowPlugins?, abortSignal? })` makes a standalone model request without
 appending to the chat. Use a mode of `model`, `submodel`, `memory`, `emotion`, `otherAx`, or `translate`.
-`staticModel` overrides model selection. The result has `type` and `result` fields. Success and failure carry
+`staticModel` overrides model selection. Pass an optional `AbortSignal` as `abortSignal` to cancel an in-flight
+request; unloading the plugin instance also cancels it. The result has `type` and `result` fields. Success and failure carry
 strings, `streaming` carries a stream of cumulative response snapshots, and `multiline` carries role/text pairs.
 The call skips the before/after request replacers. Plugin-format models require `allowPlugins: true`. When opting
 in, keep provider calls from routing back to themselves.
@@ -119,6 +126,20 @@ be data. `runLLMModel` rejects a message with a web address there, and a request
 chat, in that order. An empty string sends without appending a user message. The promise resolves to a boolean.
 Denied `sendChat` permission or a refused, failed, or stopped send can return `false`. The call rejects if the
 target chat is busy, any job callback is running in this tab, or the main model ID starts with `pluginmodel:::`.
+
+## Embeddings and Similarity Search
+
+`similaritySearchScored(query, documents)` and `createEmbeddingIndex()` run vector similarity search using the user's
+configured embedding model and custom URL (no model or URL overrides are exposed). Embeddings share a cache with the
+app's other embedding features. Both APIs require the `embedding` permission (reconfirmed every 3 days); denial or
+unload returns `[]` or `null` (and `EmbeddingIndex.addText` becomes a no-op). Non-string queries or non-string document
+arrays throw an `Error`.
+
+- `similaritySearchScored(query, documents)` performs a one-shot search (duplicates in `documents` are indexed once).
+  Documents are not kept between calls, though cached embeddings are reused.
+- `createEmbeddingIndex()` returns an `EmbeddingIndex` with `addText(texts)` and `similaritySearchScored(query)`. Each
+  method rechecks `embedding` permission on every call. Texts already in the index and duplicates within `texts` are
+  skipped.
 
 ## MCP Integration
 

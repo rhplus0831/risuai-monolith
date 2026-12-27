@@ -1295,6 +1295,7 @@ export const languageEnglish = {
         sendChat: "Send chat messages on your behalf",
         inlay: "Read and add pictures and media in chats (inlays)",
         globalStyle: "Apply its chat panel's styles to the whole app",
+        embedding: "Use embeddings and similarity search",
     },
     pluginServerPermissionName: "Connect to {host}",
     pluginRemovalChanged: "Plugin data changed while saving. Review the plugin and try removing it again.",
@@ -2973,6 +2974,8 @@ export const languageEnglish = {
     notCharxWarn:
         "This character uses multiple assets. It is recommended to export this character as a CharX format for better compatibility.",
     noPlugins: "No Plugins Installed",
+    pluginLoadOrder: "Plugin Load Order",
+    pluginLoadOrderDesc: "Plugins load from the top. Drag to reorder, then apply to reload the plugins.",
     legacyTranslation: "Legacy Translation",
     clipboardSuccess: "Copied to Clipboard",
     translateContent: "Translate Content",
@@ -5720,6 +5723,8 @@ export const languageEnglish = {
     sendChatConsent: 'Plugin "{}" wants to send chat messages on your behalf, triggering AI replies.\n\nAllow this?',
     globalStyleConsent:
         'Plugin "{}" wants to apply its styles to the whole app, which can change how everything looks.\n\nIf you answer No, the panel opens without them. Allow this?',
+    embeddingConsent:
+        'Plugin "{}" wants to use embeddings and similarity search, which may make requests to your configured embedding service.\n\nAllow this?',
     createFolderOnBranch: "Create Folder on Branch",
     hamburgerButtonBottom: "Move Menu Button to Bottom of Sidebar",
     partialBackupImagesMissing: "Partial backup saved. These images were missing and could not be included.",

@@ -28,7 +28,7 @@ import {
     type PluginCallContext,
 } from "../../plugins/apiV3/pluginContext";
 import { auxRequestRefusal } from "../../plugins/devicePlugins";
-import { pluginHooks } from "../../plugins/pluginHooks";
+import { pluginHooks, type PluginProviderResult } from "../../plugins/pluginHooks";
 import { type character, type ModelProfile } from "../../storage/database.svelte";
 import {
     type ChatRef,
@@ -866,20 +866,135 @@ export async function requestChatDataMain(
     };
 }
 
+const abortedRequestResponse = (model?: string): requestDataResponse =>
+    withNoFallback({
+        type: "fail",
+        noRetry: true,
+        result: "Aborted",
+        ...(model !== undefined ? { model } : {}),
+    });
+
 /** Plugin streams carry strings, but some providers return UTF-8 bytes, as on the job channel. */
-async function readPluginFailure(stream: ReadableStream<string | Uint8Array>): Promise<string> {
+async function readPluginFailure(
+    stream: ReadableStream<string | Uint8Array>,
+    abortSignal?: AbortSignal | null,
+): Promise<{ text: string; aborted: boolean }> {
+    if (abortSignal?.aborted) {
+        void stream.cancel(abortSignal.reason).catch(() => {});
+        return { text: "Aborted", aborted: true };
+    }
     const reader = stream.getReader();
     const decoder = new TextDecoder();
     let text = "";
+    let aborted = false;
+    let onAbort: (() => void) | undefined;
+    const abortPromise = abortSignal
+        ? new Promise<{ done: true; value: undefined }>((resolve) => {
+              onAbort = () => {
+                  aborted = true;
+                  void reader.cancel(abortSignal.reason).catch(() => {});
+                  resolve({ done: true, value: undefined });
+              };
+              abortSignal.addEventListener("abort", onAbort, { once: true });
+          })
+        : null;
     try {
         for (;;) {
-            const { done, value } = await reader.read();
-            if (done) return text + decoder.decode();
+            const read = reader.read();
+            const { done, value } = abortPromise ? await Promise.race([read, abortPromise]) : await read;
+            if (aborted) {
+                // Swallow late rejection when releasing a reader with a pending read.
+                void read.catch(() => {});
+                return { text: "Aborted", aborted: true };
+            }
+            if (done) return { text: text + decoder.decode(), aborted: false };
             text += typeof value === "string" ? value : decoder.decode(value, { stream: true });
         }
     } finally {
-        reader.releaseLock();
+        if (onAbort && abortSignal) {
+            abortSignal.removeEventListener("abort", onAbort);
+        }
+        try {
+            reader.releaseLock();
+        } catch {}
     }
+}
+
+/** Converts a plugin provider stream to cumulative snapshots while propagating abort to the source reader. */
+function streamPluginResponse(
+    source: ReadableStream<string | Uint8Array>,
+    abortSignal?: AbortSignal | null,
+): ReadableStream<StreamResponseChunk> {
+    const reader = source.getReader();
+    const decoder = new TextDecoder();
+    let fullText = "";
+    let settled = false;
+    let onAbort: (() => void) | undefined;
+    const cleanup = () => {
+        if (onAbort && abortSignal) {
+            abortSignal.removeEventListener("abort", onAbort);
+            onAbort = undefined;
+        }
+    };
+    const release = () => {
+        cleanup();
+        try {
+            reader.releaseLock();
+        } catch {}
+    };
+    return new ReadableStream<StreamResponseChunk>({
+        start(controller) {
+            if (!abortSignal) return;
+            onAbort = () => {
+                if (settled) return;
+                settled = true;
+                const reason = abortSignal.reason ?? new DOMException("Aborted", "AbortError");
+                void reader.cancel(reason).catch(() => {});
+                release();
+                controller.error(reason);
+            };
+            if (abortSignal.aborted) {
+                onAbort();
+                return;
+            }
+            abortSignal.addEventListener("abort", onAbort, { once: true });
+        },
+        async pull(controller) {
+            if (settled) return;
+            try {
+                const { done, value } = await reader.read();
+                if (settled) return;
+                if (done) {
+                    settled = true;
+                    const tail = decoder.decode();
+                    if (tail) {
+                        fullText += tail;
+                        controller.enqueue({ "0": fullText });
+                    }
+                    release();
+                    controller.close();
+                    return;
+                }
+                fullText += typeof value === "string" ? value : decoder.decode(value, { stream: true });
+                controller.enqueue({ "0": fullText });
+            } catch (error) {
+                if (settled) return;
+                settled = true;
+                release();
+                controller.error(error);
+            }
+        },
+        cancel(reason) {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            const cancelling = reader.cancel(reason).catch(() => {});
+            try {
+                reader.releaseLock();
+            } catch {}
+            return cancelling;
+        },
+    });
 }
 
 async function requestPlugin(arg: RequestDataArgumentExtended): Promise<requestDataResponse> {
@@ -888,12 +1003,15 @@ async function requestPlugin(arg: RequestDataArgumentExtended): Promise<requestD
     const model = isV3Model
         ? arg.aiModel.replace("pluginmodel:::", "")
         : (presetFieldValue(arg.modelProfile, "currentPluginProvider") as string);
+    if (arg.abortSignal?.aborted) {
+        return abortedRequestResponse(responseModel);
+    }
     try {
         const formated = arg.formated;
         const maxTokens = arg.maxTokens;
         const providerFunction = pluginHooks.providers.get(model);
 
-        const d = providerFunction
+        const d: PluginProviderResult = providerFunction
             ? await invokeHook(
                   providerFunction,
                   arg.pluginContext ?? displayTarget(arg) ?? capturePluginContext(arg.chatRef),
@@ -928,28 +1046,32 @@ async function requestPlugin(arg: RequestDataArgumentExtended): Promise<requestD
                 result: language.errors.unknownModel,
                 model: responseModel,
             };
+        } else if (d.content instanceof ReadableStream && arg.abortSignal?.aborted) {
+            void d.content.cancel(arg.abortSignal.reason).catch(() => {});
+            return abortedRequestResponse(responseModel);
         } else if (!d.success) {
+            if (d.content instanceof ReadableStream) {
+                const failure = await readPluginFailure(d.content, arg.abortSignal);
+                if (failure.aborted) {
+                    return abortedRequestResponse(responseModel);
+                }
+                return {
+                    type: "fail",
+                    result: failure.text,
+                    ...(d.noRetry === true ? { noRetry: true } : {}),
+                    model: responseModel,
+                };
+            }
             return {
                 type: "fail",
-                result: d.content instanceof ReadableStream ? await readPluginFailure(d.content) : d.content,
+                result: d.content,
+                ...(d.noRetry === true ? { noRetry: true } : {}),
                 model: responseModel,
             };
         } else if (d.content instanceof ReadableStream) {
-            let fullText = "";
-            const decoder = new TextDecoder();
-            const piper = new TransformStream<string | Uint8Array, StreamResponseChunk>({
-                transform(chunk, control) {
-                    // Bytes would otherwise join as numbers, and a buffered caller stores the joined text.
-                    fullText += typeof chunk === "string" ? chunk : decoder.decode(chunk, { stream: true });
-                    control.enqueue({
-                        "0": fullText,
-                    });
-                },
-            });
-
             return {
                 type: "streaming",
-                result: d.content.pipeThrough(piper),
+                result: streamPluginResponse(d.content, arg.abortSignal),
                 model: responseModel,
             };
         } else {
@@ -960,6 +1082,9 @@ async function requestPlugin(arg: RequestDataArgumentExtended): Promise<requestD
             };
         }
     } catch (error) {
+        if (arg.abortSignal?.aborted) {
+            return abortedRequestResponse(responseModel);
+        }
         console.error(error);
         return {
             type: "fail",
@@ -970,6 +1095,9 @@ async function requestPlugin(arg: RequestDataArgumentExtended): Promise<requestD
 }
 
 async function requestWebLLM(arg: RequestDataArgumentExtended): Promise<requestDataResponse> {
+    if (arg.abortSignal?.aborted) {
+        return abortedRequestResponse();
+    }
     const formated = arg.formated;
     const aiModel = arg.aiModel;
     const sampling = applyParameters({}, ["temperature"], { temperature: arg.temperature, scope: arg.presetScope });
@@ -985,8 +1113,14 @@ async function requestWebLLM(arg: RequestDataArgumentExtended): Promise<requestD
         try {
             resolved = await resolveEffectiveCharacter(chatRef);
         } catch (error) {
+            if (arg.abortSignal?.aborted) {
+                return abortedRequestResponse();
+            }
             console.error("[Request]", error);
             return { type: "fail", result: language.characterVersions.loadFailed };
+        }
+        if (arg.abortSignal?.aborted) {
+            return abortedRequestResponse();
         }
         if (resolved.missingVersionId !== undefined) {
             return { type: "fail", result: language.characterVersions.gone };
@@ -1004,6 +1138,9 @@ async function requestWebLLM(arg: RequestDataArgumentExtended): Promise<requestD
     // default to hf::: ids. Fall back to the id suffix if unresolved, then strip a leading hf:::.
     const realModel = (arg.modelInfo.internalID || aiModel.split(":::")[1])?.replace(/^hf:::/, "");
     const prompt = await applyChatTemplate(formated, { profile: arg.modelProfile ?? null, characterName, userName });
+    if (arg.abortSignal?.aborted) {
+        return abortedRequestResponse();
+    }
 
     const ooba = scopedPresetRoot(arg.presetScope, "ooba") as typeof activePreset.ooba;
     const transformersParams = {
@@ -1017,7 +1154,20 @@ async function requestWebLLM(arg: RequestDataArgumentExtended): Promise<requestD
 
     const finalParams = applyAdditionalParameters(transformersParams, {}, getAdditionalParameters(arg.aiModel));
 
-    const v = await runTransformers(prompt, realModel, finalParams);
+    let v: Awaited<ReturnType<typeof runTransformers>>;
+    try {
+        v = await (arg.abortSignal
+            ? runTransformers(prompt, realModel, finalParams, "wasm", arg.abortSignal)
+            : runTransformers(prompt, realModel, finalParams));
+    } catch (error) {
+        if (arg.abortSignal?.aborted) {
+            return abortedRequestResponse();
+        }
+        throw error;
+    }
+    if (arg.abortSignal?.aborted) {
+        return abortedRequestResponse();
+    }
     return {
         type: "success",
         result: unstringlizeChat((v.generated_text as string) ?? "", formated, characterName, userName),

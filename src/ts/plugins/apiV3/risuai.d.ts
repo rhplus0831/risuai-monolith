@@ -1291,6 +1291,12 @@ interface ProviderResponse {
     success: boolean;
     /** Generated content (string or stream) */
     content: string | ReadableStream<string>;
+    /**
+     * Set to `true` on a failed response (`success: false`) to stop Risuai from
+     * retrying the request, for errors a retry cannot fix (e.g. an invalid request).
+     * Defaults to `false`: failures are retried up to the user's request retry count.
+     */
+    noRetry?: boolean;
 }
 
 /**
@@ -1309,6 +1315,32 @@ interface ProviderOptions {
     tokenizer?: string;
     /** Retained for compatibility. The host never calls this function. The 'custom' tokenizer uses 'cl100k_base'. */
     tokenizerFunc?: (content: string) => number[] | Promise<number[]>;
+}
+
+/**
+ * Embedding index for vector similarity search.
+ * Created via {@link RisuaiPluginAPI.createEmbeddingIndex}.
+ */
+interface EmbeddingIndex {
+    /**
+     * Adds texts to the embedding index for later similarity search.
+     * Texts already in this index, and duplicates within `texts`, are skipped.
+     * Embeddings share a cache with the app's other embedding features.
+     * Checks the `embedding` permission on every call; does nothing if it is denied or the plugin is unloading.
+     * @param texts - Array of text strings to index
+     * @throws Error if `texts` is not an array of strings
+     */
+    addText(texts: string[]): Promise<void>;
+
+    /**
+     * Searches the index for texts most similar to the query, returning scored results.
+     * Uses the user's embedding model from when the index was created.
+     * Checks the `embedding` permission on every call.
+     * @param query - The query string to compare against indexed texts
+     * @returns Array of `[text, score]` tuples sorted by descending similarity, or empty array if permission denied or unloading
+     * @throws Error if `query` is not a string
+     */
+    similaritySearchScored(query: string): Promise<[string, number][]>;
 }
 
 /** A standalone model request returns a result object, including on model failure. */
@@ -2374,7 +2406,7 @@ interface RisuaiPluginAPI {
     /**
      * Requests permission for a specific action
      * @param permission - 'fetchLogs' | 'db' | 'dbWrite' | 'mainDom' | 'replacer' | 'provider' |
-     * 'sendChat' | 'inlay' | 'globalStyle'; any other name answers false without a prompt
+     * 'sendChat' | 'inlay' | 'globalStyle' | 'embedding'; any other name answers false without a prompt
      * @returns True if permission granted, false otherwise. A No is remembered: later calls answer false without a
      * prompt until the script changes, or the user resets the permissions or saves the permission list. Inside a
      * hook the call waits 20 seconds at most, then answers false. The question stays open for the next call
@@ -2435,6 +2467,9 @@ interface RisuaiPluginAPI {
      *   plugin-provided `pluginmodel:::` models, the legacy `custom` model, and
      *   reverse-proxy profiles using that format. Default is false to guard against
      *   accidental IPC loops; opting in makes loop avoidance the plugin's responsibility.
+     * @param options.abortSignal - Optional AbortSignal. Aborting it cancels the
+     *   in-flight request, the same way the chat stop button does. Unloading the
+     *   plugin instance also cancels the request.
      * @returns An object with `type` and `result`. Success and failure carry text, `streaming` carries
      * a stream of cumulative response snapshots, and `multiline` carries role/text pairs.
      */
@@ -2443,6 +2478,7 @@ interface RisuaiPluginAPI {
         staticModel?: string;
         mode: string;
         allowPlugins?: boolean;
+        abortSignal?: AbortSignal;
     }): Promise<PluginModelResponse>;
 
     /**
@@ -2454,6 +2490,38 @@ interface RisuaiPluginAPI {
      * @returns Whether the send ran; false without the permission, or when the send was refused, failed, or stopped.
      */
     sendChat(message: string): Promise<boolean>;
+
+    // ========== Embedding / Similarity Search ==========
+
+    /**
+     * Performs a one-shot similarity search: indexes the given documents,
+     * then searches for the most similar ones to the query. Documents are not
+     * kept between calls; their embeddings are cached, but each call loads them
+     * again. For repeated queries against the same document set, use
+     * {@link createEmbeddingIndex} instead.
+     *
+     * Uses the user's embedding model setting, like Lua `similarity`.
+     *
+     * Requires the `embedding` permission (reconfirmed every 3 days).
+     *
+     * @param query - The query string to search for
+     * @param documents - Array of document strings to index and search against (duplicates are indexed once)
+     * @returns Array of `[text, score]` tuples sorted by descending similarity, or empty array if permission denied or unloading
+     * @throws Error if `query` is not a string or `documents` is not an array of strings
+     */
+    similaritySearchScored(query: string, documents: string[]): Promise<[string, number][]>;
+
+    /**
+     * Creates a stateful embedding index that persists across multiple calls.
+     * Use this when you need to add documents once and search many times.
+     *
+     * Uses the user's embedding model setting at the time it is created.
+     *
+     * Requires the `embedding` permission (reconfirmed every 3 days).
+     *
+     * @returns An {@link EmbeddingIndex} instance, or null if permission denied or unloading
+     */
+    createEmbeddingIndex(): Promise<EmbeddingIndex | null>;
 }
 
 // ============================================================================

@@ -902,6 +902,7 @@ async function requestPlugin(arg: RequestDataArgumentExtended): Promise<requestD
             return {
                 type: "fail",
                 result: d.content,
+                ...(d.noRetry === true ? { noRetry: true } : {}),
                 model: responseModel,
             };
         } else {

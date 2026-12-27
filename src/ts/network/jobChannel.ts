@@ -1247,7 +1247,11 @@ async function runHook(event: GenerationCallbackEvent, entry: Outstanding): Prom
                 if (text.length > MAX_PROVIDER_TEXT_CHARS) {
                     throw new CallbackFailed("hook", "The provider's text is too long");
                 }
-                return { success: !!answered.success, content: text };
+                return {
+                    success: !!answered.success,
+                    content: text,
+                    ...(!answered.success && answered.noRetry === true ? { noRetry: true } : {}),
+                };
             }
             // A stream, of an answer or of a failure: read here, and released whenever the callback
             // ends first (the server's cancel, the job's end, a text too long), also when the provider
@@ -1292,7 +1296,11 @@ async function runHook(event: GenerationCallbackEvent, entry: Outstanding): Prom
                         }
                     }
                     finish();
-                    return { success: false, content: fullText };
+                    return {
+                        success: false,
+                        content: fullText,
+                        ...(answered.noRetry === true ? { noRetry: true } : {}),
+                    };
                 }
                 // The first chunk announces the stream. Only new text follows at most every 50 ms;
                 // snapshots repair a failed send, a replaced transport, or a server's sequence gap.

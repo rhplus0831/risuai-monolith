@@ -6,6 +6,7 @@ import type { RisuPlugin } from "src/ts/plugins/plugins.svelte";
 
 const mocks = vi.hoisted(() => ({
     loadPlugins: vi.fn<typeof import("src/ts/plugins/plugins.svelte").loadPlugins>(),
+    reloadPluginsWhenIdle: vi.fn<typeof import("src/ts/plugins/plugins.svelte").reloadPluginsWhenIdle>(),
     resetPluginPermissions: vi.fn<typeof import("src/ts/plugins/apiV3/v3.svelte").resetPluginPermissions>(),
     reviewPluginPermissions: vi.fn<typeof import("src/ts/plugins/apiV3/v3.svelte").reviewPluginPermissions>(),
     checkPluginUpdate: vi.fn<typeof import("src/ts/plugins/plugins.svelte").checkPluginUpdate>(),
@@ -23,6 +24,7 @@ vi.mock("src/ts/alert", async () =>
 vi.mock("src/ts/plugins/plugins.svelte", async (importOriginal) => ({
     ...(await importOriginal<typeof import("src/ts/plugins/plugins.svelte")>()),
     loadPlugins: mocks.loadPlugins,
+    reloadPluginsWhenIdle: mocks.reloadPluginsWhenIdle,
     checkPluginUpdate: mocks.checkPluginUpdate,
     updatePlugin: mocks.updatePlugin,
 }));
@@ -71,6 +73,7 @@ beforeEach(() => {
         for (const listener of mocks.privateNetworkListeners) listener(enabled);
     });
     mocks.loadPlugins.mockResolvedValue();
+    mocks.reloadPluginsWhenIdle.mockResolvedValue("applied");
     const plugin: RisuPlugin = {
         name: "reset-plugin",
         script: "plugin script",
@@ -377,4 +380,44 @@ it("renders the plugin private-network SSRF warning toggle and updates via permi
         language.pluginAllowPrivateNetworkSaveError.replace("{error}", "Error: permission write refused"),
     );
     expect(toggle.checked).toBe(false);
+});
+
+it("shows the load-order button only with multiple API 3.0 plugins and triggers reloadPluginsWhenIdle on Apply", () => {
+    const orderButton = () =>
+        target.querySelector<HTMLButtonElement>(`button[aria-label="${language.pluginLoadOrder}"]`);
+    expect(orderButton()).toBeNull();
+
+    const makePlugin = (name: string, version: string | number = "3.0"): RisuPlugin => ({
+        name,
+        script: `// ${name}`,
+        version: version as RisuPlugin["version"],
+        enabled: true,
+        arguments: {},
+        realArg: {},
+        customLink: [],
+        argMeta: {},
+    });
+
+    // Legacy non-3.0 plugin does not enable the button.
+    settings.plugins = [makePlugin("alpha"), makePlugin("legacy", "2.1")];
+    flushSync();
+    expect(orderButton()).toBeNull();
+
+    settings.plugins = [makePlugin("alpha"), makePlugin("beta")];
+    flushSync();
+    expect(orderButton()).not.toBeNull();
+
+    orderButton()!.click();
+    flushSync();
+    const firstDown = target.querySelector<HTMLButtonElement>(".plugin-order-list .plugin-order-down")!;
+    firstDown.click();
+    flushSync();
+    const applyButton = [...target.querySelectorAll("button")].find(
+        (button) => button.textContent?.trim() === language.apply,
+    )!;
+    applyButton.click();
+    flushSync();
+
+    expect(settings.plugins.map((p) => p.name)).toEqual(["beta", "alpha"]);
+    expect(mocks.reloadPluginsWhenIdle).toHaveBeenCalledTimes(1);
 });

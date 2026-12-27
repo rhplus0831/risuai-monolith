@@ -116,6 +116,8 @@ switch or inference failure. Besides embeddings, jobs use it for summaries, imag
 - In both processors, `embeddingSpaceKey` includes the custom model and a SHA-256 digest of the resolved routing URL
   (`customEmbeddingRoute` in `shared/auxTargets.ts`). Routing parameters such as `?model=` distinguish vector spaces.
   Userinfo, credential parameters and fragments are omitted. Old tab custom vectors without the digest are cache misses.
+  The tab's `HypaProcesser` snapshots `customEmbeddingModel` alongside `customEmbeddingUrl` at construction so a
+  persistent index stays in one custom model's vector space.
 
 ### Embedding flights
 

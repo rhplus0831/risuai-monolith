@@ -48,6 +48,7 @@ import { language } from "src/lang";
 import { installFlatDatabase } from "../../storage/tests/installFlatDatabase";
 import { settings } from "../../storage/settingsViews.svelte";
 import { setResourceEpoch } from "../../storage/resourceClient";
+import { pluginPermissions } from "./permissionIdentity";
 import { loadPluginPermissions, refreshPluginPermissions } from "./permissionStore";
 import {
     executePluginV3,
@@ -472,7 +473,7 @@ describe("the servers in the permission list", () => {
     const rows = () =>
         vi
             .mocked(alertConfirmWithChecklist)
-            .mock.lastCall![1].slice(9)
+            .mock.lastCall![1].slice(pluginPermissions.length)
             .map(({ label, checked }) => [label, checked]);
     const row = (host: string) => language.pluginServerPermissionName.replace("{host}", host);
 

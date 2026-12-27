@@ -519,6 +519,74 @@ describe("the provider callback", () => {
         channel.endJobChannel("J");
     });
 
+    it("forwards noRetry strictly when true on failed non-stream and buffered failed stream provider answers", async () => {
+        const cases: Array<{
+            label: string;
+            result: { success: boolean; content: string | ReadableStream<string>; noRetry?: unknown };
+            expected: Record<string, unknown>;
+        }> = [
+            {
+                label: "failed text with noRetry: true",
+                result: { success: false, content: "invalid", noRetry: true },
+                expected: { success: false, content: "invalid", noRetry: true },
+            },
+            {
+                label: "failed text without noRetry",
+                result: { success: false, content: "retry me" },
+                expected: { success: false, content: "retry me" },
+            },
+            {
+                label: "failed text with non-boolean noRetry",
+                result: { success: false, content: "retry me", noRetry: "yes" },
+                expected: { success: false, content: "retry me" },
+            },
+            {
+                label: "succeeded text ignores noRetry: true",
+                result: { success: true, content: "ok", noRetry: true },
+                expected: { success: true, content: "ok" },
+            },
+            {
+                label: "failed stream with noRetry: true",
+                result: {
+                    success: false,
+                    content: new ReadableStream<string>({
+                        start(controller) {
+                            controller.enqueue("stream ");
+                            controller.enqueue("error");
+                            controller.close();
+                        },
+                    }),
+                    noRetry: true,
+                },
+                expected: { success: false, content: "stream error", noRetry: true },
+            },
+            {
+                label: "failed stream without noRetry",
+                result: {
+                    success: false,
+                    content: new ReadableStream<string>({
+                        start(controller) {
+                            controller.enqueue("transient");
+                            controller.close();
+                        },
+                    }),
+                },
+                expected: { success: false, content: "transient" },
+            },
+        ];
+
+        for (const [index, entry] of cases.entries()) {
+            hooks.providers.set("p", async () => entry.result as Awaited<ReturnType<Provider>>);
+            tx.answers.length = 0;
+            channel.handleChannelEvent("J", provider(`nr-${index}`), tx);
+            await pump(0);
+            expect(answers(), entry.label).toEqual([
+                { type: "answer", id: `nr-${index}`, outcome: "answered", value: entry.expected },
+            ]);
+        }
+        channel.endJobChannel("J");
+    });
+
     it("sends snapshots after a failed send, a replaced transport, a callback replay, and an owner resync", async () => {
         const text = source<string>();
         const run = vi.fn(async () => ({ success: true, content: text.stream }));

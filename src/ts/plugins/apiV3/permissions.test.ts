@@ -1898,6 +1898,7 @@ describe("reviewPluginPermissions", () => {
             "sendChat",
             "inlay",
             "globalStyle",
+            "embedding",
         ]);
         expect(checkedIds()).toEqual(["db", "mainDom", "provider"]);
 
@@ -2260,4 +2261,20 @@ describe("dbWrite", () => {
             expect(recorded).not.toHaveBeenCalled();
         },
     );
+
+    it("prompts with embeddingConsent and saves lastGrantTime for periodic reconfirmation", async () => {
+        const { api, plugin } = await makeApi("embedding-script");
+        confirm.mockResolvedValueOnce(true);
+
+        const granted = await api.createEmbeddingIndex();
+        expect(granted).not.toBeNull();
+        expect(confirm).toHaveBeenCalledExactlyOnceWith(language.embeddingConsent.replace("{}", plugin.name));
+        expect(recorded).toHaveBeenCalledExactlyOnceWith(
+            {
+                grants: ["h(embedding-script)_embedding"],
+                lastGrantTime: { [`${plugin.name}_embedding_lastGrantTime`]: expect.any(Number) },
+            },
+            expect.any(Function),
+        );
+    });
 });

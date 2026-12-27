@@ -97,6 +97,7 @@ export class HypaProcesser {
     forage: LocalForage;
     model: HypaModel;
     customEmbeddingUrl: string;
+    customEmbeddingModel: string;
 
     constructor(model: HypaModel | "auto" = "auto", customEmbeddingUrl?: string) {
         this.forage = localforage.createInstance({
@@ -109,6 +110,8 @@ export class HypaProcesser {
             this.model = model;
         }
         this.customEmbeddingUrl = customEmbeddingUrl?.trim() || settings.secrets.hypaCustomSettings?.url?.trim() || "";
+        this.customEmbeddingModel =
+            this.model === "custom" ? settings.secrets.hypaCustomSettings?.model?.trim() || "" : "";
     }
 
     async embedDocuments(texts: string[]): Promise<VectorArray[]> {
@@ -163,7 +166,7 @@ export class HypaProcesser {
             return runEmbedding(inputs, localModels.models[this.model], useGPU ? "webgpu" : "wasm");
         }
         if (Array.isArray(input) && input.length > 1) {
-            const counts = usesVoyageTokenizer(this.model, settings.secrets.hypaCustomSettings?.model)
+            const counts = usesVoyageTokenizer(this.model, this.customEmbeddingModel)
                 ? await countEmbeddingTokensBatch(input, (unique) => countVoyageTokensBatch(unique))
                 : input.map(countUtf8Bytes);
             const batches = batchByTokenBudget(input, counts, 50);
@@ -183,9 +186,7 @@ export class HypaProcesser {
             const fetchArgs = {
                 body: {
                     input: input,
-                    ...(settings.secrets.hypaCustomSettings?.model?.trim()
-                        ? { model: settings.secrets.hypaCustomSettings.model.trim() }
-                        : {}),
+                    ...(this.customEmbeddingModel ? { model: this.customEmbeddingModel } : {}),
                 },
             };
 
@@ -238,7 +239,7 @@ export class HypaProcesser {
     private embeddingSpaceKey() {
         if (isVoyageContextModel(this.model)) return VOYAGE_CONTEXT_MODELS[this.model].cacheKeySuffix;
         if (this.model !== "custom") return this.model;
-        const model = settings.secrets.hypaCustomSettings?.model?.trim();
+        const model = this.customEmbeddingModel;
         const url = new URL(this.customTarget());
         const hash = new Sha256();
         hash.update(customEmbeddingRoute(url));

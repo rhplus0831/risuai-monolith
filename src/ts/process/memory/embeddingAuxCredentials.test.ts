@@ -19,6 +19,7 @@ vi.mock("../request/request", async () => (await import("../request/tests/reques
 
 import { HypaProcesser, type memoryVector, voyageEmbeds } from "./hypamemory";
 import { getContextProvider } from "./contextualEmbedding";
+import { settings } from "../../storage/settingsViews.svelte";
 import { installFlatDatabase } from "../../storage/tests/installFlatDatabase";
 
 const SENTINEL = "aux-secret-must-stay-on-server";
@@ -221,5 +222,49 @@ describe("document vector cache", () => {
         await warm.engine.addText(["new", "hit"]);
         expect(warm.embed).not.toHaveBeenCalled();
         expect(warm.engine.vectors.map((row) => row.content)).toEqual(["new", "hit"]);
+    });
+
+    it("keeps a persistent custom HypaProcesser in the model space captured at construction", async () => {
+        const cache = new Map<string, memoryVector>();
+        const sentModels: string[] = [];
+        deps.auxFetchJson.mockImplementation(
+            async (_op, _url, init: { body: { model?: string; input: string | string[] } }) => {
+                sentModels.push(init.body.model ?? "");
+                const inputs = Array.isArray(init.body.input) ? init.body.input : [init.body.input];
+                const vector = init.body.model === "model-a" ? [0.6, 0.8] : [1, 0, 0];
+                return { ok: true, status: 200, data: { data: inputs.map(() => ({ embedding: vector })) } };
+            },
+        );
+        installFlatDatabase({
+            characters: [],
+            hypaCustomSettings: { key: SENTINEL, url: CUSTOM_URL, model: "model-a" },
+        });
+        const processor = new HypaProcesser("custom");
+        processor.forage = {
+            length: async () => cache.size,
+            keys: async () => [...cache.keys()],
+            getItem: async (key: string) => cache.get(key) ?? null,
+            setItem: async (key: string, value: memoryVector) => {
+                cache.set(key, value);
+                return value;
+            },
+            removeItem: async (key: string) => {
+                cache.delete(key);
+            },
+        } as unknown as HypaProcesser["forage"];
+
+        await processor.addText(["doc"]);
+        // Change the live custom model setting after indexing; the existing processor must stay on model-a.
+        settings.secrets.hypaCustomSettings = {
+            ...settings.secrets.hypaCustomSettings,
+            model: "model-b",
+        };
+        const scored = await processor.similaritySearchScored("query");
+
+        expect(sentModels).toEqual(["model-a", "model-a"]);
+        expect([...cache.keys()][0]).toContain("custom-model-a|endpoint-v2:");
+        expect(scored).toHaveLength(1);
+        expect(scored[0][0]).toBe("doc");
+        expect(scored[0][1]).toBeCloseTo(1, 5);
     });
 });

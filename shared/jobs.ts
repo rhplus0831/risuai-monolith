@@ -807,12 +807,15 @@ export type CallbackPayloads = {
     /**
      * A plugin provider model's request: the tab calls the provider `name` with `argument` (the
      * prompt and the parameters, built on the server from the job's frozen settings). A provider
-     * that answers text: the callback's answer is `{ success, content }`. One that answers a
+     * that answers text: the callback's answer is `{ success, content }` (with optional
+     * `noRetry: true` when `success` is `false` to skip retries). One that answers a
      * stream: the tab sends `chunk` messages (the first one, possibly empty, as soon as the stream
      * exists), then answers `{ success: true, streamed: true }`. With `chunks: "append"` offered,
      * chunks are sequenced appends or snapshots and the answer also carries the final `seq`; the
      * server reconstructs cumulative text and waits for that sequence before accepting success.
      * Without the offer, chunks carry cumulative text. No answer at all: `{ none: true }`.
+     * A failed stream is buffered by the tab and answered `{ success: false, content }` (with
+     * optional `noRetry: true`).
      */
     provider: { name: string; argument: Record<string, unknown> };
     /**

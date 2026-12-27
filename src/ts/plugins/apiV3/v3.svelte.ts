@@ -29,6 +29,7 @@ import {
     type PluginHookSets,
     type PluginProviderArgument,
     type PluginProviderOptions,
+    type PluginProviderResult,
     type ReplacerFunction,
 } from "../pluginHooks";
 import { provideJobChatInstances, type JobChatInstances } from "../jobChatInstances";
@@ -290,6 +291,7 @@ import type { Chat } from "../../../../shared/database.ts";
 import { compareRevision } from "../../../../shared/resources.ts";
 import { isModelDescriptor } from "../../../../shared/llm/validate.ts";
 import { requestChatDataMain, withRequestChat } from "src/ts/process/request/request";
+import { HypaProcesser } from "src/ts/process/memory/hypamemory";
 import { getModuleLorebooks } from "src/ts/process/modules";
 import {
     registerTTSPreprocessor,
@@ -869,6 +871,92 @@ class SafeMutationObserver {
     }
 }
 
+class EmbeddingIndex {
+    #processer: HypaProcesser;
+    #checkPermission: () => Promise<boolean>;
+    #isUnloading: () => boolean;
+    // HypaProcesser.addText pushes cached vectors before embedding missing texts and can leave
+    // partial additions behind on failure. Reserve texts upfront so concurrent calls and retries
+    // do not index the same text twice.
+    #indexedTexts = new Set<string>();
+    __classType = "REMOTE_REQUIRED" as const;
+
+    constructor(processer: HypaProcesser, checkPermission: () => Promise<boolean>, isUnloading: () => boolean) {
+        this.#processer = processer;
+        this.#checkPermission = checkPermission;
+        this.#isUnloading = isUnloading;
+    }
+
+    public async addText(texts: string[]): Promise<void> {
+        const callSignal = hostCallSignal();
+        if (this.#isUnloading() || callSignal?.aborted) return;
+        if (!(await this.#checkPermission()) || this.#isUnloading() || callSignal?.aborted) {
+            return;
+        }
+        if (!Array.isArray(texts) || !texts.every((text) => typeof text === "string")) {
+            throw new Error("texts must be an array of strings");
+        }
+        const newTexts = [...new Set(texts)].filter((text) => !this.#indexedTexts.has(text));
+        if (newTexts.length === 0) {
+            return;
+        }
+        for (const text of newTexts) {
+            this.#indexedTexts.add(text);
+        }
+        try {
+            await this.#processer.addText(newTexts);
+        } catch (error) {
+            const indexed = new Set(this.#processer.vectors.map((vector) => vector.content));
+            for (const text of newTexts) {
+                if (!indexed.has(text)) {
+                    this.#indexedTexts.delete(text);
+                }
+            }
+            throw error;
+        }
+    }
+
+    public async similaritySearchScored(query: string): Promise<[string, number][]> {
+        const callSignal = hostCallSignal();
+        if (this.#isUnloading() || callSignal?.aborted) return [];
+        if (!(await this.#checkPermission()) || this.#isUnloading() || callSignal?.aborted) {
+            return [];
+        }
+        if (typeof query !== "string") {
+            throw new Error("query must be a string");
+        }
+        return await this.#processer.similaritySearchScored(query);
+    }
+}
+
+/** Combines abort signals, using AbortSignal.any when available (missing before Safari 17.4). */
+const combineAbortSignals = (signals: AbortSignal[]): { signal: AbortSignal; dispose: () => void } => {
+    if (typeof AbortSignal.any === "function") {
+        return { signal: AbortSignal.any(signals), dispose: () => {} };
+    }
+    const controller = new AbortController();
+    const listeners: Array<[AbortSignal, () => void]> = [];
+    const dispose = () => {
+        for (const [target, listener] of listeners) {
+            target.removeEventListener("abort", listener);
+        }
+        listeners.length = 0;
+    };
+    for (const source of signals) {
+        if (source.aborted) {
+            controller.abort(source.reason);
+            return { signal: controller.signal, dispose: () => {} };
+        }
+        const onAbort = () => {
+            controller.abort(source.reason);
+            dispose();
+        };
+        listeners.push([source, onAbort]);
+        source.addEventListener("abort", onAbort, { once: true });
+    }
+    return { signal: controller.signal, dispose };
+};
+
 /**
  * Host-side state of one API instance, made before its API (`makeRisuaiAPIV3`) and kept beside its
  * sandbox host. It never goes on the API object: the sandbox exposes every function of that object
@@ -1331,6 +1419,7 @@ const permissionConsentTexts: Record<PluginPermission, () => string> = {
     sendChat: () => language.sendChatConsent,
     inlay: () => language.inlayPermissionConsent,
     globalStyle: () => language.globalStyleConsent,
+    embedding: () => language.embeddingConsent,
 };
 
 /**
@@ -1446,7 +1535,7 @@ export async function reviewPluginPermissions(
 /** A question holds a hook only until it has been open this long: the server ends a hook's callback after 60 seconds. */
 const HOOK_QUESTION_MS = 20_000;
 /** Permissions some calls ask about again after three days: every Yes to them is dated, whichever call asked. */
-const reconfirmedPermissions = new Set(["db", "dbWrite", "replacer", "provider", "inlay"]);
+const reconfirmedPermissions = new Set(["db", "dbWrite", "replacer", "provider", "inlay", "embedding"]);
 
 /**
  * Whether a check asks nobody (every check of a chat instance), holds a hook for a while, waits for the answer, or
@@ -4005,9 +4094,11 @@ export const makeRisuaiAPIV3 = (
         ...instanceLocalValues.keys(),
     ];
     let unloading = false;
+    const unloadController = new AbortController();
     // Installed first, so every user unload callback and later async registration sees the fence.
     addPluginUnloadCallback(instance, () => {
         unloading = true;
+        unloadController.abort(new DOMException("The plugin is unloading", "AbortError"));
     });
     const refuseRegistration = (api: string): boolean => {
         if (!unloading) return false;
@@ -4510,10 +4601,7 @@ export const makeRisuaiAPIV3 = (
          */
         addProvider: (
             name: string,
-            func: (
-                arg: PluginProviderArgument,
-                abortSignal?: AbortSignal,
-            ) => Promise<{ success: boolean; content: string | ReadableStream<string> }>,
+            func: (arg: PluginProviderArgument, abortSignal?: AbortSignal) => Promise<PluginProviderResult>,
             options?: PluginV3ProviderOptions,
         ) => {
             if (refuseRegistration("addProvider")) return;
@@ -5647,7 +5735,12 @@ export const makeRisuaiAPIV3 = (
             messages: OpenAIChat[];
             staticModel?: string;
             allowPlugins?: boolean;
+            abortSignal?: AbortSignal;
         }) => {
+            const callSignal = hostCallSignal();
+            if (options.abortSignal != null && !(options.abortSignal instanceof AbortSignal)) {
+                throw new TypeError("abortSignal must be an AbortSignal");
+            }
             if (options.messages.some((message) => message.multimodals?.some(isFileAddress))) {
                 throw new Error(
                     "runLLMModel takes the files of a message as data (a data: URL), not as a web address: the provider would load it from a server that the user did not allow. Fetch the file and pass its data.",
@@ -5662,30 +5755,76 @@ export const makeRisuaiAPIV3 = (
             // The hook's chat stays loaded for the request (a plugin provider may read it), and the
             // request refuses it once it was replaced (its owner when the call came).
             const chatOwner = context ? chatOwnerToken(context.chatRef.chaId) : undefined;
-            return withRequestChat(
-                context?.chatRef ?? null,
-                () => {
-                    if (context) contextMember(context);
-                    return requestChatDataMain(
-                        {
-                            formated: options.messages,
-                            bias: {},
-                            staticModel: options.staticModel,
-                            ...(context ? { chatRef: context.chatRef, pluginContext: context, chatOwner } : {}),
+            const signals = [unloadController.signal];
+            if (callSignal) signals.push(callSignal);
+            if (options.abortSignal != null) signals.push(options.abortSignal);
+            const { signal: abortSignal, dispose } = combineAbortSignals(signals);
+            try {
+                const response = await withRequestChat(
+                    context?.chatRef ?? null,
+                    () => {
+                        if (context) contextMember(context);
+                        return requestChatDataMain(
+                            {
+                                formated: options.messages,
+                                bias: {},
+                                staticModel: options.staticModel,
+                                ...(context ? { chatRef: context.chatRef, pluginContext: context, chatOwner } : {}),
 
-                            // Calls into plugin-provided models are blocked by default to
-                            // guard against accidental IPC loops between provider plugins.
-                            // Plugin authors who need to reach the user's plugin-supplied
-                            // main or auxiliary model (e.g. a TTS preprocessor that
-                            // rewrites text with the configured otherAx model) can opt in
-                            // explicitly with `allowPlugins: true`, accepting responsibility
-                            // for avoiding provider-to-provider call loops.
-                            blockPlugins: !options.allowPlugins,
-                        },
-                        options.mode,
-                    );
-                },
-                chatOwner,
+                                // Calls into plugin-provided models are blocked by default to
+                                // guard against accidental IPC loops between provider plugins.
+                                // Plugin authors who need to reach the user's plugin-supplied
+                                // main or auxiliary model (e.g. a TTS preprocessor that
+                                // rewrites text with the configured otherAx model) can opt in
+                                // explicitly with `allowPlugins: true`, accepting responsibility
+                                // for avoiding provider-to-provider call loops.
+                                blockPlugins: !options.allowPlugins,
+                            },
+                            options.mode,
+                            abortSignal,
+                        );
+                    },
+                    chatOwner,
+                );
+                if (response?.type !== "streaming") dispose();
+                return response;
+            } catch (error) {
+                dispose();
+                throw error;
+            }
+        },
+        similaritySearchScored: async (query: string, documents: string[]): Promise<[string, number][]> => {
+            const callSignal = hostCallSignal();
+            if (unloading || callSignal?.aborted) return [];
+            const conf = await permission("embedding", "periodically");
+            if (!conf || unloading || callSignal?.aborted) {
+                return [];
+            }
+            if (typeof query !== "string") {
+                throw new Error("query must be a string");
+            }
+            if (!Array.isArray(documents) || !documents.every((text) => typeof text === "string")) {
+                throw new Error("documents must be an array of strings");
+            }
+            const processer = new HypaProcesser();
+            await processer.addText([...new Set(documents)]);
+            if (unloading || callSignal?.aborted) {
+                return [];
+            }
+            return await processer.similaritySearchScored(query);
+        },
+        createEmbeddingIndex: async (): Promise<EmbeddingIndex | null> => {
+            const callSignal = hostCallSignal();
+            if (unloading || callSignal?.aborted) return null;
+            const conf = await permission("embedding", "periodically");
+            if (!conf || unloading || callSignal?.aborted) {
+                return null;
+            }
+            const processer = new HypaProcesser();
+            return new EmbeddingIndex(
+                processer,
+                () => permission("embedding", "periodically"),
+                () => unloading,
             );
         },
         sendChat: async (message: string) => {

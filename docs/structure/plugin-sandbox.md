@@ -26,9 +26,9 @@ Start with the module headers and export comments under `src/ts/plugins/`.
 - `shared/plugins.ts` defines `RisuPlugin`, `pluginArgumentValue`, `preservePluginArguments`,
   `PLUGIN_COMPLETION_QUIET_SECONDS`, `pluginCompletionQuietMs` and
   [chat instance options](plugin-chat-instances.md#options) (`pluginInstanceLocalKeys`, `KNOWN_INSTANCE_LOCAL_KEYS`).
-- `src/lib/Setting/Pages/PluginSettings.svelte` manages rows, unsupported-API badges, arguments and folders
-  (`src/lib/Setting/Pages/pluginCatalog.ts`). `src/lib/Setting/Pages/PluginDataSettings.svelte` manages storage and
-  orphan grants.
+- `src/lib/Setting/Pages/PluginSettings.svelte` manages rows, unsupported-API badges, arguments, folders
+  (`src/lib/Setting/Pages/pluginCatalog.ts`) and `src/lib/Others/PluginOrderModal.svelte` (reconciles by name on Apply).
+  `src/lib/Setting/Pages/PluginDataSettings.svelte` manages storage and orphan grants.
 - `src/ts/plugins/apiV3/runtime.ts` exposes `loadV3Runtime`, `loadedV3Runtime`, `registerV3Runtime`,
   `hasRunningV3Plugins` and permission wrappers. See `apiV3/providerMeta.ts` for `customV3ProviderMetaStore`.
 - `src/ts/plugins/apiV3/permissionIdentity.ts` defines `pluginPermissions`, `permissionTimeKeys` and
@@ -62,9 +62,11 @@ Start with the module headers and export comments under `src/ts/plugins/`.
 - `src/ts/plugins/apiV3/v3.svelte.ts` implements the `risuai` global (`makeRisuaiAPIV3`) declared in `risuai.d.ts`
   (`RisuaiPluginAPI`). Trace `loadV3Plugins`, `executePluginV3`, `createPluginInstanceRecord`, `unloadV3Plugin` and
   `runInstanceUnloadCallbacks` for lifecycle.
-- Host methods include `addProvider` (permission per invocation), `nativeFetch` (bridged response stream),
-  `onStorageDiscarded`, `parseRisuChat` and `runLLMModel`. See [reload](#deferred-reload) and
-  [activity](#activity-by-plugin) for `pluginWorkIdle`, `onPluginWorkChange`, `pluginBusy` and `onPluginActivity`.
+- Host methods include `addProvider` (permission per invocation; failed `noRetry: true` skips retries), `nativeFetch`
+  (bridged response stream), `onStorageDiscarded`, `parseRisuChat`, `runLLMModel` (optional `abortSignal`, aborted on
+  unload), `similaritySearchScored` and `createEmbeddingIndex` (`embedding`, user model only, `EmbeddingIndex`). See
+  [reload](#deferred-reload) and [activity](#activity-by-plugin) for `pluginWorkIdle`, `onPluginWorkChange`,
+  `pluginBusy` and `onPluginActivity`.
 - `src/ts/plugins/apiV3/pluginReadBaselines.ts` owns `PLUGIN_STORAGE_REVISION` and [read tokens](plugin-data-access.md).
 
 ## Flows

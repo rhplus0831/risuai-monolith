@@ -10,6 +10,7 @@ export const pluginPermissions = [
     "sendChat",
     "inlay",
     "globalStyle",
+    "embedding",
 ] as const;
 
 export const permissionTimeKeys = (name: string) =>

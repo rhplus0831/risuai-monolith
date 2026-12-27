@@ -1102,12 +1102,16 @@ export function createLlmRequests(options: LlmRequestsOptions) {
                                                 deliver();
                                             }
                                         } else {
+                                            const message =
+                                                isObject && typeof value.content === "string"
+                                                    ? redactor.text(value.content)
+                                                    : "The provider failed";
+                                            const noRetry =
+                                                isObject && value.success === false && value.noRetry === true;
                                             fail(
-                                                new Error(
-                                                    isObject && typeof value.content === "string"
-                                                        ? redactor.text(value.content)
-                                                        : "The provider failed",
-                                                ),
+                                                noRetry
+                                                    ? new ProviderResponseError(message, { noRetry: true })
+                                                    : new Error(message),
                                             );
                                         }
                                     } else if (isObject && value.none === true) {
@@ -1119,7 +1123,11 @@ export function createLlmRequests(options: LlmRequestsOptions) {
                                         typeof value.content === "string"
                                     ) {
                                         ended = true;
-                                        resolve({ success: value.success, content: value.content });
+                                        resolve({
+                                            success: value.success,
+                                            content: value.content,
+                                            ...(!value.success && value.noRetry === true ? { noRetry: true } : {}),
+                                        });
                                     } else {
                                         fail(endWith("The provider callback answered a malformed value", true));
                                     }

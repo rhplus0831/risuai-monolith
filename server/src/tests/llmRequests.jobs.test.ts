@@ -1447,6 +1447,16 @@ describe("a job's plugin provider model (runInJob)", () => {
                 { type: "fail", result: "the plugin says no", model: "pluginmodel:::prov" },
                 0,
             ],
+            [
+                { outcome: "answered", value: { success: false, content: "bad request", noRetry: true } },
+                { type: "fail", result: "bad request", noRetry: true, model: "pluginmodel:::prov" },
+                0,
+            ],
+            [
+                { outcome: "answered", value: { success: false, content: "retry me", noRetry: "yes" } },
+                { type: "fail", result: "retry me", model: "pluginmodel:::prov" },
+                0,
+            ],
             [{ outcome: "answered", value: { none: true } }, { type: "fail", result: messages.errors.unknownModel }, 0],
             [
                 { outcome: "failed", failure: "hook", error: "boom" },
@@ -1582,7 +1592,10 @@ describe("a job's plugin provider model (runInJob)", () => {
                 afterRequest,
                 attempt: (arg) => registry.runInJob({ ...spec, arg }),
             });
-        const answer = async (index: number, value: { success: boolean; content?: string; streamed?: true }) => {
+        const answer = async (
+            index: number,
+            value: { success: boolean; content?: string; streamed?: true; noRetry?: true },
+        ) => {
             await waitFor(() => calls.length === index + 1);
             calls[index].options.onChunk!("The whole");
             calls[index].options.onChunk!("The whole answer");
@@ -1601,6 +1614,17 @@ describe("a job's plugin provider model (runInJob)", () => {
             await answer(2, { success: true, streamed: true });
             expect(await second).toMatchObject(joined);
             expect(afterRequest).toHaveBeenCalledTimes(2);
+            expect(registry.liveCount()).toBe(0);
+
+            const third = request();
+            await answer(3, { success: false, content: "Fatal stream error", noRetry: true });
+            expect(await third).toMatchObject({
+                type: "fail",
+                result: "Fatal stream error",
+                noRetry: true,
+                model: "pluginmodel:::prov",
+            });
+            expect(calls).toHaveLength(4);
             expect(registry.liveCount()).toBe(0);
         } finally {
             await registry.dispose();
