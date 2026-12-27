@@ -27,14 +27,14 @@ jobs:
       # runs on the CPU.
       ONNXRUNTIME_NODE_INSTALL_CUDA: skip
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
         with:
           node-version: 24
           # The pnpm store is cached below; setup-node's own cache would need pnpm first.
           package-manager-cache: false
       - run: corepack enable
-      - uses: actions/cache@v4
+      - uses: actions/cache@v5
         with:
           path: ${{ runner.temp }}/pnpm-store
           key: pnpm-store-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}

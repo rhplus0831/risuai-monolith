@@ -30,7 +30,9 @@ export function mediaGate(chaId?: string) {
     return { chaId, key: JSON.stringify([chaId, hosts, allowed]), mayLoad };
 }
 
-/** One entry for each server that a place on screen waits for. */
+/** Live entries held by mounted views; kept outside `$state` because Svelte 5.61+ reverts writes in teardown views. */
+const activeWaiting = new Set<{ chaId: string; server: string; href: string }>();
+/** Reactive snapshot read by `mediaQuestion`. */
 let waiting = $state.raw<readonly { chaId: string; server: string; href: string }[]>([]);
 /** The servers behind the closed content the person tapped: asked about whatever was answered before. */
 let tapped = $state.raw<{ chaId: string; servers: string[] }>();
@@ -39,8 +41,15 @@ let tapped = $state.raw<{ chaId: string; servers: string[] }>();
 export function waitForMedia({ chaId }: MediaGate, found: ReadonlyMap<string, string>): () => void {
     if (!chaId || found.size === 0) return () => {};
     const entries = Array.from(found, ([server, href]) => ({ chaId, server, href }));
-    untrack(() => (waiting = [...waiting, ...entries]));
-    return () => untrack(() => (waiting = waiting.filter((entry) => !entries.includes(entry))));
+    for (const entry of entries) activeWaiting.add(entry);
+    untrack(() => (waiting = Array.from(activeWaiting)));
+    return () => {
+        let removed = false;
+        for (const entry of entries) {
+            if (activeWaiting.delete(entry)) removed = true;
+        }
+        if (removed) untrack(() => (waiting = Array.from(activeWaiting)));
+    };
 }
 
 /** Opens what `gate` lets through in content that is in the page, and asks about the rest until the returned call. */
