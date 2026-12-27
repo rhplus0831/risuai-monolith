@@ -99,7 +99,7 @@
                 return;
             }
             const stamp = new Date().toISOString().replace(/[-:.]/g, "");
-            await downloadFile(`metatron-traffic-${stamp}.csv`, formatTraffic(stored));
+            await downloadFile(`monolith-traffic-${stamp}.csv`, formatTraffic(stored));
         } catch {
             notice = language.trafficFailed;
         } finally {

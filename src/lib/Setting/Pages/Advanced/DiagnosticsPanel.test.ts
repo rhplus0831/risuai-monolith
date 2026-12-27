@@ -165,7 +165,7 @@ describe("DiagnosticsPanel", () => {
         await settle();
         expect(deps.downloadFile).toHaveBeenCalledTimes(1);
         const [name, data] = deps.downloadFile.mock.calls[0];
-        expect(name).toMatch(/^metatron-diagnostics-\d{8}T\d{9}Z\.txt$/);
+        expect(name).toMatch(/^monolith-diagnostics-\d{8}T\d{9}Z\.txt$/);
         expect(data).toBe(REPORT_A);
         expect(deps.createDiagnosticReport).toHaveBeenCalledTimes(1);
         expect(deps.saveDiagnosticReport).not.toHaveBeenCalled();

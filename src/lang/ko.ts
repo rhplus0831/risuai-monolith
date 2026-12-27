@@ -5412,7 +5412,7 @@ export const languageKorean = {
                 "커뮤니티 메모리 시스템입니다. 구조화 메모리를 만들 때 2026년 11월 30일 이전 리비전인 v1.8.0을 라이선스 변경 전인 2026년 11월 1일에 분석해 참조했습니다.",
         },
         license:
-            "Risuai Metatron은 Risuai의 라이선스인 GNU General Public License 버전 3을 그대로 따릅니다. 이 라이선스에 따라 사용, 수정, 배포할 수 있습니다.",
+            "Risuai Monolith는 Risuai의 라이선스인 GNU General Public License 버전 3을 그대로 따릅니다. 이 라이선스에 따라 사용, 수정, 배포할 수 있습니다.",
     },
     storagePage: {
         health: {

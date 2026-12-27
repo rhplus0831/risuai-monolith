@@ -181,7 +181,7 @@ async function downloadArchive(
     const read: { head: ArchiveHead | null; manifest?: BackupArchiveManifest } = {
         head: { chunks: [], bytes: 0, needed: 8 },
     };
-    const name = backupFileName(partial ? "metatron-partial-backup" : "metatron-backup");
+    const name = backupFileName(partial ? "monolith-partial-backup" : "monolith-backup");
     const saved = await streamToFile(response, label, name, (value) => {
         if (!read.head) return;
         read.head.chunks.push(value);

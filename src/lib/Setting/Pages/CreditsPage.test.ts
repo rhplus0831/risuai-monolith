@@ -46,7 +46,7 @@ describe("CreditsPage", () => {
         const href = (group: string) =>
             page.querySelector<HTMLAnchorElement>(`[data-credits-group="${group}"] a`)?.getAttribute("href");
         expect(href("original")).toBe("https://github.com/kwaroran/Risuai");
-        expect(href("fork")).toBe("https://github.com/rhplus0831/risuai-metatron");
+        expect(href("fork")).toBe("https://github.com/rhplus0831/risuai-monolith");
     });
 
     it("opens every repository in a new tab without an opener", () => {

@@ -56,7 +56,7 @@
             return;
         }
         const stamp = new Date().toISOString().replace(/[-:.]/g, "");
-        await downloadFile(`metatron-diagnostics-${stamp}.txt`, report);
+        await downloadFile(`monolith-diagnostics-${stamp}.txt`, report);
     }
 
     function saveNotice(result: SaveReportResult): { text: string; error: boolean } {

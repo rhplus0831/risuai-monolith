@@ -93,7 +93,7 @@ test("a native backup downloaded from Settings restores the character, chat, and
         expect(url.origin).toBe(new URL(baseURL!).origin);
         expect(url.pathname).toMatch(/^\/sw\/download\/[a-f0-9-]+$/);
         const archive = await download.path();
-        expect(download.suggestedFilename()).toMatch(/^metatron-backup-\d{4}-\d{2}-\d{2}\.bin$/);
+        expect(download.suggestedFilename()).toMatch(/^monolith-backup-\d{4}-\d{2}-\d{2}\.bin$/);
         expect((await stat(archive)).size).toBeGreaterThan(0);
         await expect(page.getByText(/^(Success\b|Backup Successful\b)/)).toBeVisible();
 

@@ -80,7 +80,7 @@ This guide covers boot, screen selection, home, URL history, global stores, plat
 - `src/lib/UI/MainMenu.svelte` owns home. Its component contract covers the shared pinned-chat projection and the More
   cards (Realm, import and Remote Host). Pins come from `activeChatList`, so a trashed chat stays off home just as it
   does off the sidebar.
-- Home shows `v<upstream>/Metatron-<fork>` outside the Realm view. `copyVersion` asks for confirmation before copying
+- Home shows `v<upstream>/Monolith-<fork>` outside the Realm view. `copyVersion` asks for confirmation before copying
   that line with the build ID and the full commit when available.
 - Home enables search in `RecentChatsList`, sets `HOME_RECENT_CHATS_COLLAPSED_LIMIT` and derives badges from the pins'
   status sets. See [recent chats](ui-theming.md#character-catalog-and-recent-chats) for `collectRecentChats` and

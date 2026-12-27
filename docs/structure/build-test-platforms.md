@@ -286,8 +286,9 @@ added locally, even if the save goes unacknowledged, to avoid duplicate imports.
   the upstream RisuAI release the [upstream ledger](../backlog/upstream-ledger.md) has triaged through. CBS
   `{{metadata::version}}` and `{{metadata::majorver}}`, the boot cache, and the server's `serverAppVersion` read it.
   `getVersionString` appends `appSubVer` when set.
-- Fork version: `version.json` `metatron`, raised by hand before a release to `main` and independent of the upstream
-  release. `MainMenu.svelte` shows it after the compatibility version (`v<version>/Metatron-<metatron>`).
+- Fork version: `version.json` `metatron` (kept from the fork's former name, Metatron), raised by hand before a release
+  to `main` and independent of the upstream release. `MainMenu.svelte` shows it after the compatibility version
+  (`v<version>/Monolith-<metatron>`).
 - Build id: `shared/buildInfo.ts` `formatBuildId` formats the date, short commit and dirty flag. `MainMenu.svelte` does
   not show it; its confirmed version copy carries the client id and the recorded commit. The client diagnostics report
   and the server's `state.json` carry build ids.

@@ -57,7 +57,7 @@
                 return;
             }
             const stamp = new Date().toISOString().replace(/[-:.]/g, "");
-            await downloadFile(`metatron-browser-log-${stamp}.txt`, formatBrowserLog(entries));
+            await downloadFile(`monolith-browser-log-${stamp}.txt`, formatBrowserLog(entries));
         } catch {
             notice = language.browserLogFailed;
         } finally {

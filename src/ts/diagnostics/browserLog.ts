@@ -269,7 +269,7 @@ export async function clearBrowserLog(): Promise<void> {
 
 /** The download text: a header, then one entry per line (continuation lines indented). */
 export function formatBrowserLog(entries: readonly BrowserLogEntry[]): string {
-    const lines = [`Metatron browser log (${entries.length} entries)`, ""];
+    const lines = [`Monolith browser log (${entries.length} entries)`, ""];
     for (const entry of entries) {
         const head = `${new Date(entry.at).toISOString()} [${entry.session}] ${entry.source}/${entry.level}`;
         lines.push(`${head} ${entry.text.replace(/\n/g, "\n    ")}`);

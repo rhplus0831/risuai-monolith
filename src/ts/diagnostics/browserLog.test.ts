@@ -291,7 +291,7 @@ describe("formatBrowserLog", () => {
             { at: Date.UTC(2026, 10, 27, 1, 2, 4), session: "s1", source: "error", level: "error", text: "a\nb" },
         ]);
         expect(text).toBe(
-            "Metatron browser log (2 entries)\n\n" +
+            "Monolith browser log (2 entries)\n\n" +
                 "2026-11-27T01:02:03.000Z [s1] toast/info Saved\n" +
                 "2026-11-27T01:02:04.000Z [s1] error/error a\n    b\n",
         );

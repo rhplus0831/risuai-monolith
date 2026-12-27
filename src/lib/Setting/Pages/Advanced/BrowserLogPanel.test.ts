@@ -128,7 +128,7 @@ describe("BrowserLogPanel", () => {
         await settle();
         expect(deps.downloadFile).toHaveBeenCalledOnce();
         const [name, data] = deps.downloadFile.mock.calls[0];
-        expect(name).toMatch(/^metatron-browser-log-\d{8}T\d+Z\.txt$/);
+        expect(name).toMatch(/^monolith-browser-log-\d{8}T\d+Z\.txt$/);
         expect(data).toBe("formatted 2");
     });
 

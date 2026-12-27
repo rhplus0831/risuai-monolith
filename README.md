@@ -1,4 +1,4 @@
-# Risuai Metatron
+# Risuai Monolith
 
 <picture>
   <img alt="Risuai" src="public/logo_typo_small.avif" width="400"/>
@@ -6,7 +6,7 @@
 
 [![Svelte](https://img.shields.io/badge/svelte-5-red?logo=svelte)](https://svelte.dev/) [![Typescript](https://img.shields.io/badge/typescript-5.9-blue?logo=typescript)](https://www.typescriptlang.org/) [![Vite](https://img.shields.io/badge/vite-8-%23646CFF?logo=vite)](https://vite.dev/) [![Tailwind CSS](https://img.shields.io/badge/tailwindcss-4-%2306B6D4?logo=tailwindcss)](https://tailwindcss.com/)
 
-Risuai Metatron is a fork of [Risuai](https://github.com/kwaroran/Risuai), an AI roleplay chat client. It rebuilds Risuai around the self-host server: the browser is a client of a Hono/Node server that stores all data and generates the replies. The built client requires that server; there is no standalone static, desktop, or mobile build.
+Risuai Monolith (formerly Risuai Metatron) is a fork of [Risuai](https://github.com/kwaroran/Risuai), an AI roleplay chat client. It rebuilds Risuai around the self-host server: the browser is a client of a Hono/Node server that stores all data and generates the replies. The built client requires that server; there is no standalone static, desktop, or mobile build.
 
 ## How it differs from Risuai
 
@@ -45,7 +45,7 @@ Risuai Metatron is a fork of [Risuai](https://github.com/kwaroran/Risuai), an AI
 
 ## Installation
 
-Risuai Metatron runs only through its self-host server: the built client stores its data on the server and shows a notice when it is opened any other way (for example from static hosting).
+Risuai Monolith runs only through its self-host server: the built client stores its data on the server and shows a notice when it is opened any other way (for example from static hosting).
 
 ### Prerequisites
 
@@ -106,7 +106,7 @@ Open `http://localhost:5174/`. The dev server injects the server flag and forwar
 
 ### Docker Installation
 
-You can also run Risuai Metatron using Docker. This method is particularly useful for web hosting.
+You can also run Risuai Monolith using Docker. This method is particularly useful for web hosting.
 
 1. Build the image from the repository root:
 
@@ -127,7 +127,7 @@ You can also run Risuai Metatron using Docker. This method is particularly usefu
 
    Add `-e RISU_AI_DISCLOSURE=1` to show the AI disclosure (see [Running from source](#running-from-source)).
 
-3. Access Risuai Metatron at `http://localhost:6001` in your web browser.
+3. Access Risuai Monolith at `http://localhost:6001` in your web browser.
 
 The server makes every provider request itself, so inside the container `localhost` is the container, not your machine. To reach a provider running on the host (for example Ollama or a local OpenAI-compatible server), use `http://host.docker.internal:<port>` and add `--add-host host.docker.internal:host-gateway` to `docker run` on Linux, or use the host's LAN address.
 
@@ -143,7 +143,7 @@ docker compose -f deploy/docker-compose.caddy.yml build \
 docker compose -f deploy/docker-compose.caddy.yml up -d --no-build
 ```
 
-The Caddy Compose file ignores `RISU_BUILD_*` values saved in `.env` because a stale commit can cause the server to skip record normalization after an upgrade. A plain `up --build` still works with an unknown build ID. The server then normalizes on every start and clients cannot detect upgrades by build ID.
+The Caddy Compose file ignores `RISU_BUILD_*` values saved in `.env` because a stale commit can cause the server to skip record normalization after an upgrade. A plain `up --build` still works with an unknown build ID. The server then normalizes on every start and clients cannot detect upgrades by build ID. The Compose service name (`metatron`) and `METATRON_DOMAIN` keep the project's previous name for compatibility.
 
 ### Updating
 
@@ -168,13 +168,15 @@ Data from October 2026 or earlier is converted at the first start, and those ver
 
 ## Upstream and license
 
-Risuai Metatron is based on [Risuai](https://github.com/kwaroran/Risuai) by Kwaroran and keeps its license, [GPL-3.0](LICENSE). The version in `version.json` is the Risuai release this fork is compatible with. The home menu shows it with the fork's own version (`metatron` in the same file), as in `v2026.10.295/Metatron-0.1`; clicking that line asks, then copies it with the build ID (commit date and hash).
+Risuai Monolith (formerly Risuai Metatron) is based on [Risuai](https://github.com/kwaroran/Risuai) by Kwaroran and keeps its license, [GPL-3.0](LICENSE). The version in `version.json` is the Risuai release this fork is compatible with. The home menu shows it with the fork's own version (`metatron` in the same file), as in `v2026.10.295/Monolith-0.1`; clicking that line asks, then copies it with the build ID (commit date and hash).
+
+Existing internal and compatibility identifiers—the `metatron` key in `version.json`, the `Metatron` theme name and stored value (`"metatron"`), the frozen `Metatron diagnostic report v1` header, `metatron-request-share`, the `metatron-settings` export report code, the Caddy Compose service `metatron` / `METATRON_DOMAIN`, and older documents and reports—keep the previous name so existing data, validations, and deployments continue to work.
 
 ## Acknowledgements
 
-Risuai Metatron was planned with other Risuai forks and community plugins open beside it. Their features, policies, and bug fixes were studied, and many of Metatron's features started from an idea one of them had first:
+Risuai Monolith was planned with other Risuai forks and community plugins open beside it. Their features, policies, and bug fixes were studied, and many of Monolith's features started from an idea one of them had first:
 
-- [PocketRisu](https://github.com/PocketRisu/PocketRisu): the storage dashboard and asset cleanup, the deletion and disk space policies, settings search, and a list of bug fixes that was checked against Metatron's code.
+- [PocketRisu](https://github.com/PocketRisu/PocketRisu): the storage dashboard and asset cleanup, the deletion and disk space policies, settings search, and a list of bug fixes that was checked against Monolith's code.
 - [RisuBard](https://github.com/rpaddict/RisuBard), a fork of PocketRisu: script state per reroll, named chat checkpoints, OOC turns, and turn markers in memory.
 - [HaejeokRisuai](https://github.com/nevaeh5379/HaejeokRisuai): message search across chats, Korean-aware fuzzy matching, server-made thumbnails, and stopping a generation from another device.
 - [RisuNest](https://github.com/rsyumi/RisuNest): the alert queue, plugin safe mode, asset cleanup with a storage dashboard, and the network guard for unit tests.

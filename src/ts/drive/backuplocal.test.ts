@@ -382,8 +382,8 @@ afterEach(() => {
 
 describe("saving local edits before a backup", () => {
     const saves = [
-        ["SaveLocalBackup", SaveLocalBackup, "metatron-backup"],
-        ["SavePartialLocalBackup", SavePartialLocalBackup, "metatron-partial-backup"],
+        ["SaveLocalBackup", SaveLocalBackup, "monolith-backup"],
+        ["SavePartialLocalBackup", SavePartialLocalBackup, "monolith-partial-backup"],
         ["SaveUpstreamLocalBackup", SaveUpstreamLocalBackup, "RisuAI-backup"],
     ] as const;
 

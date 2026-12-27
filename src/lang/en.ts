@@ -5280,7 +5280,7 @@ export const languageEnglish = {
                 "A community memory system, studied for the structured memory. Referenced v1.8.0 (a revision prior to Nov 30, 2026), analyzed on Nov 1, 2026 before the Nov 30, 2026 license change.",
         },
         license:
-            "Risuai Metatron keeps the license of Risuai, the GNU General Public License version 3. You may use, change, and share it under that license.",
+            "Risuai Monolith keeps the license of Risuai, the GNU General Public License version 3. You may use, change, and share it under that license.",
     },
     storagePage: {
         health: {

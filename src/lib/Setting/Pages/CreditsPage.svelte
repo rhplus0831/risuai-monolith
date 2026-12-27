@@ -43,9 +43,9 @@
             title: () => language.creditsPage.fork.title,
             projects: [
                 {
-                    name: "Risuai Metatron",
+                    name: "Risuai Monolith",
                     description: () => language.creditsPage.fork.metatron,
-                    url: "https://github.com/rhplus0831/risuai-metatron",
+                    url: "https://github.com/rhplus0831/risuai-monolith",
                 },
             ],
         },

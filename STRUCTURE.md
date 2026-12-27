@@ -1,7 +1,7 @@
 # STRUCTURE
 
-RisuAI metatron is a Svelte 5 and TypeScript client. Both the browser app and the PWA use the Hono/Node self-host
-server.
+RisuAI Monolith (formerly RisuAI metatron) is a Svelte 5 and TypeScript client. Both the browser app and the PWA use the
+Hono/Node self-host server.
 
 ## Agent Read Protocol
 

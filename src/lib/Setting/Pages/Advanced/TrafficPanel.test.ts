@@ -165,7 +165,7 @@ describe("TrafficPanel", () => {
         await settle();
         expect(deps.downloadFile).toHaveBeenCalledOnce();
         const [name, data] = deps.downloadFile.mock.calls[0];
-        expect(name).toMatch(/^metatron-traffic-\d{8}T\d+Z\.csv$/);
+        expect(name).toMatch(/^monolith-traffic-\d{8}T\d+Z\.csv$/);
         expect(data.trim().split("\n")).toHaveLength(1 + ROWS.length);
         expect(data).toContain("2026-10-20,data,feed,change,records,8388608,0,1,0");
     });

@@ -54,7 +54,7 @@
      *   (`src/ts/network/remoteHost.ts`), whose lock screen then covers the app and holds the control that leaves it.
      */
 
-    const versionLine = `v${getVersionString()}/Metatron-${versionData.metatron}`;
+    const versionLine = `v${getVersionString()}/Monolith-${versionData.metatron}`;
 
     // The screen shows no build id; the copy carries it and the full commit, so a bug report names the exact build.
     async function copyVersion() {

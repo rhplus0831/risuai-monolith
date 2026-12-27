@@ -95,7 +95,7 @@ it.each(["cn", "zh-Hant"])("shows the mid-autumn logo for the %s UI language", a
 
 it("shows the upstream and fork versions on one line, without the build id", async () => {
     const button = await versionButton();
-    expect(button.textContent?.trim()).toBe("v1234.5.67/Metatron-9.8");
+    expect(button.textContent?.trim()).toBe("v1234.5.67/Monolith-9.8");
     expect(target.textContent).not.toContain(build.id);
 });
 
@@ -110,7 +110,7 @@ it.each([
     (await versionButton()).click();
     await vi.waitFor(() => expect(alertNormal).toHaveBeenCalledWith(language.clipboardSuccess));
     expect(alertConfirm).toHaveBeenCalledWith(language.versionCopyConfirm);
-    expect(writeText).toHaveBeenCalledWith(`v1234.5.67/Metatron-9.8 ${suffix}`);
+    expect(writeText).toHaveBeenCalledWith(`v1234.5.67/Monolith-9.8 ${suffix}`);
 });
 
 it("copies nothing until the confirmation is accepted, nor after it is declined", async () => {
