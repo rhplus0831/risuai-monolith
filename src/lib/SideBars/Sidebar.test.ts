@@ -267,32 +267,45 @@ describe("Sidebar character rail", () => {
         expect(settings.characterOrder).toEqual(changed);
     });
 
-    it("keeps the folder's color when the color dialog is dismissed and writes a chosen one", async () => {
+    it("edits folder name, color, and icon in the folder settings dialog without mutating on cancel", async () => {
         const target = renderRail(["root", { ...folder(["member"]), color: "green" }]);
-        const rejected = vi.fn();
-        process.on("unhandledRejection", rejected);
-        const answerColorDialog = async (answer: string) => {
-            vi.mocked(alertSelect).mockClear().mockResolvedValueOnce("1").mockResolvedValueOnce(answer);
+        const openDialog = () => {
             const label = [...target.querySelectorAll("span")].find((node) => node.textContent === "Folder")!;
             label.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
-            await vi.waitFor(() => expect(alertSelect).toHaveBeenCalledTimes(2));
-            // Node reports an unhandled rejection once the microtasks are drained, before the next macrotask.
-            await new Promise((resolve) => setImmediate(resolve));
             flushSync();
-            expect(vi.mocked(alertSelect).mock.calls[0][0][1]).toBe(language.changeFolderColor);
-            return vi.mocked(alertSelect).mock.calls[1][0];
+            return document.querySelector<HTMLElement>('[role="dialog"][aria-modal="true"]')!;
         };
-        try {
-            const colors = await answerColorDialog("");
-            expect(rejected).not.toHaveBeenCalled();
-            expect(settings.characterOrder).toEqual(["root", { ...folder(["member"]), color: "green" }]);
 
-            await answerColorDialog(String(colors.indexOf("blue")));
-            expect(rejected).not.toHaveBeenCalled();
-            expect(settings.characterOrder).toEqual(["root", { ...folder(["member"]), color: "blue" }]);
-        } finally {
-            process.off("unhandledRejection", rejected);
-        }
+        const dialog = openDialog();
+        expect(dialog).not.toBeNull();
+        expect(alertSelect).not.toHaveBeenCalled();
+
+        dialog.querySelector<HTMLButtonElement>('button[aria-label="blue"]')!.click();
+        dialog.querySelector<HTMLButtonElement>('button[aria-label="star"]')!.click();
+        const cancelBtn = [...dialog.querySelectorAll("button")].find(
+            (btn) => btn.textContent?.trim() === language.cancel,
+        )!;
+        cancelBtn.click();
+        flushSync();
+        expect(document.querySelector('[role="dialog"][aria-modal="true"]')).toBeNull();
+        expect(settings.characterOrder).toEqual(["root", { ...folder(["member"]), color: "green" }]);
+
+        const dialog2 = openDialog();
+        const input = dialog2.querySelector<HTMLInputElement>("input")!;
+        input.value = "  Starred  ";
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        dialog2.querySelector<HTMLButtonElement>('button[aria-label="blue"]')!.click();
+        dialog2.querySelector<HTMLButtonElement>('button[aria-label="star"]')!.click();
+        const applyBtn = [...dialog2.querySelectorAll("button")].find(
+            (btn) => btn.textContent?.trim() === language.apply,
+        )!;
+        applyBtn.click();
+        flushSync();
+        await vi.waitFor(() => expect(document.querySelector('[role="dialog"][aria-modal="true"]')).toBeNull());
+        expect(settings.characterOrder).toEqual([
+            "root",
+            { ...folder(["member"]), name: "Starred", color: "blue", icon: "star" },
+        ]);
     });
 
     it("scrolls to the selected character by an id with backslashes and brackets, but not once unmounted", async () => {

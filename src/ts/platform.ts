@@ -82,6 +82,10 @@ export function isIOS(): boolean {
     return isAppleMobile || isIpadOS;
 }
 
+export function isMacOS(): boolean {
+    return getBrowserOSName() === "macOS";
+}
+
 export function getBrowserOSName(): string {
     const uaPlatform = browserNavigator.userAgentData?.platform;
     if (uaPlatform) {

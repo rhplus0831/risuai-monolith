@@ -67,6 +67,7 @@ const spec: SectionSpec<"ui"> = {
     sendWithEnter: ["boolean", true],
     sendKeyDesktop: ["string"],
     sendKeyMobile: ["string"],
+    useLegacyMacOSCtrlHotkeys: ["boolean"],
     fixedChatTextarea: ["boolean"],
     clickToEdit: ["boolean"],
     enableBlockPartialEdit: ["boolean", false],

@@ -182,7 +182,7 @@ export const languageGerman = {
         moduleIntergration:
             "Sie können Module aktivieren, indem Sie den Modul-Namespace in die Modul-Integrationsabschnitte eingeben. Wenn Sie mehrere Module aktivieren möchten, können Sie diese durch Kommas trennen. Zum Beispiel `Modul1,Modul2,Modul3`. Dies ist für fortgeschrittene Benutzer gedacht, die die Verwendung von Modulen je nach Voreinstellung variieren möchten.",
         customCSS:
-            "Benutzerdefiniertes CSS für das Styling. Sie können es auch deaktivieren/aktivieren, indem Sie (Strg + .) drücken, wenn etwas schief läuft.",
+            "Benutzerdefiniertes CSS für das Styling. Sie können es auch mit der primären Modifikatortaste + . deaktivieren/aktivieren, wenn etwas schief läuft. Die primäre Modifikatortaste ist Command unter macOS und sonst Strg.",
         unrecommended:
             "Dies ist eine nicht empfohlene Einstellung. Es wird nicht empfohlen, diese Einstellung zu verwenden.",
         jsonSchema:
@@ -243,7 +243,9 @@ export const languageGerman = {
         embedding:
             "Das Embedding-Modell wird für die Ähnlichkeitssuche in mehreren Funktionen verwendet:\n\n- **Langzeitgedächtnis**: HypaV2, HypaV3, Hanurai Memory und SupaMemory (bei aktiviertem HypaMemory)\n- **Zusätzlicher Text**: Abgleich zusätzlicher Charakterinformationen basierend auf dem Kontext\n- **Dynamische Assets**: Finden ähnlicher Asset-Namen, wenn keine exakte Übereinstimmung gefunden wird\n- **Emotionsbilder**: Wenn die Emotionsmethode auf 'Embedding' gesetzt ist\n- **Trigger-Skripte**: Ähnlichkeitsbedingungen in Trigger-Skripten\n- **Dateianhänge**: Suche in PDF/TXT/XML-Anhängen\n- **Playground**: Embedding-Tests im Playground",
         enableScrollToActiveChar:
-            "Wenn aktiviert, wird durch Drücken des Hotkeys oder Halten der Strg-Taste beim Ziehen eines Charakters zum aktuell aktiven Charakter gescrollt. Geschlossene Ordner werden automatisch geöffnet.",
+            "Wenn aktiviert, wird durch Drücken des Hotkeys oder Halten der primären Modifikatortaste beim Ziehen eines Charakters zum aktuell aktiven Charakter gescrollt. Die primäre Modifikatortaste ist Command unter macOS und sonst Strg. Geschlossene Ordner werden automatisch geöffnet.",
+        useLegacyMacOSCtrlHotkeys:
+            "Wenn aktiviert, verwenden gespeicherte Strg-Hotkeys unter macOS die Control-Taste statt Command. Lassen Sie dies für Standard-macOS-Tastenkürzel deaktiviert.",
     },
     triggerCategories: {
         Special: "Spezial",
@@ -676,7 +678,8 @@ export const languageGerman = {
     textColor: "Textfarbe",
     classicRisu: "Klassisches Risu",
     highcontrast: "Hoher Kontrast",
-    quickPreset: "Sie können die Voreinstellung schnell ändern mit Strg + (Index der Voreinstellung)",
+    quickPreset:
+        "Sie können die Voreinstellung schnell mit der primären Modifikatortaste + (Index der Voreinstellung) ändern. Die primäre Modifikatortaste ist Command unter macOS und sonst Strg.",
     requestretrys: "Anforderungsversuche bei Fehlschlag",
     utilityBot: "Dienstbot",
     ShowLog: "Anforderungsprotokolle anzeigen",
@@ -729,6 +732,7 @@ export const languageGerman = {
     replaceGlobalNote: "Globalnote ersetzen",
     accessibility: "Barrierefreiheit",
     sendWithEnter: "Mit Enter senden(Umschalt + Enter beim Entpacken zu senden)",
+    useLegacyMacOSCtrlHotkeys: "Ältere Strg-Hotkeys unter macOS verwenden",
     fixedChatTextarea: "Unten im Chatfenster fixieren",
     clickToEdit: "Text zum Bearbeiten anklicken",
     setNodePassword: "Legen Sie Ihr Passwort für die Sicherheit fest",
@@ -738,6 +742,7 @@ export const languageGerman = {
     advanced: "Erweitert",
     askReRollAutoSuggestions: "Neue Generierung für automatische Vorschläge",
     creatingSuggestions: "Erstellung von Vorschlägen...",
+    insertSuggestionToInput: "Ins Eingabefeld übernehmen",
     hub: "RisuRealm",
     tags: "Schlagwörter",
     backgroundHTML: "Hintergrund-Einbettung",
@@ -760,11 +765,10 @@ export const languageGerman = {
     animationSpeed: "Animationsgeschwindigkeit",
     screenshot: "Screenshot",
     screenshotSaved: "Screenshot gespeichert",
-    changeFolderName: "Geben Sie den neuen Ordnernamen ein (leer lassen zum Abbrechen)",
     cancel: "Abbrechen",
-    renameFolder: "Ordner umbenennen",
+    folderSettings: "Ordnereinstellungen",
     changeFolderColor: "Ordnerfarbe ändern",
-    changeFolderImage: "Ordnerbild ändern",
+    folderColor: "Farbe",
     fullWordMatching: "Vollständige Wortübereinstimmung",
     botSettingAtStart: "Bot-Menü beim Start anzeigen",
     triggerStart: "Beim Senden eines Chats",
@@ -1222,6 +1226,8 @@ export const languageGerman = {
     bookmarkAskNameOrCancel: "Lesezeichennamen eingeben. Wenn nichts eingegeben wird, wird das Umbenennen abgebrochen.",
     collapseAll: "Alle einklappen",
     expandAll: "Alle ausklappen",
+    sortByMessageOrder: "Nach Nachrichtenreihenfolge sortieren",
+    sortByAddedOrder: "Nach Reihenfolge des Hinzufügens sortieren",
     hideErrorDetails: "Fehlerdetails ausblenden",
     showErrorDetails: "Fehlerdetails anzeigen",
     dynamicOutput: "Dynamische Ausgabe",
@@ -1313,4 +1319,28 @@ export const languageGerman = {
     nanoGPTSelectFromList: "Aus der Liste auswählen",
     nanoGPTManualInput: "Manuelle Eingabe",
     nanoGPTManualModelSelect: "Manuelle Modellauswahl",
+
+    webuiApiFlagWarning: "Sie müssen WebUI mit dem --api Flag verwenden",
+    webuiAgplWarning:
+        "Sie müssen WebUI ohne AGPL-Lizenz verwenden oder eine unveränderte Version mit AGPL-Lizenz nutzen, um den Inhalt der AGPL-Lizenz einzusehen.",
+    comfyCorsHeaderWarning: '"Bitte führen Sie comfyUI mit --enable-cors-header aus."',
+    comfyFirstImageNote: "Das erste vom Prompt generierte Bild wird ausgewählt.",
+    leaveBlankForDefaultImage: "Leer lassen, um das Standardbild des Charakters zu verwenden.",
+    useCharacterDefaultImage: "Standardbild des Charakters verwenden.",
+    modelImageInputUnsupported:
+        "Das Modell unterstützt keine Bildeingabe. Oder aktualisieren Sie die Modellliste, um den Modellstatus zu aktualisieren.",
+    selectAModel: "Modell auswählen...",
+    ttsAutoImportWarning:
+        "Wenn es nicht auf Auto eingestellt ist, funktioniert es möglicherweise nicht richtig beim Import aus einem anderen Betriebssystem oder Browser.",
+    elevenLabsKeyLocationHint:
+        'Bitte legen Sie den ElevenLabs API-Schlüssel unter "Globale Einstellungen → Bot-Einstellungen → Andere → ElevenLabs API-Schlüssel" fest',
+    modelFetchError: "Beim Abrufen der Modelle ist ein Fehler aufgetreten.",
+    welcomeToRisuai: "Willkommen bei Risuai!",
+    selectBotToStartChatting: "Wählen Sie einen Bot, um mit dem Chatten zu beginnen",
+    tokenEstimateDisclaimer: "Dies ist eine Schätzung. Die tatsächliche Tokenanzahl kann abweichen.",
+    irisTypingIndicator: "Iris schreibt",
+    promptDiffCardsChanged: "Geänderte Karten:",
+    promptDiffNoBodyContent: "Kein Body-Inhalt",
+    promptDiffNotComputedYet: "Noch kein Diff berechnet.",
+    promptDiffNoChanges: "Keine Änderungen",
 } satisfies DeepPartial<typeof import("./en").languageEnglish>;

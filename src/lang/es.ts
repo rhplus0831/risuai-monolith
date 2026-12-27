@@ -177,7 +177,7 @@ export const languageSpanish = {
         moduleIntergration:
             "Puedes habilitar módulos poniendo el namespace del módulo en las secciones de integración de módulos. Si deseas habilitar múltiples módulos, puedes separarlos por comas. Por ejemplo, `modulo1,modulo2,modulo3`. Esto es para usuarios avanzados que desean variar el uso de módulos por presets.",
         customCSS:
-            "CSS personalizado para estilos. También puedes desactivarlo/activarlo presionando (Ctrl + .) si algo sale mal.",
+            "CSS personalizado para estilos. También puedes desactivarlo/activarlo con la tecla modificadora principal + . si algo sale mal. La tecla modificadora principal es Command en macOS y Ctrl en el resto.",
         unrecommended: "Esta es una configuración no recomendada. No se recomienda usar esta configuración.",
         jsonSchema:
             'Este es un esquema JSON que se enviará al modelo de IA si el modelo admite JSON Schema.\n\nSin embargo, dado que JSON Schema es difícil de aprender, en Risuai puedes usar un subconjunto de la interfaz TypeScript en lugar de JSON Schema. Risuai lo convertirá en tiempo de ejecución. Por ejemplo, si quieres enviar un JSON como este:\n\n```js\n{\n  "name": "Risuai", //name must be Risuai,\n  "age": 1, //age must be number,\n  "icon": "slim", //icon must be \'slim\' or \'rounded\'\n  "thoughts": ["Good View!", "Lorem"] //thoughts must be array of strings\n}\n```\n\nPuedes poner esta interfaz TypeScript:\n\n```typescript\ninterface Schema {\n  name: string;\n  age: number;\n  icon: \'slim\'|\'rounded\'\n  thoughts: string[]\n}\n```\n\nEl nombre de la interfaz no importa. Para más información, consulta la documentación de TypeScript (https://www.typescriptlang.org/docs/handbook/interfaces.html), y para verificar qué subconjunto de TypeScript es compatible, consulta a continuación.<details><summary>Subconjunto de TypeScript Compatible</summary>\n\nLos tipos compatibles son `boolean`, `number`, `string`, `Array`. Tipos avanzados como tipos unitarios, tipos de intersección, tipos de unión, opcionales, tipos literales, etc., no son compatibles excepto en estos casos:\n\n        - Array de tipos primitivos: (ej. `string[]`, `Array<boolean>)`\n        - Tipos unitarios entre cadenas: (ej. `\'slim\'|\'rounded\'`).\n\n        Las propiedades deben estar una por línea. Si hay múltiples propiedades en una línea, arrojará un error. Las propiedades y el nombre de la interfaz deben estar solo en caracteres latinos, en el rango ASCII. El nombre de las propiedades no debe estar entre comillas o comillas dobles. No se admite anidamiento dentro de la interfaz. No se permite poner `{` o `}` en la línea donde se definen las propiedades. Si deseas usar tipos más avanzados, usa JSON Schema en su lugar.\n        </details>',
@@ -237,7 +237,9 @@ export const languageSpanish = {
         embedding:
             "El modelo de incrustación (embedding) se utiliza para la búsqueda de similitud en múltiples características:\n\n- **Memoria a Largo Plazo**: HypaV2, HypaV3, Memoria Hanurai y SupaMemory (con HypaMemory habilitado)\n- **Texto Adicional**: Coincidencia de información adicional del personaje basada en el contexto\n- **Activos Dinámicos**: Encontrar nombres de activos similares cuando no se encuentra una coincidencia exacta\n- **Imágenes de Emoción**: Cuando el método de Emoción está configurado en 'embedding'\n- **Scripts de Activación**: Condiciones de similitud en scripts de activación\n- **Archivos Adjuntos**: Búsqueda dentro de archivos adjuntos PDF/TXT/XML\n- **Playground**: Pruebas de incrustación en Playground",
         enableScrollToActiveChar:
-            "Si está habilitado, pulsar la tecla de acceso rápido o mantener presionada la tecla Ctrl mientras se arrastra un personaje desplazará la vista hasta el personaje activo. Las carpetas se abrirán automáticamente si están cerradas.",
+            "Si está habilitado, pulsar la tecla de acceso rápido o mantener presionada la tecla modificadora principal mientras se arrastra un personaje desplazará la vista hasta el personaje activo. La tecla modificadora principal es Command en macOS y Ctrl en el resto. Las carpetas se abrirán automáticamente si están cerradas.",
+        useLegacyMacOSCtrlHotkeys:
+            "Si está habilitado, los atajos Ctrl guardados usan la tecla Control en lugar de Command en macOS. Déjalo desactivado para los atajos estándar de macOS.",
     },
     triggerCategories: {
         Special: "Especial",
@@ -669,7 +671,8 @@ export const languageSpanish = {
     textColor: "Color del Texto",
     classicRisu: "Risu Clásico",
     highcontrast: "Alto Contraste",
-    quickPreset: "Puedes cambiar rápidamente el preset con Ctrl + (Índice del Preset)",
+    quickPreset:
+        "Puedes cambiar rápidamente el preset con la tecla modificadora principal + (Índice del Preset). La tecla modificadora principal es Command en macOS y Ctrl en el resto.",
     requestretrys: "Reintentos de Solicitud al Fallar",
     utilityBot: "Bot de Utilidad",
     ShowLog: "Mostrar Registros de Solicitud",
@@ -723,6 +726,7 @@ export const languageSpanish = {
     accessibility: "Accesibilidad",
     sendWithEnter:
         "Enviar con la Tecla Enter(Al desactivar la verificación, Shift + Enter cambia a Transmisión de Mensajes.)",
+    useLegacyMacOSCtrlHotkeys: "Usar atajos Ctrl heredados en macOS",
     fixedChatTextarea: "Fijación en la parte inferior de la ventana de chat",
     clickToEdit: "Haz Clic en el Texto para Editar",
     setNodePassword: "Establece tu contraseña para la seguridad",
@@ -732,6 +736,7 @@ export const languageSpanish = {
     advanced: "Avanzado",
     askReRollAutoSuggestions: "Regenerar Auto Sugerencias",
     creatingSuggestions: "Creando Sugerencias...",
+    insertSuggestionToInput: "Insertar en el campo de texto",
     hub: "RisuRealm",
     tags: "Etiquetas",
     backgroundHTML: "Incrustación de Fondo",
@@ -754,11 +759,10 @@ export const languageSpanish = {
     animationSpeed: "Velocidad de Animación",
     screenshot: "Captura de Pantalla",
     screenshotSaved: "Captura de Pantalla Guardada",
-    changeFolderName: "Ingresa el nuevo nombre de la carpeta (deja en blanco para cancelar)",
     cancel: "Cancelar",
-    renameFolder: "Renombrar Carpeta",
+    folderSettings: "Configuración de Carpeta",
     changeFolderColor: "Cambiar Color de Carpeta",
-    changeFolderImage: "Cambiar Imagen de Carpeta",
+    folderColor: "Color",
     fullWordMatching: "Coincidencia Completa de Palabras",
     botSettingAtStart: "Menú del Bot al Iniciar",
     triggerStart: "Al enviar chat",
@@ -1214,6 +1218,8 @@ export const languageSpanish = {
     bookmarkAskNameOrCancel: "Ingresa el nombre del marcador. Si no se ingresa, se cancelará el cambio de nombre.",
     collapseAll: "Contraer Todo",
     expandAll: "Expandir Todo",
+    sortByMessageOrder: "Ordenar por orden de mensajes",
+    sortByAddedOrder: "Ordenar por orden de incorporación",
     hideErrorDetails: "Ocultar Detalles del Error",
     showErrorDetails: "Mostrar Detalles del Error",
     dynamicOutput: "Salida Dinámica",
@@ -1301,4 +1307,28 @@ export const languageSpanish = {
     nanoGPTSelectFromList: "Seleccionar de la lista",
     nanoGPTManualInput: "Entrada manual",
     nanoGPTManualModelSelect: "Selección manual de modelo",
+
+    webuiApiFlagWarning: "Debes usar WebUI con la opción --api",
+    webuiAgplWarning:
+        "Debes usar WebUI sin licencia agpl o usar una versión sin modificar con licencia agpl para observar el contenido de la licencia agpl.",
+    comfyCorsHeaderWarning: '"Por favor, ejecuta comfyUI con --enable-cors-header."',
+    comfyFirstImageNote: "Se seleccionará la primera imagen generada por el prompt.",
+    leaveBlankForDefaultImage: "Deja en blanco para usar la imagen predeterminada del personaje.",
+    useCharacterDefaultImage: "Usar la imagen predeterminada del personaje.",
+    modelImageInputUnsupported:
+        "El modelo no admite entrada de imagen. O actualiza la lista de modelos para actualizar el estado del modelo.",
+    selectAModel: "Selecciona un modelo...",
+    ttsAutoImportWarning:
+        "Si no lo configuras en Auto, es posible que no funcione correctamente al importar desde otro sistema operativo o navegador.",
+    elevenLabsKeyLocationHint:
+        'Configura la clave API de ElevenLabs en "Ajustes globales → Ajustes del Bot → Otros → Clave API de ElevenLabs"',
+    modelFetchError: "Ocurrió un error al obtener los modelos.",
+    welcomeToRisuai: "¡Bienvenido a Risuai!",
+    selectBotToStartChatting: "Selecciona un bot para empezar a chatear",
+    tokenEstimateDisclaimer: "Esta es una estimación. El recuento real de tokens puede ser diferente.",
+    irisTypingIndicator: "Iris está escribiendo",
+    promptDiffCardsChanged: "Tarjetas modificadas:",
+    promptDiffNoBodyContent: "Sin contenido en el cuerpo",
+    promptDiffNotComputedYet: "Aún no se ha calculado ninguna diferencia.",
+    promptDiffNoChanges: "Sin cambios",
 } satisfies DeepPartial<typeof import("./en").languageEnglish>;

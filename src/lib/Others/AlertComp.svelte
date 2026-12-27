@@ -637,7 +637,7 @@
                 {/if}
             {:else if $alertStore.type === "requestdata" && requestInfo}
                 {#if aiLawApplies()}
-                    <div>
+                    <div class="mb-2">
                         {language.generatedByAIDisclaimer}
                     </div>
                 {/if}

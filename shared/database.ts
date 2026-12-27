@@ -318,6 +318,7 @@ export interface Database {
     sendWithEnter: boolean;
     sendKeyDesktop?: SendKeyMode;
     sendKeyMobile?: SendKeyMode;
+    useLegacyMacOSCtrlHotkeys?: boolean;
     fixedChatTextarea: boolean;
     clickToEdit: boolean;
     enableBlockPartialEdit: boolean;
@@ -1337,6 +1338,7 @@ export interface folder {
     id: string;
     imgFile?: string;
     img?: string;
+    icon?: string;
 }
 
 interface sdConfig {

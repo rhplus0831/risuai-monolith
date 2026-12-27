@@ -243,7 +243,7 @@
             {/await}
         {/if}
     </div>
-    <span class="text-sm text-textcolor2">This is a estimate. The actual token count may be different.</span>
+    <span class="text-sm text-textcolor2">{language.tokenEstimateDisclaimer}</span>
 </Accordion>
 
 <Accordion styled name={"Autopilot"}>

@@ -172,7 +172,8 @@ export const languageVietnamese = {
             "Namespace là một định danh duy nhất cho mô-đun. Nó được sử dụng để ngăn xung đột giữa các mô-đun, và cho sự tương tác của các cài đặt trước, các mô-đun khác, v.v. Nếu bạn không chắc chắn nên đặt gì, hãy để trống.",
         moduleIntergration:
             "Bạn có thể kích hoạt các mô-đun bằng cách đặt namespace mô-đun vào phần tích hợp mô-đun. Nếu bạn muốn kích hoạt nhiều mô-đun, bạn có thể phân tách chúng bằng dấu phẩy. Ví dụ, `module1,module2,module3`. Điều này dành cho người dùng nâng cao, những người muốn thay đổi việc sử dụng các mô-đun theo cài đặt trước.",
-        customCSS: "CSS tùy chỉnh để tạo kiểu. Bạn cũng có thể tắt/bật nó bằng cách nhấn (Ctrl + .) nếu có sự cố.",
+        customCSS:
+            "CSS tùy chỉnh để tạo kiểu. Bạn cũng có thể tắt/bật nó bằng phím bổ trợ chính + . nếu có sự cố. Phím bổ trợ chính là Command trên macOS và Ctrl trên các hệ điều hành khác.",
         unrecommended: "Đây là cài đặt không được khuyến nghị. Không nên sử dụng cài đặt này.",
         jsonSchema:
             'Đây là JSON Schema sẽ được gửi đến mô hình AI nếu mô hình AI hỗ trợ JSON Schema.\n\nTuy nhiên, vì JSON Schema khó học, trong Risuai, bạn có thể sử dụng tập hợp con của giao diện TypeScript thay vì JSON Schema. Risuai sẽ chuyển đổi nó trong thời gian chạy. Ví dụ, nếu bạn muốn gửi một JSON như thế này:\n\n```js\n{\n  "name": "Risuai", //tên phải là Risuai,\n  "age": 1, //tuổi phải là số,\n  "icon": "slim", //biểu tượng phải là \'slim\' hoặc \'rounded\'\n  "thoughts": ["Good View!", "Lorem"] //suy nghĩ phải là mảng chuỗi\n}\n```\n\nBạn có thể đặt giao diện TypeScript này:\n\n```typescript\ninterface Schema {\n  name: string;\n  age: number;\n  icon: \'slim\'|\'rounded\'\n  thoughts: string[]\n}\n```\n\nTên của giao diện không quan trọng. Để biết thêm thông tin, xem tài liệu typescript. (https://www.typescriptlang.org/docs/handbook/interfaces.html), và để kiểm tra tập hợp con nào của TypeScript được hỗ trợ, hãy xem bên dưới.<details><summary>Tập hợp con TypeScript được hỗ trợ</summary>\n\nCác loại được hỗ trợ là `boolean`, `number`, `string`, `Array`. Các kiểu nâng cao như kiểu đơn vị, kiểu giao nhau, kiểu hợp, tùy chọn, kiểu chữ, v.v. không được hỗ trợ ngoại trừ các trường hợp sau:\n\n        - Mảng các kiểu nguyên thủy: (ví dụ: `string[]`, `Array<boolean>)`\n        - Kiểu đơn vị giữa các chuỗi: (ví dụ: `\'slim\'|\'rounded\'`).\n\n        Các thuộc tính phải nằm trên một dòng. Nếu có nhiều thuộc tính trên một dòng, nó sẽ báo lỗi. Thuộc tính và tên của giao diện chỉ được dùng các ký tự latin, trong phạm vi ASCII. Tên của các thuộc tính không được bao quanh bởi dấu ngoặc đơn hoặc dấu ngoặc kép. Lồng nhau bên trong giao diện không được hỗ trợ. Không được phép đặt `{` hoặc `}` trong dòng mà các thuộc tính được xác định. Nếu bạn muốn sử dụng các kiểu nâng cao hơn, hãy sử dụng JSON Schema thay thế.\n        </details>',
@@ -230,7 +231,9 @@ export const languageVietnamese = {
         embedding:
             "Mô hình nhúng được sử dụng cho tìm kiếm tương đồng trên nhiều tính năng:\n\n- **Bộ nhớ dài hạn**: HypaV2, HypaV3, Bộ nhớ Hanurai và SupaMemory (khi bật HypaMemory)\n- **Văn bản bổ sung**: Khớp thông tin bổ sung của nhân vật dựa trên ngữ cảnh\n- **Tài sản động**: Tìm tên tài sản tương tự khi không tìm thấy kết quả khớp chính xác\n- **Hình ảnh cảm xúc**: Khi phương pháp Cảm xúc được đặt thành 'embedding'\n- **Tập lệnh kích hoạt**: Các điều kiện tương đồng trong tập lệnh kích hoạt\n- **Tệp đính kèm**: Tìm kiếm trong các tệp đính kèm PDF/TXT/XML\n- **Playground**: Thử nghiệm nhúng trong Playground",
         enableScrollToActiveChar:
-            "Nếu được bật, nhấn phím tắt hoặc giữ phím Ctrl khi kéo một nhân vật sẽ cuộn đến nhân vật hiện đang hoạt động. Các thư mục sẽ tự động được mở nếu đang đóng.",
+            "Nếu được bật, nhấn phím tắt hoặc giữ phím bổ trợ chính khi kéo một nhân vật sẽ cuộn đến nhân vật hiện đang hoạt động. Phím bổ trợ chính là Command trên macOS và Ctrl trên các hệ điều hành khác. Các thư mục sẽ tự động được mở nếu đang đóng.",
+        useLegacyMacOSCtrlHotkeys:
+            "Nếu được bật, các phím tắt Ctrl đã lưu sẽ dùng phím Control thay vì Command trên macOS. Hãy tắt tùy chọn này để dùng phím tắt macOS tiêu chuẩn.",
     },
     triggerCategories: {
         Special: "Đặc biệt",
@@ -662,7 +665,8 @@ export const languageVietnamese = {
     textColor: "Văn bản màu",
     classicRisu: "Risu cổ điển",
     highcontrast: "Độ tương phản cao",
-    quickPreset: "Bạn có thể nhanh chóng thay đổi cài đặt trước bằng Ctrl + (Chỉ mục cài sẵn)",
+    quickPreset:
+        "Bạn có thể nhanh chóng thay đổi cài đặt trước bằng phím bổ trợ chính + (Chỉ mục cài sẵn). Phím bổ trợ chính là Command trên macOS và Ctrl trên các hệ điều hành khác.",
     requestretrys: "Yêu cầu thử lại khi thất bại",
     utilityBot: "Bot tiện ích",
     ShowLog: "Hiển thị nhật ký yêu cầu",
@@ -715,6 +719,7 @@ export const languageVietnamese = {
     replaceGlobalNote: "Thay thế ghi chú toàn cầu",
     accessibility: "Khả năng tiếp cận",
     sendWithEnter: "Gửi bằng phím Enter(Shift + Enter chuyển sang gửi tin nhắn khi không kiểm tra.)",
+    useLegacyMacOSCtrlHotkeys: "Dùng phím tắt Ctrl kiểu cũ trên macOS",
     fixedChatTextarea: "Cố định ở dưới khung chat",
     clickToEdit: "Bấm vào văn bản để chỉnh sửa",
     setNodePassword: "Đặt mật khẩu của bạn để bảo mật",
@@ -724,6 +729,7 @@ export const languageVietnamese = {
     advanced: "Trình độ cao",
     askReRollAutoSuggestions: "Đề xuất tự động cuộn lại",
     creatingSuggestions: "Đang tạo đề xuất...",
+    insertSuggestionToInput: "Điền vào ô nhập liệu",
     hub: "RisuRealm",
     tags: "Thẻ",
     backgroundHTML: "Nhúng nền",
@@ -746,11 +752,10 @@ export const languageVietnamese = {
     animationSpeed: "Tốc độ hoạt ảnh",
     screenshot: "Ảnh chụp màn hình",
     screenshotSaved: "Đã lưu ảnh chụp màn hình",
-    changeFolderName: "Nhập tên thư mục mới (để trống để hủy)",
     cancel: "Hủy bỏ",
-    renameFolder: "Đổi tên thư mục",
+    folderSettings: "Cài đặt thư mục",
     changeFolderColor: "Thay đổi màu thư mục",
-    changeFolderImage: "Thay đổi hình ảnh thư mục",
+    folderColor: "Màu sắc",
     fullWordMatching: "So khớp từ đầy đủ",
     botSettingAtStart: "Menu Bot khi khởi chạy",
     triggerStart: "Đang trò chuyện Gửi",
@@ -1202,6 +1207,8 @@ export const languageVietnamese = {
     bookmarkAskNameOrCancel: "Nhập tên dấu trang. Nếu không nhập, việc đổi tên sẽ bị hủy.",
     collapseAll: "Thu gọn tất cả",
     expandAll: "Mở rộng tất cả",
+    sortByMessageOrder: "Sắp xếp theo thứ tự tin nhắn",
+    sortByAddedOrder: "Sắp xếp theo thứ tự thêm vào",
     hideErrorDetails: "Ẩn chi tiết lỗi",
     showErrorDetails: "Hiển thị chi tiết lỗi",
     dynamicOutput: "Đầu ra động",
@@ -1291,4 +1298,28 @@ export const languageVietnamese = {
     nanoGPTSelectFromList: "Chọn từ danh sách",
     nanoGPTManualInput: "Nhập thủ công",
     nanoGPTManualModelSelect: "Chọn mô hình thủ công",
+
+    webuiApiFlagWarning: "Bạn phải sử dụng WebUI với cờ --api",
+    webuiAgplWarning:
+        "Bạn phải sử dụng WebUI không có giấy phép agpl hoặc sử dụng phiên bản chưa sửa đổi kèm giấy phép agpl để xem nội dung của giấy phép agpl.",
+    comfyCorsHeaderWarning: '"Vui lòng chạy comfyUI với --enable-cors-header."',
+    comfyFirstImageNote: "Hình ảnh đầu tiên được tạo bởi prompt sẽ được chọn.",
+    leaveBlankForDefaultImage: "Để trống để dùng hình ảnh mặc định của nhân vật.",
+    useCharacterDefaultImage: "Dùng hình ảnh mặc định của nhân vật.",
+    modelImageInputUnsupported:
+        "Mô hình không hỗ trợ nhập hình ảnh. Hoặc làm mới danh sách mô hình để cập nhật trạng thái mô hình.",
+    selectAModel: "Chọn một mô hình...",
+    ttsAutoImportWarning:
+        "Nếu không đặt thành Auto, có thể không hoạt động đúng khi nhập từ hệ điều hành hoặc trình duyệt khác.",
+    elevenLabsKeyLocationHint:
+        'Vui lòng đặt khóa API ElevenLabs trong "Cài đặt chung → Cài đặt Bot → Khác → Khóa API ElevenLabs"',
+    modelFetchError: "Đã xảy ra lỗi khi tải các mô hình.",
+    welcomeToRisuai: "Chào mừng đến với Risuai!",
+    selectBotToStartChatting: "Chọn một bot để bắt đầu trò chuyện",
+    tokenEstimateDisclaimer: "Đây là ước tính. Số token thực tế có thể khác.",
+    irisTypingIndicator: "Iris đang nhập",
+    promptDiffCardsChanged: "Thẻ đã thay đổi:",
+    promptDiffNoBodyContent: "Không có nội dung phần thân",
+    promptDiffNotComputedYet: "Chưa tính toán sự khác biệt.",
+    promptDiffNoChanges: "Không có thay đổi",
 } satisfies DeepPartial<typeof import("./en").languageEnglish>;

@@ -37,6 +37,7 @@ vi.mock("../../parser/parser.svelte", async () => (await import("src/ts/tests/mo
 import { alertError, alertNormal } from "../../alert";
 import { downloadFile } from "../../globalApi.svelte";
 import { detectPromptJSONType, promptConvertion } from "../../process/prompt";
+import { defaultAutoSuggestPrompt, legacyAutoSuggestPrompt } from "../../../../shared/presetTemplates.ts";
 import { decodeRPack, encodeRPack } from "../../rpack/rpack_js";
 import { decryptBuffer } from "../../util";
 import type { botPreset, Database } from "../database.svelte";
@@ -128,14 +129,19 @@ function promptOnly(value: Record<string, unknown>): Record<string, unknown> {
 
 /**
  * The stored preset an import of a file from before the context size override gives: the file's
- * prompt fields, the override off (only a file's own `maxContextOverride: true` turns it on),
- * `maxContextOverrideSize` seeded from the file's upstream `maxContext` (the file has no size of its
- * own), and the default empty `oocToggles` (the file predates it too). These three fields are the only
- * additions the normalizer and the importer make.
+ * prompt fields (with `legacyAutoSuggestPrompt` migrated to `defaultAutoSuggestPrompt`), the
+ * override off (only a file's own `maxContextOverride: true` turns it on), `maxContextOverrideSize`
+ * seeded from the file's upstream `maxContext` (the file has no size of its own), and the default
+ * empty `oocToggles` (the file predates it too). These are the only changes the normalizer and the
+ * importer make.
  */
 function storedOf(fixture: Record<string, unknown>): Record<string, unknown> {
+    const prompt = promptOnly(fixture);
+    if (prompt.autoSuggestPrompt === legacyAutoSuggestPrompt) {
+        prompt.autoSuggestPrompt = defaultAutoSuggestPrompt;
+    }
     return {
-        ...promptOnly(fixture),
+        ...prompt,
         maxContextOverride: false,
         maxContextOverrideSize: fixture.maxContext,
         oocToggles: {},
@@ -585,10 +591,7 @@ describe(".risup compatibility with the legacy reader", () => {
             // the size the preset was used with.
             const fromExport = legacyImportPreset(decodedFirst);
             expect(promptOnly(fromExport)).toStrictEqual({
-                ...promptOnly(legacyImportPreset(fixture)),
-                maxContextOverride: false,
-                maxContextOverrideSize: fixture.maxContext,
-                oocToggles: {},
+                ...storedOf(fixture),
             });
             for (const key of ["aiModel", "subModel", "forceReplaceUrl"]) {
                 expect(fromExport[key], key).toStrictEqual((presetTemplate as Record<string, unknown>)[key]);

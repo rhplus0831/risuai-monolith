@@ -16,6 +16,7 @@ import {
     defaultAutoSuggestPrompt,
     defaultJailbreak,
     defaultMainPrompt,
+    legacyAutoSuggestPrompt,
     prebuiltNAIpresets,
 } from "./presetTemplates.ts";
 import type { PromptItem } from "./prompt.ts";
@@ -695,6 +696,9 @@ function normalizeFields(source: Record<string, unknown>, fields: readonly Prese
     ) {
         const main = record.formatingOrder.indexOf("main");
         record.formatingOrder.splice(main === -1 ? 0 : main, 0, "personaPrompt");
+    }
+    if (owns("autoSuggestPrompt") && record.autoSuggestPrompt === legacyAutoSuggestPrompt) {
+        record.autoSuggestPrompt = defaultAutoSuggestPrompt;
     }
     if (owns("top_p") && typeof record.top_p !== "number") {
         record.top_p = 1;

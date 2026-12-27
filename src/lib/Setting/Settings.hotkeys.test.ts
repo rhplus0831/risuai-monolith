@@ -66,24 +66,19 @@ async function render(width: number) {
 }
 
 describe("Settings Hotkey page", () => {
-    it.each([390, 767])("shows the small-screen message at %i px", async (width) => {
-        await render(width);
-        expect(target.textContent).toContain(language.screenTooSmall);
-        expect(target.querySelector("table")).toBeNull();
-    });
-
-    it.each([768, 1024])("shows one row per active hotkey at %i px", async (width) => {
+    it.each([390, 767, 768, 1024])("shows one row per active hotkey at %i px", async (width) => {
         await render(width);
         const hotkeys = activeHotkeys(settings.hotkeys, settings.ui);
         expect(hotkeys.length).toBeGreaterThan(0);
         expect(target.textContent).not.toContain(language.screenTooSmall);
-        expect(target.querySelectorAll("table")).toHaveLength(1);
-        const rows = [...target.querySelectorAll("tbody tr")];
-        expect(rows).toHaveLength(hotkeys.length);
-        const labels = rows.map((row) => row.querySelector("td")?.textContent);
-        expect(labels).toEqual(hotkeys.map((hotkey) => language.hotkeyDesc[hotkey.action]));
-        expect(labels).toContain(language.hotkeyDesc.popupEditor);
-        expect(labels).not.toContain(language.hotkeyDesc.toggleVoice);
-        expect(labels).not.toContain(language.hotkeyDesc.webcam);
+        const inputs = [...target.querySelectorAll<HTMLInputElement>("input.w-16")];
+        expect(inputs).toHaveLength(hotkeys.length);
+        const text = target.textContent ?? "";
+        for (const hotkey of hotkeys) {
+            expect(text).toContain(language.hotkeyDesc[hotkey.action]);
+        }
+        expect(text).toContain(language.hotkeyDesc.popupEditor);
+        expect(text).not.toContain(language.hotkeyDesc.toggleVoice);
+        expect(text).not.toContain(language.hotkeyDesc.webcam);
     });
 });

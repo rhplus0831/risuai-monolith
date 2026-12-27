@@ -1044,7 +1044,7 @@ async function suggestionComposer() {
 
 it("keeps the box of unsaved editor drafts off the suggestions", async () => {
     await suggestionComposer();
-    const box = await mountDraftBox({ ".text-input-area": [740, 790], ".lucide-copy": [620, 730] });
+    const box = await mountDraftBox({ ".text-input-area": [740, 790], ".lucide-corner-down-left": [620, 730] });
     expect(box()).toBe(180);
 });
 

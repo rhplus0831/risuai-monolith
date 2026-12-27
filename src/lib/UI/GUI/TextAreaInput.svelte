@@ -10,6 +10,7 @@
         type PopupCloseReason,
     } from "src/ts/popupEditorSession.svelte";
     import { hotkeyMatches } from "src/ts/hotkey";
+    import { hasAnyHotkeyModifier } from "src/ts/hotkeyModifiers";
     import { isImeComposing } from "src/ts/ime";
     import { language } from "src/lang";
     import { Maximize2Icon } from "@lucide/svelte";
@@ -185,13 +186,17 @@
     });
 
     function handlePopupEditorKeyDown(e: KeyboardEvent) {
+        const hotkeyModifierOptions = {
+            useLegacyMacOSCtrlHotkeys: settings.ui.useLegacyMacOSCtrlHotkeys ?? false,
+        };
         if (
             popupEditor !== false &&
             !isImeComposing(e) &&
-            (e.ctrlKey || e.shiftKey || e.altKey) &&
+            hasAnyHotkeyModifier(e, hotkeyModifierOptions) &&
             hotkeyMatches(
                 settings.hotkeys.find((hk) => hk.action === "popupEditor"),
                 e,
+                hotkeyModifierOptions,
             )
         ) {
             e.preventDefault();

@@ -600,7 +600,7 @@
             <!-- Waiting-for-reply loading dots -->
             {#if atEnd && waitingForReply}
                 <div class="mt-1 flex items-center gap-2" transition:fade={{ duration: 150 }}>
-                    <span class="text-xs text-white/40">Iris is typing</span>
+                    <span class="text-xs text-white/40">{language.irisTypingIndicator}</span>
                     <span class="flex gap-1">
                         <span class="h-1.5 w-1.5 animate-bounce rounded-full bg-indigo-400 [animation-delay:0ms]"
                         ></span>

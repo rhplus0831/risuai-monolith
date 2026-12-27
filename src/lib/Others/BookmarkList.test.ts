@@ -46,8 +46,12 @@ let target: HTMLElement;
 let list: ReturnType<typeof mount>;
 
 const stored = () => server.chat("c", "k")!;
-/** The first bookmark's (`m0`) button with this icon. */
-const button = (icon: string) => target.querySelector<HTMLButtonElement>(`button:has(.lucide-${icon})`)!;
+/** Opens the first bookmark's (`m0`) overflow menu and returns the requested menu button. */
+const menuButton = (icon: string) => {
+    target.querySelector<HTMLButtonElement>("button:has(.lucide-ellipsis-vertical)")!.click();
+    flushSync();
+    return target.querySelector<HTMLButtonElement>(`button:has(.lucide-${icon})`)!;
+};
 
 /** Another tab names `m1` again after this tab last read the chat. */
 const renameInAnotherTab = () =>
@@ -70,7 +74,7 @@ const save = () => {
 function askName() {
     let answer!: (name: string) => void;
     mocks.alertInput.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
-    button("pencil").click();
+    menuButton("pencil").click();
     expect(mocks.alertInput).toHaveBeenCalledOnce();
     return async (name: string) => {
         answer(name);
@@ -82,7 +86,7 @@ function askName() {
 function askRemoval() {
     let answer!: (confirmed: boolean) => void;
     mocks.alertConfirm.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
-    button("trash").click();
+    menuButton("trash").click();
     expect(mocks.alertConfirm).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("Dock"));
     return async (confirmed: boolean) => {
         answer(confirmed);
@@ -208,11 +212,51 @@ it("asks about the servers of an opened bookmark inside the dialog, which covers
 
 it("removes a bookmark without a name at once", () => {
     chatStore.mergeChatMeta(ref, "bookmarkNames", {}, ["m0"]);
-    button("trash").click();
+    menuButton("trash").click();
     expect(mocks.alertConfirm).not.toHaveBeenCalled();
     save();
     expect(stored().data.bookmarks).toEqual(["m1"]);
     expect(stored().data.bookmarkNames).toEqual({ m1: "Gate" });
+});
+
+it("sorts indexed bookmarks in message order by default, keeps detached rows last without #-1, and toggles order", () => {
+    // Re-add bookmarks out of order and remove m1's name so its excerpt is shown.
+    chatStore.patchChatList(ref, "bookmarks", [], ["m0", "m1"]);
+    chatStore.patchChatList(ref, "bookmarks", ["m1", "detached-a", "m0", "detached-b"], []);
+    chatStore.mergeChatMeta(ref, "bookmarkNames", {}, ["m0", "m1"]);
+    vi.spyOn(chatStore, "heldMessageById").mockImplementation((_ref, id) => {
+        if (id === "m0") return { role: "user", data: "<p>zero   text</p>", chatId: "m0" };
+        if (id === "m1") return { role: "char", data: "<b>one</b> text", chatId: "m1" };
+        return { role: "char", data: `preview ${id}`, chatId: id };
+    });
+    vi.spyOn(chatStore, "messagePositionOf").mockImplementation((_ref, id) => {
+        if (id === "m0") return 0;
+        if (id === "m1") return 1;
+        return -1;
+    });
+    flushSync();
+
+    const rowTexts = () =>
+        [...target.querySelectorAll('[role="button"] .line-clamp-2')].map((el) => el.textContent?.trim());
+
+    expect(rowTexts()).toEqual(["#0zero text", "#1one text", "preview detached-a", "preview detached-b"]);
+    expect(target.textContent).not.toContain("#-1");
+
+    target.querySelector<HTMLButtonElement>(`button[title="${language.sortByAddedOrder}"]`)!.click();
+    flushSync();
+    expect(rowTexts()).toEqual(["#1one text", "preview detached-a", "#0zero text", "preview detached-b"]);
+});
+
+it("closes an open overflow menu on Escape before closing the bookmark modal", () => {
+    target.querySelector<HTMLButtonElement>("button:has(.lucide-ellipsis-vertical)")!.click();
+    flushSync();
+    expect(target.querySelector("button:has(.lucide-pencil)")).not.toBeNull();
+
+    const first = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    document.dispatchEvent(first);
+    flushSync();
+    expect(first.defaultPrevented).toBe(true);
+    expect(target.querySelector("button:has(.lucide-pencil)")).toBeNull();
 });
 
 it.each([

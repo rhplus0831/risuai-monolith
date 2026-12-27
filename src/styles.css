@@ -305,6 +305,28 @@ body {
     height: var(--risu-height-size);
 }
 
+/* iOS Safari only (src/ts/gui/iosScrollRest.ts): html and body are each 1px taller, so the document
+   can rest 1px below the top without touching the bottom either; Safari then clears the layer it can
+   leave over the top band after an app switch. No overscroll, so no pull-to-refresh. */
+html.risu-ios-rest {
+    height: calc(var(--risu-height-size) + 1px);
+    overscroll-behavior-y: none;
+}
+
+html.risu-ios-rest body {
+    height: calc(var(--risu-height-size) + 1px);
+    overflow-y: visible;
+    overscroll-behavior-y: none;
+}
+
+/* The app stands fixed, so the document's 1px of travel never moves what is on screen. */
+html.risu-ios-rest #app {
+    position: fixed;
+    inset: 0;
+    width: auto;
+    height: auto;
+}
+
 .chattext p {
     color: var(--FontColorStandard);
 }
@@ -374,24 +396,28 @@ body {
     font-weight: bold;
 }
 
-.chattext mark[risu-mark="quote1"] {
+.chattext mark[risu-mark="quote1"],
+.suggestion-text mark[risu-mark="quote1"] {
     background-color: transparent;
     color: var(--FontColorQuote1);
 }
 
-.chattext mark[risu-mark="quote2"] {
+.chattext mark[risu-mark="quote2"],
+.suggestion-text mark[risu-mark="quote2"] {
     background-color: transparent;
     color: var(--FontColorQuote2);
 }
 
-.chattext mark[risu-mark="blockquote1"] {
+.chattext mark[risu-mark="blockquote1"],
+.suggestion-text mark[risu-mark="blockquote1"] {
     border-left: 4px solid var(--FontColorQuote1);
     background-color: color-mix(in srgb, transparent 90%, var(--FontColorQuote1) 10%);
     padding: 0.5rem 1rem;
     color: var(--FontColorQuote1);
 }
 
-.chattext mark[risu-mark="blockquote2"] {
+.chattext mark[risu-mark="blockquote2"],
+.suggestion-text mark[risu-mark="blockquote2"] {
     border-left: 4px solid var(--FontColorQuote2);
     background-color: color-mix(in srgb, transparent 90%, var(--FontColorQuote2) 10%);
     padding: 0.5rem 1rem;

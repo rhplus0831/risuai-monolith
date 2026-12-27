@@ -4,7 +4,17 @@
     import { requestMessageJump } from "src/ts/messageSearch.svelte";
     import { effectiveCharacter } from "src/ts/storage/characterVersions.svelte";
     import { get } from "svelte/store";
-    import { XIcon, TrashIcon, PencilIcon, BookOpenCheckIcon, BookLockIcon, ArrowRightIcon } from "@lucide/svelte";
+    import {
+        XIcon,
+        TrashIcon,
+        PencilIcon,
+        BookOpenCheckIcon,
+        BookLockIcon,
+        ArrowRightIcon,
+        MoreVerticalIcon,
+        HistoryIcon,
+        ListOrderedIcon,
+    } from "@lucide/svelte";
     import Chat from "../ChatScreens/Chat.svelte";
     import RemoteMediaBanner from "../ChatScreens/RemoteMediaBanner.svelte";
     import { getCharImage } from "src/ts/characters";
@@ -56,27 +66,71 @@
         return release;
     });
 
+    let sortByMessageOrder = $state(true);
+
     const bookmarkedMessages = $derived.by(() => {
         if (!currentCharacter || !currentChat || !currentChat.bookmarks?.length) return [];
 
         const ref = chatRef(currentCharacter, currentChat);
 
-        return [...new Set(currentChat.bookmarks)].flatMap((id) => {
+        const messages = [...new Set(currentChat.bookmarks)].flatMap((id) => {
             const message = heldMessageById(ref, id, "preview");
             if (!message) return [];
             const originalIndex = messagePositionOf(ref, id);
             return [{ message, originalIndex, chatRef: ref, chatId: id }];
         });
+
+        if (sortByMessageOrder) {
+            // Detached preview rows have originalIndex < 0; keep them stably after indexed rows.
+            messages.sort((a, b) => {
+                const aDetached = a.originalIndex < 0;
+                const bDetached = b.originalIndex < 0;
+                if (aDetached !== bDetached) return aDetached ? 1 : -1;
+                if (aDetached) return 0;
+                return a.originalIndex - b.originalIndex;
+            });
+        }
+
+        return messages;
     });
 
     let expandedBookmarks = $state(new Set<string>());
     let expandAll = $state(false);
+    let openMenuId = $state<string | null>(null);
+    let menuStyle = $state("");
+
+    function getExcerpt(data: string) {
+        return data
+            .replace(/<[^>]*>/g, " ")
+            .replace(/\s+/g, " ")
+            .trim()
+            .slice(0, 200);
+    }
+
+    function toggleMenu(chatId: string, button: HTMLElement) {
+        if (openMenuId === chatId) {
+            openMenuId = null;
+            return;
+        }
+        // Fixed position so the menu is not clipped by the scrolling list.
+        const rect = button.getBoundingClientRect();
+        const right = window.innerWidth - rect.right;
+        menuStyle =
+            rect.bottom + 100 > window.innerHeight
+                ? `right: ${right}px; bottom: ${window.innerHeight - rect.top + 4}px;`
+                : `right: ${right}px; top: ${rect.bottom + 4}px;`;
+        openMenuId = chatId;
+    }
 
     function closeOnEscape(event: KeyboardEvent) {
         if (event.key !== "Escape" || event.isComposing || event.keyCode === 229) return;
         if (doingAlert() || get(terminalNotice) !== null || topBindingLayer() !== null) return;
         event.stopPropagation();
         event.preventDefault();
+        if (openMenuId !== null) {
+            openMenuId = null;
+            return;
+        }
         close();
     }
 
@@ -169,6 +223,7 @@
 </script>
 
 <svelte:document onkeydowncapture={closeOnEscape} />
+<svelte:window onclick={() => (openMenuId = null)} />
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
@@ -180,10 +235,24 @@
         }
     }}
 >
-    <div class="bg-darkbg p-3 rounded-md flex flex-col max-w-4xl w-full max-h-[90%] overflow-y-auto">
+    <div
+        class="bg-darkbg p-2 sm:p-3 rounded-md flex flex-col max-w-4xl w-full max-h-[90%] overflow-y-auto"
+        onscroll={() => (openMenuId = null)}
+    >
         <div class="flex items-center text-textcolor mb-4">
             <h2 class="text-xl font-bold">{language.bookmarks}</h2>
             <div class="ml-auto flex items-center gap-2">
+                <button
+                    class="text-textcolor2 hover:text-green-500"
+                    onclick={() => (sortByMessageOrder = !sortByMessageOrder)}
+                    title={sortByMessageOrder ? language.sortByAddedOrder : language.sortByMessageOrder}
+                >
+                    {#if sortByMessageOrder}
+                        <HistoryIcon size={20} />
+                    {:else}
+                        <ListOrderedIcon size={20} />
+                    {/if}
+                </button>
                 <button
                     class="text-textcolor2 hover:text-green-500"
                     onclick={toggleExpandAll}
@@ -209,19 +278,20 @@
                 {#each bookmarkedMessages as msg (JSON.stringify([msg.chatRef.chaId, msg.chatRef.chatId, msg.chatId]))}
                     <div class="border border-darkborderc rounded-lg">
                         <div
-                            class="flex items-center p-3 cursor-pointer hover:bg-selected transition-colors"
+                            class="flex items-center px-2.5 py-2 sm:p-3 cursor-pointer hover:bg-selected transition-colors"
                             onclick={() => toggleExpand(msg.chatId)}
                             onkeydown={(e) => e.key === "Enter" && toggleExpand(msg.chatId)}
                             role="button"
                             tabindex="0"
                         >
-                            <span class="grow text-left truncate"
-                                >{currentChat?.bookmarkNames?.[msg.chatId] ||
-                                    msg.message.data.substring(0, 30) + "..."}</span
-                            >
-                            <div class="shrink-0 flex items-center gap-2 ml-2">
+                            <div class="grow min-w-0 text-left line-clamp-2 wrap-break-word">
+                                {#if msg.originalIndex >= 0}<span class="mr-1.5 text-xs text-textcolor2 tabular-nums"
+                                        >#{msg.originalIndex}</span
+                                    >{/if}{currentChat?.bookmarkNames?.[msg.chatId] || getExcerpt(msg.message.data)}
+                            </div>
+                            <div class="shrink-0 flex items-center gap-1 ml-2">
                                 <button
-                                    class="text-textcolor2 hover:text-blue-500"
+                                    class="p-1 text-textcolor2 hover:text-blue-500"
                                     title={language.goToChat}
                                     onclick={(e) => {
                                         e.stopPropagation();
@@ -230,24 +300,46 @@
                                 >
                                     <ArrowRightIcon size={20} />
                                 </button>
-                                <button
-                                    class="text-textcolor2 hover:text-green-500"
-                                    onclick={(e) => {
-                                        e.stopPropagation();
-                                        editName(msg.chatId);
-                                    }}
-                                >
-                                    <PencilIcon size={16} />
-                                </button>
-                                <button
-                                    class="text-textcolor2 hover:text-red-500"
-                                    onclick={(e) => {
-                                        e.stopPropagation();
-                                        removeBookmark(msg.chatId);
-                                    }}
-                                >
-                                    <TrashIcon size={16} />
-                                </button>
+                                <div>
+                                    <button
+                                        class="p-1 text-textcolor2 hover:text-textcolor"
+                                        onclick={(e) => {
+                                            e.stopPropagation();
+                                            toggleMenu(msg.chatId, e.currentTarget);
+                                        }}
+                                    >
+                                        <MoreVerticalIcon size={20} />
+                                    </button>
+                                    {#if openMenuId === msg.chatId}
+                                        <div
+                                            class="fixed z-40 min-w-28 py-1 bg-darkbg border border-darkborderc rounded-md shadow-lg"
+                                            style={menuStyle}
+                                        >
+                                            <button
+                                                class="w-full flex items-center gap-2 px-3 py-2 text-left text-textcolor hover:bg-selected"
+                                                onclick={(e) => {
+                                                    e.stopPropagation();
+                                                    openMenuId = null;
+                                                    editName(msg.chatId);
+                                                }}
+                                            >
+                                                <PencilIcon size={16} />
+                                                <span>{language.edit}</span>
+                                            </button>
+                                            <button
+                                                class="w-full flex items-center gap-2 px-3 py-2 text-left text-draculared hover:bg-selected"
+                                                onclick={(e) => {
+                                                    e.stopPropagation();
+                                                    openMenuId = null;
+                                                    removeBookmark(msg.chatId);
+                                                }}
+                                            >
+                                                <TrashIcon size={16} />
+                                                <span>{language.remove}</span>
+                                            </button>
+                                        </div>
+                                    {/if}
+                                </div>
                             </div>
                         </div>
 

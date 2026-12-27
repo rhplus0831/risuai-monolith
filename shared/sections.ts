@@ -214,6 +214,7 @@ export const SECTION_FIELDS = {
         "sendWithEnter",
         "sendKeyDesktop",
         "sendKeyMobile",
+        "useLegacyMacOSCtrlHotkeys",
         "fixedChatTextarea",
         "clickToEdit",
         "enableBlockPartialEdit",

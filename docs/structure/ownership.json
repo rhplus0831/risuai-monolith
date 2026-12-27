@@ -453,7 +453,7 @@
     { "match": "src/lib/UI/mainMenuProjection.{ts,test.ts}", "guide": "app-shell" },
     { "match": "src/lib/UI/NanoGPTDashboard.test.ts", "guide": "llm-requests" },
     {
-      "match": "src/ts/{bootstrap.restoreSnapshot,bootstrap.safeBoot,bootstrap.serviceWorker,hotkey.dialogs,hotkey,keepAliveAudio,observer.markers,observer,safeBoot,stores.importOrder,stores.simpleCharacter}.test.ts",
+      "match": "src/ts/{bootstrap.restoreSnapshot,bootstrap.safeBoot,bootstrap.serviceWorker,hotkey.dialogs,hotkey,hotkeyModifiers,keepAliveAudio,observer.markers,observer,safeBoot,stores.importOrder,stores.simpleCharacter}.test.ts",
       "guide": "app-shell"
     },
     { "match": "src/ts/globalApiThumbnails.test.ts", "guide": "assets" },
@@ -1032,7 +1032,7 @@
     { "match": "src/App.svelte", "guide": "app-shell" },
     { "match": "src/lib/Others/NodeServerRequired.svelte", "guide": "app-shell" },
     {
-      "match": "src/ts/{safeBoot,keepAliveAudio,stores.svelte,screenVisibility,pageVisibility.svelte,platform,polyfill,hotkey,ime,defaulthotkeys,observer.svelte,popupEditorSession.svelte}.ts",
+      "match": "src/ts/{safeBoot,keepAliveAudio,stores.svelte,screenVisibility,pageVisibility.svelte,platform,polyfill,hotkey,hotkeyModifiers,ime,defaulthotkeys,observer.svelte,popupEditorSession.svelte}.ts",
       "guide": "app-shell"
     },
     { "match": "src/ts/router/**", "guide": "app-shell" },

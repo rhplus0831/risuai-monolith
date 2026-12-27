@@ -4,6 +4,7 @@
     import { Maximize2Icon } from "@lucide/svelte";
     import { language } from "src/lang";
     import { hotkeyMatches } from "src/ts/hotkey";
+    import { hasAnyHotkeyModifier } from "src/ts/hotkeyModifiers";
     import { isImeComposing } from "src/ts/ime";
     import { closePopupEditorSession, isPopupEditorSessionCurrent } from "src/ts/stores.svelte";
     import {
@@ -149,13 +150,17 @@
         bind:this={textarea}
         oninput={handleInput}
         onkeydown={(e) => {
+            const hotkeyModifierOptions = {
+                useLegacyMacOSCtrlHotkeys: settings.ui.useLegacyMacOSCtrlHotkeys ?? false,
+            };
             if (
                 popupEditor &&
                 !isImeComposing(e) &&
-                (e.ctrlKey || e.shiftKey || e.altKey) &&
+                hasAnyHotkeyModifier(e, hotkeyModifierOptions) &&
                 hotkeyMatches(
                     settings.hotkeys.find((hk) => hk.action === "popupEditor"),
                     e,
+                    hotkeyModifierOptions,
                 )
             ) {
                 e.preventDefault();

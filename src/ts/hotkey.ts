@@ -44,6 +44,12 @@ import { serverDialogKey } from "./gui/serverDialog";
 import { closePopupEditorSession } from "./popupEditorSession.svelte";
 import { isImeComposing } from "./ime";
 import { hostMode } from "./network/remoteHost";
+import {
+    hasAnyHotkeyModifier,
+    hotkeyModifiersMatch,
+    isPrimaryHotkeyModifierPressed,
+    type HotkeyModifierOptions,
+} from "./hotkeyModifiers";
 
 /**
  * Document keyboard shortcuts, quick-menu touches and sidebar-drag scroll gestures installed by
@@ -196,7 +202,10 @@ export function initHotkey() {
             ev.target instanceof HTMLInputElement &&
             ev.target.type === "checkbox" &&
             ev.target.closest("[data-alert-dialog]");
-        const plainKey = !ev.ctrlKey && !ev.altKey && !ev.shiftKey;
+        const hotkeyModifierOptions: HotkeyModifierOptions = {
+            useLegacyMacOSCtrlHotkeys: settings.ui?.useLegacyMacOSCtrlHotkeys ?? false,
+        };
+        const plainKey = !hasAnyHotkeyModifier(ev, hotkeyModifierOptions);
         if (
             (plainKey || (hasDialogs && ev.shiftKey && ev.key === "Enter")) &&
             isTextEntry(document.activeElement) &&
@@ -227,6 +236,7 @@ export function initHotkey() {
                 hotkeyMatches(
                     (settings.hotkeys ?? defaultHotkeys).find((hotkey) => hotkey.action === action),
                     ev,
+                    hotkeyModifierOptions,
                 )
             ) {
                 if (!ev.repeat) closeBindingLayer(layer);
@@ -246,7 +256,7 @@ export function initHotkey() {
         for (const hotkey of hotKeys) {
             let hotKeyRanThisTime = true;
 
-            if (!hotkeyMatches(hotkey, ev)) {
+            if (!hotkeyMatches(hotkey, ev, hotkeyModifierOptions)) {
                 continue;
             }
             if (!checkedModal && editorNavigationBlocked()) return;
@@ -407,7 +417,8 @@ export function initHotkey() {
             return;
         }
 
-        const presetKey = ev.ctrlKey && !loadingCheckpoint && /^[1-9]$/.test(ev.key);
+        const presetKey =
+            isPrimaryHotkeyModifierPressed(ev, hotkeyModifierOptions) && !loadingCheckpoint && /^[1-9]$/.test(ev.key);
         if (!checkedModal && (presetKey || ev.key === "Escape") && editorNavigationBlocked()) return;
         if (presetKey) {
             changeToPreset(Number(ev.key) - 1);
@@ -462,7 +473,10 @@ export function initHotkey() {
     document.addEventListener(
         "dragover",
         (ev) => {
-            if (ev.ctrlKey && !ev.shiftKey && !ev.altKey) {
+            const hotkeyModifierOptions: HotkeyModifierOptions = {
+                useLegacyMacOSCtrlHotkeys: settings.ui?.useLegacyMacOSCtrlHotkeys ?? false,
+            };
+            if (hotkeyModifiersMatch({ ctrl: true, shift: false, alt: false }, ev, hotkeyModifierOptions)) {
                 const types = ev.dataTransfer?.types || [];
                 const isCharacterDrag = types.includes(RISU_SIDEBAR_DRAG_TYPE);
 
@@ -537,9 +551,13 @@ export function activeHotkeys<T extends { action: string }>(
 
 /**
  * Whether `ev` is `hotkey`'s stroke. A missing modifier flag means "not held" and is never filled in: the hotkey is
- * the stored record, and a write would save the list. Meta is not compared.
+ * the stored record, and a write would save the list.
  */
-export function hotkeyMatches(hotkey: (typeof settings.hotkeys)[number], ev: KeyboardEvent): boolean {
+export function hotkeyMatches(
+    hotkey: (typeof settings.hotkeys)[number],
+    ev: KeyboardEvent,
+    modifierOptions: HotkeyModifierOptions = {},
+): boolean {
     if (!hotkey) {
         return false;
     }
@@ -550,9 +568,7 @@ export function hotkeyMatches(hotkey: (typeof settings.hotkeys)[number], ev: Key
     const alt = hotkey.alt ?? false;
     const shift = hotkey.shift ?? false;
 
-    if (ctrl !== ev.ctrlKey) return false;
-    if (alt !== ev.altKey) return false;
-    if (shift !== ev.shiftKey) return false;
+    if (!hotkeyModifiersMatch({ ctrl, alt, shift }, ev, modifierOptions)) return false;
     if (hotkey.key.toLowerCase() !== ev.key.toLowerCase()) return false;
     if (!ctrl && !alt && !shift) {
         if (isTextEntry(document.activeElement)) return false;

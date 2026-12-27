@@ -432,9 +432,11 @@ export const languageKorean = {
         moduleIntergration:
             "활성화할 모듈의 네임스페이스를 입력해 프리셋별로 모듈을 연동합니다. 여러 모듈은 `module1,module2,module3`처럼 쉼표로 구분해 주세요.",
         customCSS:
-            "인터페이스 스타일을 변경하는 커스텀 CSS입니다. 화면 표시에 문제가 생기면 `Ctrl + .`을 눌러 일시적으로 켜거나 끌 수 있습니다.",
+            "커스텀 CSS입니다. 문제가 생기면 주요 보조키 + .으로 비활성화/활성화할 수 있습니다. 주요 보조키는 macOS에서 Command, 그 외 환경에서 Ctrl입니다.",
         enableScrollToActiveChar:
-            "활성화하면 단축키를 누르거나 캐릭터 아이콘을 드래그하는 동안 Ctrl 키를 누르면 현재 대화 중인 캐릭터 위치로 스크롤합니다. 해당 캐릭터가 닫힌 폴더 안에 있으면 폴더도 자동으로 열립니다.",
+            "활성화하면 단축키를 누르거나 캐릭터를 드래그하는 동안 주요 보조키를 누르면 현재 활성 캐릭터로 스크롤합니다. 주요 보조키는 macOS에서 Command, 그 외 환경에서 Ctrl입니다. 폴더가 닫혀있으면 자동으로 열립니다.",
+        useLegacyMacOSCtrlHotkeys:
+            "활성화하면 저장된 Ctrl 단축키가 macOS에서 Command 대신 Control 키로 동작합니다. 일반적인 macOS 단축키 동작을 원하면 꺼두세요.",
         unrecommended: "권장하지 않는 설정입니다. 특별한 이유가 없다면 사용하지 않는 것이 좋습니다.",
         jsonSchema:
             "모델이 구조화된 출력(JSON Schema)을 지원할 때 요청에 함께 전송할 스키마입니다.\n\n" +
@@ -1472,7 +1474,8 @@ export const languageKorean = {
     textColor: "텍스트 색상",
     classicRisu: "클래식 Risu",
     highcontrast: "고대비",
-    quickPreset: "Ctrl + (프리셋 번호) 단축키로 프리셋을 빠르게 전환할 수 있습니다.",
+    quickPreset:
+        "주요 보조키 + (프리셋 번호)로 프리셋을 빠르게 변경할 수 있습니다. 주요 보조키는 macOS에서 Command, 그 외 환경에서 Ctrl입니다.",
     requestretrys: "실패 시 재요청 횟수",
     utilityBot: "유틸리티 봇",
     ShowLog: "요청 로그 보기",
@@ -1546,6 +1549,7 @@ export const languageKorean = {
     replaceGlobalNote: "글로벌 노트 덮어쓰기",
     accessibility: "접근성",
     sendWithEnter: "Enter 키로 메시지 전송 (체크 해제 시 Shift + Enter로 전송)",
+    useLegacyMacOSCtrlHotkeys: "macOS에서 기존 Ctrl 단축키 사용",
     fixedChatTextarea: "채팅 입력창 하단 고정",
     clickToEdit: "클릭하여 메시지 수정",
     enableBlockPartialEdit: "블록 단위 부분 수정 활성화 (문단에 마우스를 올려 개별 수정)",
@@ -1568,6 +1572,7 @@ export const languageKorean = {
     advanced: "고급",
     askReRollAutoSuggestions: "자동 제안 다시 생성",
     creatingSuggestions: "응답 제안 생성 중...",
+    insertSuggestionToInput: "입력창에 넣기",
     suggestionsCutOff:
         '응답 제안이 출력 한도에서 잘려 표시하지 않았습니다. 프롬프트 프리셋의 "최대 응답 크기"를 늘려 주세요.',
     sendSuggestionConfirm: (text: boolean, files: boolean) =>
@@ -2334,11 +2339,10 @@ export const languageKorean = {
     screenshotCaptureAll: "전체 캡처",
     screenshotCanceledAfterPages: (saved: number, total: number) =>
         `스크린샷을 취소했습니다. ${total}개 페이지 중 ${saved}개는 이미 저장되었습니다.`,
-    changeFolderName: "새 폴더 이름을 입력해 주세요(비워 두면 취소됩니다).",
     cancel: "취소",
-    renameFolder: "폴더 이름 변경",
+    folderSettings: "폴더 설정",
     changeFolderColor: "폴더 색상 변경",
-    changeFolderImage: "폴더 이미지 변경",
+    folderColor: "색상",
     fullWordMatching: "단어 단위 일치",
     botSettingAtStart: "앱 시작 시 봇 설정 열기",
     triggerStart: "채팅 전송 시",
@@ -4851,6 +4855,8 @@ export const languageKorean = {
         `“${name}” 북마크를 해제할까요?\n\n메시지는 그대로 남지만 북마크 이름은 되돌릴 수 없습니다.`,
     collapseAll: "모두 접기",
     expandAll: "모두 펼치기",
+    sortByMessageOrder: "메시지 순서로 정렬",
+    sortByAddedOrder: "추가한 순서로 정렬",
     hideErrorDetails: "오류 상세 내역 숨기기",
     showErrorDetails: "오류 상세 내역 보기",
     dynamicOutput: "동적 출력 (Dynamic Output)",
@@ -5957,4 +5963,25 @@ export const languageKorean = {
         hordeEmpty: "사용 가능한 Horde 모델이 없습니다.",
         hordePerformance: (value: string) => `성능: ${value}`,
     },
+    webuiApiFlagWarning: "--api 플래그와 함께 WebUI를 사용해야 합니다",
+    webuiAgplWarning:
+        "AGPL 라이선스 내용을 확인하려면 AGPL 라이선스가 없는 WebUI를 사용하거나, 수정되지 않은 버전에 AGPL 라이선스를 적용해서 사용해야 합니다.",
+    comfyCorsHeaderWarning: '"comfyUI를 --enable-cors-header 플래그와 함께 실행해 주세요."',
+    comfyFirstImageNote: "프롬프트로 생성된 첫 번째 이미지가 선택됩니다.",
+    leaveBlankForDefaultImage: "캐릭터의 기본 이미지를 사용하려면 비워 두세요.",
+    useCharacterDefaultImage: "캐릭터의 기본 이미지를 사용합니다.",
+    modelImageInputUnsupported:
+        "모델이 이미지 입력을 지원하지 않습니다. 모델 목록을 새로고침하여 모델 상태를 업데이트해 주세요.",
+    selectAModel: "모델 선택...",
+    ttsAutoImportWarning: "Auto로 설정하지 않으면 다른 OS나 브라우저에서 가져올 때 제대로 작동하지 않을 수 있습니다.",
+    elevenLabsKeyLocationHint: '"전역 설정 → 봇 설정 → 기타 → ElevenLabs API 키"에서 ElevenLabs API 키를 설정해 주세요',
+    modelFetchError: "모델을 가져오는 중 오류가 발생했습니다.",
+    welcomeToRisuai: "Risuai에 오신 것을 환영합니다!",
+    selectBotToStartChatting: "채팅을 시작할 봇을 선택해 주세요",
+    tokenEstimateDisclaimer: "이는 추정치이며 실제 토큰 수와 다를 수 있습니다.",
+    irisTypingIndicator: "Iris가 입력 중입니다",
+    promptDiffCardsChanged: "변경된 카드:",
+    promptDiffNoBodyContent: "본문 내용 없음",
+    promptDiffNotComputedYet: "아직 차이점이 계산되지 않았습니다.",
+    promptDiffNoChanges: "변경 사항 없음",
 } satisfies DeepPartial<typeof import("./en").languageEnglish>;

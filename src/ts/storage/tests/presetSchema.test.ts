@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import type { Database, ModelPreset, ModelProfile } from "../../../../shared/database.ts";
+import { defaultAutoSuggestPrompt, legacyAutoSuggestPrompt } from "../../../../shared/presetTemplates.ts";
 import { createHypaV3Preset } from "../../../../shared/hypaV3Presets.ts";
 import { isRecordId, newId } from "../../../../shared/ids.ts";
 import {
@@ -1255,5 +1256,16 @@ describe("null canonicalization", () => {
         expect(Object.hasOwn(profiles[0], "proxyKey")).toBe(false);
         expect(Object.hasOwn(profiles[0], "temperature")).toBe(false);
         expect(normalizeModelProfiles(JSON.parse(JSON.stringify(profiles)))).toEqual(profiles);
+    });
+
+    it("migrates legacyAutoSuggestPrompt to the conversation-language default in normalizePreset", () => {
+        const migrated = normalizePreset({ id: "legacy-auto", autoSuggestPrompt: legacyAutoSuggestPrompt });
+        expect(migrated.autoSuggestPrompt).toBe(defaultAutoSuggestPrompt);
+        expect(defaultAutoSuggestPrompt).toContain("in the language of the conversation only");
+        expect(defaultAutoSuggestPrompt).not.toContain("English only");
+        expect(normalizePreset(migrated).autoSuggestPrompt).toBe(defaultAutoSuggestPrompt);
+
+        const custom = normalizePreset({ id: "custom-auto", autoSuggestPrompt: "Custom prompt" });
+        expect(custom.autoSuggestPrompt).toBe("Custom prompt");
     });
 });

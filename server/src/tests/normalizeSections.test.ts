@@ -106,6 +106,15 @@ describe("every section normalizer", () => {
         expect(normalizeUi({ loreBudgetStop: false }).loreBudgetStop).toBe(false);
     });
 
+    it("keeps useLegacyMacOSCtrlHotkeys optional and accepts booleans only", () => {
+        expect(Object.hasOwn(normalizeUi(undefined), "useLegacyMacOSCtrlHotkeys")).toBe(false);
+        expect(normalizeUi({ useLegacyMacOSCtrlHotkeys: true }).useLegacyMacOSCtrlHotkeys).toBe(true);
+        expect(normalizeUi({ useLegacyMacOSCtrlHotkeys: false }).useLegacyMacOSCtrlHotkeys).toBe(false);
+        expect(Object.hasOwn(normalizeUi({ useLegacyMacOSCtrlHotkeys: "yes" }), "useLegacyMacOSCtrlHotkeys")).toBe(
+            false,
+        );
+    });
+
     it("normalizes progress indicator position and chat navigation bar layout to valid choices", () => {
         expect(normalizeUi(undefined).progressIndicatorPosition).toBe("bottom-right");
         expect(normalizeUi({ progressIndicatorPosition: "top-right" }).progressIndicatorPosition).toBe("top-right");

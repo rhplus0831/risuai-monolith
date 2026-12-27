@@ -149,9 +149,10 @@
     import { generatingBadgeKeys } from "src/ts/process/chatStatus.svelte";
     import { translate } from "src/ts/translator/translator";
     import { chatAutoTranslate } from "src/ts/translator/chatTranslation.svelte";
-    import { CopyIcon, LanguagesIcon, RefreshCcwIcon } from "@lucide/svelte";
+    import { CornerDownLeft, LanguagesIcon, RefreshCcwIcon } from "@lucide/svelte";
     import { alertConfirm } from "src/ts/alert";
     import { keepClear } from "src/ts/gui/keepClear.svelte";
+    import { tooltip } from "src/ts/gui/tooltip";
     import { language } from "src/lang";
     import { onDestroy, untrack } from "svelte";
     import { withoutHiddenCalls } from "../../../shared/cbs/comments.ts";
@@ -172,7 +173,7 @@
     import { cssImportTrust } from "src/ts/parser/cssImportTrust.svelte";
     import { ParseMarkdown } from "src/ts/parser/parser.svelte";
     import { mediaGate } from "src/ts/parser/remoteMediaTrust.svelte";
-    import { defaultAutoSuggestPrompt } from "../../ts/storage/defaultPrompts.js";
+    import { defaultAutoSuggestPrompt, legacyAutoSuggestPrompt } from "../../ts/storage/defaultPrompts.js";
     import { auxRequestRefusal, onWithheldChange } from "src/ts/plugins/devicePlugins";
 
     const subModel = $derived(getModelInfoForMode("submodel").id);
@@ -364,7 +365,9 @@
             }
             cutOffRequests.delete(chatKey);
             const prompt =
-                activePreset.autoSuggestPrompt && activePreset.autoSuggestPrompt.length > 0
+                activePreset.autoSuggestPrompt &&
+                activePreset.autoSuggestPrompt.length > 0 &&
+                activePreset.autoSuggestPrompt !== legacyAutoSuggestPrompt
                     ? activePreset.autoSuggestPrompt
                     : defaultAutoSuggestPrompt;
             const promptbody: OpenAIChat[] = [
@@ -697,15 +700,15 @@
     }
 </script>
 
-<div class="chat-screen-content-width ml-4 flex flex-wrap" {@attach keepClear}>
+<div class="chat-screen-content-width mx-4 mb-2 flex min-w-0 flex-col gap-2" {@attach keepClear}>
     {#if progress}
-        <div class="flex bg-textcolor2 p-2 rounded-lg items-center">
+        <div class="flex self-start bg-textcolor2 p-2 rounded-lg items-center">
             <div class="loadmove mx-2"></div>
             <div>{language.creatingSuggestions}</div>
         </div>
     {:else if !sendingSelectedChat}
-        {#if settings.memoryTranslateMedia.translator !== ""}
-            <div class="flex mr-2 mb-2">
+        <div class="flex gap-2">
+            {#if settings.memoryTranslateMedia.translator !== ""}
                 <button
                     class={"bg-textcolor2 hover:bg-darkbutton font-bold py-2 px-4 rounded-sm " +
                         (toggleTranslate ? "text-green-500" : "text-textcolor")}
@@ -716,10 +719,8 @@
                 >
                     <LanguagesIcon />
                 </button>
-            </div>
-        {/if}
+            {/if}
 
-        <div class="flex mr-2 mb-2">
             <button
                 class="bg-textcolor2 hover:bg-darkbutton font-bold py-2 px-4 rounded-sm text-textcolor"
                 onclick={() => {
@@ -739,7 +740,7 @@
             </button>
         </div>
         {#if refusalLine !== null}
-            <div class="mr-2 mb-2 self-center text-sm text-textcolor2">{refusalLine}</div>
+            <div class="self-start text-sm text-textcolor2">{refusalLine}</div>
         {:else}
             {#each suggestMessages ?? [] as suggest, i}
                 {@const text =
@@ -749,9 +750,9 @@
                     suggestMessagesTranslated.length > 0
                         ? (suggestMessagesTranslated[i] ?? suggest)
                         : suggest}
-                <div class="flex mr-2 mb-2">
+                <div class="flex w-full min-w-0 gap-1">
                     <button
-                        class="bg-textcolor2 hover:bg-darkbutton text-textcolor font-bold py-2 px-4 rounded-sm"
+                        class="suggestion-text min-w-0 flex-1 bg-textcolor2 hover:bg-darkbutton text-textcolor text-left font-normal wrap-anywhere py-2 px-4 rounded-sm"
                         onclick={async () => {
                             const question = confirmSend?.();
                             if (question && !(await question)) return;
@@ -765,12 +766,14 @@
                         {/await}
                     </button>
                     <button
-                        class="bg-textcolor2 hover:bg-darkbutton text-textcolor font-bold py-2 px-4 rounded-sm ml-1"
+                        class="shrink-0 bg-textcolor2 hover:bg-darkbutton text-textcolor py-2 px-4 rounded-sm"
+                        use:tooltip={language.insertSuggestionToInput}
+                        aria-label={language.insertSuggestionToInput}
                         onclick={() => {
                             messageInput(suggest, true);
                         }}
                     >
-                        <CopyIcon />
+                        <CornerDownLeft aria-hidden="true" />
                     </button>
                 </div>
             {/each}

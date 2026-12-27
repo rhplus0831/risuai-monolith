@@ -576,3 +576,202 @@ it("sends without a picture whose upload hangs once the person removes it", asyn
     expect(attachments(ui)).toBe(0);
     expect(io.alertError).not.toHaveBeenCalled();
 });
+
+it("attaches dropped media on the chat input bar without bubbling, while ignoring internal and non-media drops", async () => {
+    const ui = await mountHookComposer({ configureChat: () => {} });
+    const uploads = await holdUploads();
+    const inputBar = ui.input().parentElement!;
+    const parentDrop = vi.fn();
+    ui.target.addEventListener("drop", parentDrop);
+
+    const dropEvent = (type: string, dataTransfer: Partial<DataTransfer>) => {
+        const event = new Event(type, { bubbles: true, cancelable: true });
+        Object.defineProperty(event, "dataTransfer", { value: dataTransfer });
+        inputBar.dispatchEvent(event);
+        flushSync();
+        return event;
+    };
+
+    // Internal drag is ignored even if it also carries image files.
+    const png = new File(["png"], "photo.png", { type: "image/png" });
+    const internal = dropEvent("drop", {
+        types: ["application/x-risu-sidebar-drag", "Files"],
+        files: [png] as unknown as FileList,
+        items: [{ kind: "file", type: "image/png" }] as unknown as DataTransferItemList,
+    });
+    expect(internal.defaultPrevented).toBe(false);
+    expect(parentDrop).toHaveBeenCalledOnce();
+    expect(uploads).toHaveLength(0);
+
+    // Non-media file falls through to the parent drop handler.
+    parentDrop.mockClear();
+    const txt = new File(["hello"], "notes.txt", { type: "text/plain" });
+    const nonMedia = dropEvent("drop", {
+        types: ["Files"],
+        files: [txt] as unknown as FileList,
+        items: [{ kind: "file", type: "text/plain" }] as unknown as DataTransferItemList,
+    });
+    expect(nonMedia.defaultPrevented).toBe(false);
+    expect(parentDrop).toHaveBeenCalledOnce();
+    expect(uploads).toHaveLength(0);
+
+    // Media drag highlights the input bar, and drop stops propagation and attaches via attachFiles.
+    parentDrop.mockClear();
+    const dragEnter = dropEvent("dragenter", {
+        types: ["Files"],
+        items: [{ kind: "file", type: "image/png" }] as unknown as DataTransferItemList,
+    });
+    expect(dragEnter.defaultPrevented).toBe(true);
+    expect(inputBar.className).toContain("outline-dashed");
+
+    const mediaDrop = dropEvent("drop", {
+        types: ["Files"],
+        files: [png] as unknown as FileList,
+        items: [{ kind: "file", type: "image/png" }] as unknown as DataTransferItemList,
+    });
+    expect(mediaDrop.defaultPrevented).toBe(true);
+    expect(parentDrop).not.toHaveBeenCalled();
+    expect(inputBar.className).not.toContain("outline-dashed");
+    await until(() => uploads.length === 1);
+    uploads[0].resolve("dropped-photo");
+    await until(() => attachments(ui) === 1);
+});
+
+it("waits for every dropped file in order before a pending send resumes", async () => {
+    const ui = await mountHookComposer({ configureChat: () => {} });
+    const uploads = await holdUploads();
+    const inputBar = ui.input().parentElement!;
+    const fileA = new File(["a"], "first.png", { type: "image/png" });
+    const fileB = new File(["b"], "second.png", { type: "image/png" });
+
+    const event = new Event("drop", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "dataTransfer", {
+        value: {
+            types: ["Files"],
+            files: [fileA, fileB] as unknown as FileList,
+            items: [
+                { kind: "file", type: "image/png" },
+                { kind: "file", type: "image/png" },
+            ] as unknown as DataTransferItemList,
+        },
+    });
+    inputBar.dispatchEvent(event);
+    flushSync();
+
+    await until(() => uploads.length === 1);
+    ui.type("Both files.");
+    pressSend(ui);
+    await settle();
+    expect(sentTexts()).toEqual([]);
+
+    // Resolving the first file starts the second without resuming Send early.
+    uploads[0].resolve("first-id");
+    await until(() => uploads.length === 2);
+    await settle();
+    expect(sentTexts()).toEqual([]);
+    expect(attachments(ui)).toBe(0);
+
+    uploads[1].resolve("second-id");
+    await until(() => sentTexts().length > 0);
+    expect(sentTexts()).toEqual(["Both files.{{inlayed::first-id}}{{inlayed::second-id}}"]);
+    expect(attachments(ui)).toBe(0);
+});
+
+it("cancels the entire dropped batch when removed during the first or second upload", async () => {
+    const ui = await mountHookComposer({ configureChat: () => {} });
+    const uploads = await holdUploads();
+    const inputBar = ui.input().parentElement!;
+    const fileA = new File(["a"], "first.png", { type: "image/png" });
+    const fileB = new File(["b"], "second.png", { type: "image/png" });
+    const dropBatch = () => {
+        const event = new Event("drop", { bubbles: true, cancelable: true });
+        Object.defineProperty(event, "dataTransfer", {
+            value: {
+                types: ["Files"],
+                files: [fileA, fileB] as unknown as FileList,
+                items: [
+                    { kind: "file", type: "image/png" },
+                    { kind: "file", type: "image/png" },
+                ] as unknown as DataTransferItemList,
+            },
+        });
+        inputBar.dispatchEvent(event);
+        flushSync();
+    };
+    const cancelAttachments = async () => {
+        await settle(300);
+        const status = ui.target.querySelector("[data-composer-attachment-status]");
+        ui.click(status!.parentElement!.querySelector(`button[aria-label="${language.removeAttachment}"]`));
+        await settle();
+    };
+
+    // Cancel while the first file is still uploading: the second file never starts.
+    dropBatch();
+    await until(() => uploads.length === 1);
+    await cancelAttachments();
+    uploads[0].resolve("first-id");
+    await settle();
+    expect(uploads).toHaveLength(1);
+    expect(attachments(ui)).toBe(0);
+    expect(sentTexts()).toEqual([]);
+
+    // Cancel after the first file resolves while the second is pending: the first is discarded too.
+    dropBatch();
+    await until(() => uploads.length === 2);
+    uploads[1].resolve("second-a-id");
+    await until(() => uploads.length === 3);
+    await cancelAttachments();
+    uploads[2].resolve("second-b-id");
+    await settle();
+    expect(attachments(ui)).toBe(0);
+    expect(sentTexts()).toEqual([]);
+});
+
+it("consumes external media drops on an incomplete-binding composer without uploading or bubbling, while non-media bubbles", async () => {
+    const ui = await mountHookComposer({ configureChat: () => {} });
+    const { setChatMeta } = await import("src/ts/storage/chatStore.svelte");
+    setChatMeta(open, { modelPresetId: "missing-preset" });
+    flushSync();
+    expect(ui.input().readOnly).toBe(true);
+
+    const uploads = await holdUploads();
+    const inputBar = ui.input().parentElement!;
+    const parentDrop = vi.fn();
+    ui.target.addEventListener("drop", parentDrop);
+    const dispatch = (type: string, dataTransfer: Partial<DataTransfer>) => {
+        const event = new Event(type, { bubbles: true, cancelable: true });
+        Object.defineProperty(event, "dataTransfer", { value: dataTransfer });
+        inputBar.dispatchEvent(event);
+        flushSync();
+        return event;
+    };
+
+    const png = new File(["png"], "photo.png", { type: "image/png" });
+    const overTransfer: Partial<DataTransfer> = {
+        types: ["Files"],
+        items: [{ kind: "file", type: "image/png" }] as unknown as DataTransferItemList,
+        dropEffect: "copy",
+    };
+    const dragOver = dispatch("dragover", overTransfer);
+    expect(dragOver.defaultPrevented).toBe(true);
+    expect(overTransfer.dropEffect).toBe("none");
+    expect(inputBar.className).not.toContain("outline-dashed");
+
+    const mediaDrop = dispatch("drop", {
+        types: ["Files"],
+        files: [png] as unknown as FileList,
+        items: [{ kind: "file", type: "image/png" }] as unknown as DataTransferItemList,
+    });
+    expect(mediaDrop.defaultPrevented).toBe(true);
+    expect(parentDrop).not.toHaveBeenCalled();
+    expect(uploads).toHaveLength(0);
+
+    const txt = new File(["hello"], "notes.txt", { type: "text/plain" });
+    const nonMedia = dispatch("drop", {
+        types: ["Files"],
+        files: [txt] as unknown as FileList,
+        items: [{ kind: "file", type: "text/plain" }] as unknown as DataTransferItemList,
+    });
+    expect(nonMedia.defaultPrevented).toBe(false);
+    expect(parentDrop).toHaveBeenCalledOnce();
+});

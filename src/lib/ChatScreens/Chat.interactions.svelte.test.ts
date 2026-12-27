@@ -1349,8 +1349,10 @@ describe("bookmark list interactions", () => {
         expect(bodyReads.get("third")).toBeGreaterThan(0);
         expect(bodyReads.get("message")).toBeGreaterThan(0);
 
-        const rowLabels = [...element.querySelectorAll("span.grow")].map((node) => node.textContent);
-        expect(rowLabels).toEqual(["Third body...", expect.stringContaining("...")]);
+        const rowLabels = [...element.querySelectorAll("div.grow.line-clamp-2")].map((node) =>
+            node.textContent?.trim(),
+        );
+        expect(rowLabels).toEqual([expect.stringMatching(/^#0/), "#2Third body"]);
 
         // Streaming updates to an unbookmarked message do not trigger BookmarkList reads or rebuild bookmarked rows.
         const readsBeforeUnbookmarkedStream = new Map(bodyReads);
@@ -1364,7 +1366,14 @@ describe("bookmark list interactions", () => {
         // Streaming updates to a bookmarked message still update live.
         setMessageText(ref, "third", "Updated bookmarked chunk");
         flushSync();
-        expect(element.querySelector("span.grow")?.textContent).toBe("Updated bookmarked chunk...");
+        expect(element.querySelectorAll("div.grow.line-clamp-2")[1]?.textContent?.trim()).toBe(
+            "#2Updated bookmarked chunk",
+        );
+
+        // Switching to added order puts the first-bookmarked message ("third") back at the top.
+        click(element, `button[title="${language.sortByAddedOrder}"]`);
+        flushSync();
+        expect(element.querySelector("div.grow.line-clamp-2")?.textContent?.trim()).toBe("#2Updated bookmarked chunk");
 
         // The bookmark targets its message by id in the selected chat.
         click(element, `button[title="${language.goToChat}"]`);

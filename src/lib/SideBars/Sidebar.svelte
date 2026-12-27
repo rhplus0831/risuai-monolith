@@ -39,7 +39,6 @@
         Settings,
         ListIcon,
         LayoutGridIcon,
-        FolderIcon,
         FolderOpenIcon,
         HomeIcon,
         WrenchIcon,
@@ -51,10 +50,10 @@
     import SidebarAvatar from "./SidebarAvatar.svelte";
     import LazyCharImage from "../UI/GUI/LazyCharImage.svelte";
     import BaseRoundedButton from "../UI/BaseRoundedButton.svelte";
-    import { getCharacterIndexObject, selectSingleFile } from "src/ts/util";
+    import { getCharacterIndexObject } from "src/ts/util";
     import { v4 } from "uuid";
-    import { checkCharOrder, openPinnedChat, saveAsset } from "src/ts/globalApi.svelte";
-    import { alertInput, alertSelect } from "src/ts/alert";
+    import { checkCharOrder, openPinnedChat } from "src/ts/globalApi.svelte";
+    import FolderSettings, { folderIcons } from "./FolderSettings.svelte";
     import SideChatList from "./SideChatList.svelte";
     import PinnedChatsRail from "./PinnedChatsRail.svelte";
     import { collectPinnedChats } from "./pinnedChats";
@@ -75,6 +74,7 @@
     import { sideBarSize } from "src/ts/gui/guisize";
     import PluginDefinedIcon from "../Others/PluginDefinedIcon.svelte";
     import { RISU_SIDEBAR_DRAG_TYPE } from "src/ts/dragTypes";
+    import { sidebarTouchDrag } from "src/ts/gui/sidebarTouchDrag";
 
     /**
      * The sidebar: the character rail (the characters and folders of `settings.characterOrder`, reordered by
@@ -156,10 +156,12 @@
               name: string;
               color: string;
               img?: string;
+              icon?: string;
               orderIndex: number;
           };
     const IconRounded = $derived(settings.ui.roundIcons);
     let openFolders: string[] = $state([]);
+    let editingFolder: string | null = $state(null);
     let currentDrag: DragData | null = $state(null);
     interface Props {
         openGrid?: any;
@@ -228,6 +230,9 @@
                     },
                     get img() {
                         return folder.imgFile;
+                    },
+                    get icon() {
+                        return folder.icon;
                     },
                     orderIndex,
                 });
@@ -318,12 +323,6 @@
         settings.characterOrder = order;
         checkCharOrder();
     };
-
-    /** The folder with `id` in the character order (its wrapper), found now; `undefined` once it is gone. */
-    function folderById(id: string): folder | undefined {
-        const index = getFolderIndex(id);
-        return index === -1 ? undefined : (settings.characterOrder[index] as folder);
-    }
 
     function getFolderIndex(id: string) {
         for (let i = 0; i < settings.characterOrder.length; i++) {
@@ -506,781 +505,729 @@
     };
 </script>
 
-{#if settings.ui.menuSideBar}
-    <div
-        class="h-full w-20 min-w-20 flex-col items-center overflow-y-auto bg-bgcolor text-textcolor shadow-lg relative rs-sidebar"
-        class:risu-sub-sidebar={$sideBarClosing}
-        class:risu-sub-sidebar-close={$sideBarClosing}
-        class:hidden
-        class:flex={!hidden}
-    >
-        <button
-            class="flex items-center justify-center py-2 flex-col gap-1 w-full mt-4"
-            class:text-textcolor2={!(currentCharacter === undefined && $PlaygroundStore === 0 && !$settingsOpen)}
-            onclick={() => {
-                reseter();
-                selectCharacter(null);
-                PlaygroundStore.set(0);
-                OpenRealmStore.set(false);
-            }}
-        >
-            <HomeIcon />
-            <span class="text-xs">{language.home}</span>
-        </button>
-        <button
-            class="flex items-center justify-center py-2 flex-col gap-1 w-full"
-            class:text-textcolor2={!$settingsOpen}
-            onclick={() => {
-                if ($settingsOpen) {
-                    reseter();
-                    settingsOpen.set(false);
-                } else {
-                    reseter();
-                    settingsOpen.set(true);
-                }
-            }}
-        >
-            <Settings />
-            <span class="text-xs">{language.settings}</span>
-        </button>
-        <button
-            class="flex items-center justify-center py-2 flex-col gap-1 w-full"
-            class:text-textcolor2={!(currentCharacter !== undefined)}
-            onclick={() => {
-                reseter();
-                openGrid();
-            }}
-        >
-            <User2Icon />
-            <span class="text-xs">{language.character}</span>
-        </button>
-        <button
-            class="flex items-center justify-center py-2 flex-col gap-1 w-full"
-            class:text-textcolor2={!(currentCharacter === undefined && $PlaygroundStore !== 0)}
-            onclick={() => {
-                reseter();
-                selectCharacter(null);
-                PlaygroundStore.set(1);
-            }}
-        >
-            <ShellIcon />
-            <span class="text-xs">{language.playground.playground}</span>
-        </button>
-        {#each additionalHamburgerMenu as menu (menu.id)}
-            <button
-                class="flex items-center justify-center py-2 flex-col gap-1 w-full text-textcolor2"
-                title={menu.name}
-                onclick={() => {
-                    reseter();
-                    menu.callback();
-                }}
-            >
-                {#if menu.iconType !== "none"}
-                    <PluginDefinedIcon ico={menu} />
-                {/if}
-                <span class="max-w-full truncate text-xs">{menu.name}</span>
-            </button>
-        {/each}
-        <PinnedChatsRail
-            items={pinnedChats}
-            statuses={pinnedStatuses}
-            memoryCounts={summarizing}
-            {healthStates}
-            selectedChaId={selection.chatOpen ? selection.characterId : null}
-            selectedChatId={selection.characterId ? selectedChatId(selection.characterId) : null}
-            rounded={IconRounded}
-            onOpen={(item) => openPinnedChat(item, reseter)}
-        />
-    </div>
-{:else}
-    <div
-        class="h-full w-20 min-w-20 flex-col items-center bg-bgcolor text-textcolor shadow-lg relative rs-sidebar"
-        class:risu-sub-sidebar={$sideBarClosing}
-        class:risu-sub-sidebar-close={$sideBarClosing}
-        class:hidden
-        class:flex={!hidden}
-    >
-        {#if !settings.ui.hamburgerButtonBottom}
-            <button
-                class="flex h-8 min-h-8 w-14 min-w-14 cursor-pointer text-white mt-2 items-center justify-center rounded-md bg-textcolor2 transition-colors hover:bg-blue-500"
-                onclick={() => {
-                    menuMode = 1 - menuMode;
-                }}
-                ><ListIcon />
-            </button>
-            <div class="mt-2 border-b border-b-selected w-full relative text-white">
-                {#if menuMode === 1}
-                    <div
-                        class="absolute w-20 min-w-20 flex border-b-selected border-b bg-bgcolor flex-col items-center pt-2 rounded-b-md z-20 pb-2"
-                    >
-                        <BarIcon
-                            onClick={() => {
-                                if ($settingsOpen) {
-                                    reseter();
-                                    settingsOpen.set(false);
-                                } else {
-                                    reseter();
-                                    settingsOpen.set(true);
-                                }
-                            }}><Settings /></BarIcon
-                        >
-                        <div class="mt-2"></div>
-                        <BarIcon
-                            onClick={() => {
-                                reseter();
-                                selectCharacter(null);
-                                PlaygroundStore.set(0);
-                                OpenRealmStore.set(false);
-                            }}><HomeIcon /></BarIcon
-                        >
-                        <div class="mt-2"></div>
-                        <BarIcon
-                            onClick={() => {
-                                reseter();
-                                if (currentCharacter === undefined && $PlaygroundStore !== 0) {
-                                    PlaygroundStore.set(0);
-                                    return;
-                                }
-                                selectCharacter(null);
-                                PlaygroundStore.set(1);
-                            }}><ShellIcon /></BarIcon
-                        >
-                        {#each additionalHamburgerMenu as menu}
-                            <div class="mt-2"></div>
-                            <BarIcon
-                                onClick={() => {
-                                    reseter();
-                                    menu.callback();
-                                }}
-                            >
-                                <PluginDefinedIcon ico={menu} />
-                            </BarIcon>
-                        {/each}
-                        <div class="mt-2"></div>
-                        <BarIcon
-                            onClick={() => {
-                                reseter();
-                                openGrid();
-                            }}><LayoutGridIcon /></BarIcon
-                        >
-                    </div>
-                {/if}
-            </div>
-        {/if}
-        <PinnedChatsRail
-            items={pinnedChats}
-            statuses={pinnedStatuses}
-            memoryCounts={summarizing}
-            {healthStates}
-            selectedChaId={selection.chatOpen ? selection.characterId : null}
-            selectedChatId={selection.characterId ? selectedChatId(selection.characterId) : null}
-            rounded={IconRounded}
-            onOpen={(item) => openPinnedChat(item, reseter)}
-        />
-        <div class="flex grow w-full flex-col items-center overflow-x-hidden overflow-y-auto pr-0">
-            <div
-                class="h-4 min-h-4 w-14"
-                role="listitem"
-                ondragover={(e) => {
-                    if (!getCurrentSidebarDrag(e)) {
-                        return;
-                    }
-                    e.preventDefault();
-                    e.stopPropagation();
-                    e.dataTransfer.dropEffect = "move";
-                    e.currentTarget.classList.add("bg-green-500");
-                }}
-                ondragleave={(e) => {
-                    e.currentTarget.classList.remove("bg-green-500");
-                }}
-                ondrop={(e) => {
-                    const drag = getCurrentSidebarDrag(e);
-                    if (!drag) {
-                        return;
-                    }
-                    e.preventDefault();
-                    e.stopPropagation();
-                    e.currentTarget.classList.remove("bg-green-500");
-                    try {
-                        inserter(drag, { index: 0 });
-                    } finally {
-                        clearCurrentDrag();
-                    }
-                }}
-                ondragenter={preventAll}
-            ></div>
-            {#each charImages as char}
-                {@const status =
-                    char.type === "normal"
-                        ? (characterStatuses.get(char.chaId) ?? null)
-                        : !openFolders.includes(char.id)
-                          ? folderStatus(
-                                characterStatuses,
-                                char.folder.map((member) => member.chaId),
-                            )
-                          : null}
-                {@const statusChaIds =
-                    char.type === "normal" ? [char.chaId] : char.folder.map((member) => member.chaId)}
-                {@const statusCount = memoryCountOf(status, statusChaIds)}
-                {@const statusHealth = status === "health" ? groupHealthState(healthStates, statusChaIds) : null}
-                {@const statusLabel = status ? chatStatusLabel(status, char.name, statusCount, statusHealth) : ""}
-                {@const name = status ? `${char.name} · ${statusLabel}` : char.name}
-                <!-- Its own value, so rebuilt rows showing the same image do not load it again. -->
-                {@const img = char.img ?? ""}
-                <div
-                    class="group relative flex items-center px-2"
-                    role="listitem"
-                    draggable="true"
-                    ondragstart={(e) => {
-                        avatarDragStart({ index: char.orderIndex }, e);
-                    }}
-                    ondragend={clearCurrentDrag}
-                    ondragover={avatarDragOver}
-                    ondrop={(e) => {
-                        avatarDrop({ index: char.orderIndex }, e);
-                    }}
-                    ondragenter={preventAll}
-                >
-                    <SidebarIndicator isActive={char.type === "normal" && currentCharacter?.chaId === char.chaId} />
-                    <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-                    <div
-                        class="relative"
-                        role="button"
-                        tabindex="0"
-                        aria-label={status ? name : undefined}
-                        data-risu-chat-status={status ?? undefined}
-                        onclick={() => {
-                            if (char.type === "normal") {
-                                changeChar(char.chaId, { reseter });
-                            }
-                        }}
-                        onkeydown={(e) => {
-                            if (e.key === "Enter") {
-                                if (char.type === "normal") {
-                                    changeChar(char.chaId, { reseter });
-                                }
-                            }
-                        }}
-                    >
-                        {#if char.type === "normal"}
-                            <LazyCharImage path={img} type="plain" thumb={256}>
-                                {#snippet children(image)}
-                                    <SidebarAvatar
-                                        src={img ? image : "/none.webp"}
-                                        size="56"
-                                        rounded={IconRounded}
-                                        {name}
-                                        chaId={char.chaId}
-                                    />
-                                {/snippet}
-                            </LazyCharImage>
-                        {:else if char.type === "folder"}
-                            <LazyCharImage path={img} type="plain" thumb={256}>
-                                {#snippet children(image)}
-                                    {#key char.color}
-                                        {#key char.name}
-                                            <SidebarAvatar
-                                                src="slot"
-                                                size="56"
-                                                rounded={IconRounded}
-                                                bordered
-                                                {name}
-                                                color={char.color}
-                                                backgroundimg={img ? image : ""}
-                                                oncontextmenu={async (e) => {
-                                                    e.preventDefault();
-                                                    // The folder this menu was opened for (the row can move during the dialogs).
-                                                    const folderId = char.id;
-                                                    const folderName = char.name;
-                                                    const sel = parseInt(
-                                                        await alertSelect([
-                                                            language.renameFolder,
-                                                            language.changeFolderColor,
-                                                            language.changeFolderImage,
-                                                            language.cancel,
-                                                        ]),
-                                                    );
-                                                    if (sel === 0) {
-                                                        const v = await alertInput(
-                                                            language.changeFolderName,
-                                                            [],
-                                                            folderName,
-                                                        );
-                                                        if (v) {
-                                                            const oder = folderById(folderId);
-                                                            if (!oder) {
-                                                                return;
-                                                            }
-                                                            oder.name = v;
-                                                        }
-                                                    } else if (sel === 1) {
-                                                        const colors = [
-                                                            "red",
-                                                            "green",
-                                                            "blue",
-                                                            "yellow",
-                                                            "indigo",
-                                                            "purple",
-                                                            "pink",
-                                                            "default",
-                                                        ];
-                                                        // Dismissing the dialog answers "".
-                                                        const color = colors[parseInt(await alertSelect(colors))];
-                                                        const oder = folderById(folderId);
-                                                        if (!color || !oder) {
-                                                            return;
-                                                        }
-                                                        oder.color = color;
-                                                    } else if (sel === 2) {
-                                                        const sel = parseInt(
-                                                            await alertSelect([
-                                                                "Reset to Default Image",
-                                                                "Select Image File",
-                                                            ]),
-                                                        );
-                                                        const oder = folderById(folderId);
-                                                        if (!oder) {
-                                                            return;
-                                                        }
-
-                                                        switch (sel) {
-                                                            case 0:
-                                                                oder.imgFile = null;
-                                                                oder.img = "";
-                                                                break;
-
-                                                            case 1:
-                                                                const folderImage = await selectSingleFile([
-                                                                    "png",
-                                                                    "jpg",
-                                                                    "webp",
-                                                                ]);
-
-                                                                if (!folderImage) {
-                                                                    return;
-                                                                }
-
-                                                                const folderImageData = await saveAsset(
-                                                                    folderImage.data,
-                                                                );
-                                                                // Found again: the folder can be removed during the dialog and the save.
-                                                                const target = folderById(folderId);
-                                                                if (!target) {
-                                                                    return;
-                                                                }
-                                                                target.imgFile = folderImageData;
-                                                                // Shown from `imgFile`; a resolved URL is page-local.
-                                                                target.img = "";
-                                                                break;
-                                                        }
-                                                    }
-                                                }}
-                                                onClick={() => {
-                                                    if (char.type !== "folder") {
-                                                        return;
-                                                    }
-                                                    if (openFolders.includes(char.id)) {
-                                                        openFolders.splice(openFolders.indexOf(char.id), 1);
-                                                    } else {
-                                                        openFolders.push(char.id);
-                                                    }
-                                                    openFolders = openFolders;
-                                                }}
-                                            >
-                                                {#if settings.ui.showFolderName}
-                                                    <div class="h-full w-full flex justify-center items-center">
-                                                        <span class="hyphens-auto truncate font-bold">{char.name}</span>
-                                                    </div>
-                                                {:else if openFolders.includes(char.id)}
-                                                    <FolderOpenIcon />
-                                                {:else}
-                                                    <FolderIcon />
-                                                {/if}
-                                            </SidebarAvatar>
-                                        {/key}
-                                    {/key}
-                                {/snippet}
-                            </LazyCharImage>
-                        {/if}
-                        {#if status}
-                            <ChatStatusBadge {status} label={statusLabel} count={statusCount} health={statusHealth} />
-                        {/if}
-                    </div>
-                </div>
-                {#if char.type === "folder" && openFolders.includes(char.id)}
-                    {#key char.color}
-                        <div class="p-1 flex flex-col items-center py-1 mt-1 rounded-lg relative">
-                            <div
-                                class="absolute top-0 left-1 border border-selected w-full h-full rounded-lg z-0 {char.color ===
-                                'red'
-                                    ? 'bg-red-700/20'
-                                    : char.color === 'yellow'
-                                      ? 'bg-yellow-700/20'
-                                      : char.color === 'green'
-                                        ? 'bg-green-700/20'
-                                        : char.color === 'blue'
-                                          ? 'bg-blue-700/20'
-                                          : char.color === 'indigo'
-                                            ? 'bg-indigo-700/20'
-                                            : char.color === 'purple'
-                                              ? 'bg-purple-700/20'
-                                              : char.color === 'pink'
-                                                ? 'bg-pink-700/20'
-                                                : 'bg-darkbg/20'}"
-                            ></div>
-                            <div
-                                class="h-4 min-h-4 w-14 relative z-10"
-                                role="listitem"
-                                ondragover={(e) => {
-                                    if (!getCurrentSidebarDrag(e)) {
-                                        return;
-                                    }
-                                    e.preventDefault();
-                                    e.stopPropagation();
-                                    e.dataTransfer.dropEffect = "move";
-                                    e.currentTarget.classList.add("bg-green-500");
-                                }}
-                                ondragleave={(e) => {
-                                    e.currentTarget.classList.remove("bg-green-500");
-                                }}
-                                ondrop={(e) => {
-                                    const drag = getCurrentSidebarDrag(e);
-                                    if (!drag) {
-                                        return;
-                                    }
-                                    e.preventDefault();
-                                    e.stopPropagation();
-                                    e.currentTarget.classList.remove("bg-green-500");
-                                    try {
-                                        if (char.type === "folder") {
-                                            inserter(drag, { index: 0, folder: char.id });
-                                        }
-                                    } finally {
-                                        clearCurrentDrag();
-                                    }
-                                }}
-                                ondragenter={preventAll}
-                            ></div>
-                            {#each char.folder as char2}
-                                {@const memberStatus = characterStatuses.get(char2.chaId)}
-                                {@const memberCount = memoryCountOf(memberStatus ?? null, [char2.chaId])}
-                                {@const memberHealth =
-                                    memberStatus === "health" ? groupHealthState(healthStates, [char2.chaId]) : null}
-                                {@const memberStatusLabel = memberStatus
-                                    ? chatStatusLabel(memberStatus, char2.name, memberCount, memberHealth)
-                                    : ""}
-                                {@const memberImg = char2.img ?? ""}
-                                {@const memberName = memberStatus ? `${char2.name} · ${memberStatusLabel}` : char2.name}
-                                <div
-                                    class="group relative flex items-center px-2 z-10"
-                                    role="listitem"
-                                    draggable="true"
-                                    ondragstart={(e) => {
-                                        if (char.type === "folder") {
-                                            avatarDragStart({ index: char2.orderIndex, folder: char.id }, e);
-                                        }
-                                    }}
-                                    ondragend={clearCurrentDrag}
-                                    ondragover={avatarDragOver}
-                                    ondrop={(e) => {
-                                        if (char.type === "folder") {
-                                            avatarDrop({ index: char2.orderIndex, folder: char.id }, e);
-                                        }
-                                    }}
-                                    ondragenter={preventAll}
-                                >
-                                    <SidebarIndicator isActive={currentCharacter?.chaId === char2.chaId} />
-                                    <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-                                    <div
-                                        class="relative"
-                                        role="button"
-                                        tabindex="0"
-                                        aria-label={memberStatus ? memberName : undefined}
-                                        data-risu-chat-status={memberStatus}
-                                        onclick={() => {
-                                            if (char2.type === "normal") {
-                                                changeChar(char2.chaId, { reseter });
-                                            }
-                                        }}
-                                        onkeydown={(e) => {
-                                            if (e.key === "Enter") {
-                                                if (char2.type === "normal") {
-                                                    changeChar(char2.chaId, { reseter });
-                                                }
-                                            }
-                                        }}
-                                    >
-                                        <LazyCharImage path={memberImg} type="plain" thumb={256}>
-                                            {#snippet children(image)}
-                                                <SidebarAvatar
-                                                    src={memberImg ? image : "/none.webp"}
-                                                    size="56"
-                                                    rounded={IconRounded}
-                                                    name={memberName}
-                                                    chaId={char2.chaId}
-                                                />
-                                            {/snippet}
-                                        </LazyCharImage>
-                                        {#if memberStatus}
-                                            <ChatStatusBadge
-                                                status={memberStatus}
-                                                label={memberStatusLabel}
-                                                count={memberCount}
-                                                health={memberHealth}
-                                            />
-                                        {/if}
-                                    </div>
-                                </div>
-                                <div
-                                    class="h-4 min-h-4 w-14 relative z-20"
-                                    role="listitem"
-                                    ondragover={(e) => {
-                                        if (!getCurrentSidebarDrag(e)) {
-                                            return;
-                                        }
-                                        e.preventDefault();
-                                        e.stopPropagation();
-                                        e.dataTransfer.dropEffect = "move";
-                                        e.currentTarget.classList.add("bg-green-500");
-                                    }}
-                                    ondragleave={(e) => {
-                                        e.currentTarget.classList.remove("bg-green-500");
-                                    }}
-                                    ondrop={(e) => {
-                                        const drag = getCurrentSidebarDrag(e);
-                                        if (!drag) {
-                                            return;
-                                        }
-                                        e.preventDefault();
-                                        e.stopPropagation();
-                                        e.currentTarget.classList.remove("bg-green-500");
-                                        try {
-                                            if (char.type === "folder") {
-                                                inserter(drag, { index: char2.orderIndex + 1, folder: char.id });
-                                            }
-                                        } finally {
-                                            clearCurrentDrag();
-                                        }
-                                    }}
-                                    ondragenter={preventAll}
-                                ></div>
-                            {/each}
-                        </div>
-                    {/key}
-                {/if}
-                <div
-                    class="h-4 min-h-4 w-14"
-                    role="listitem"
-                    ondragover={(e) => {
-                        if (!getCurrentSidebarDrag(e)) {
-                            return;
-                        }
-                        e.preventDefault();
-                        e.stopPropagation();
-                        e.dataTransfer.dropEffect = "move";
-                        e.currentTarget.classList.add("bg-green-500");
-                    }}
-                    ondragleave={(e) => {
-                        e.currentTarget.classList.remove("bg-green-500");
-                    }}
-                    ondrop={(e) => {
-                        const drag = getCurrentSidebarDrag(e);
-                        if (!drag) {
-                            return;
-                        }
-                        e.preventDefault();
-                        e.stopPropagation();
-                        e.currentTarget.classList.remove("bg-green-500");
-                        try {
-                            inserter(drag, { index: char.orderIndex + 1 });
-                        } finally {
-                            clearCurrentDrag();
-                        }
-                    }}
-                    ondragenter={preventAll}
-                ></div>
-            {/each}
-            <div class="flex flex-col items-center gap-2 px-2">
-                <BaseRoundedButton
-                    onClick={async () => {
-                        addCharacter({ reseter });
-                    }}
-                    ><svg viewBox="0 0 24 24" width="1.2em" height="1.2em"
-                        ><path
-                            fill="none"
-                            stroke="currentColor"
-                            stroke-linecap="round"
-                            stroke-linejoin="round"
-                            stroke-width="2"
-                            d="M12 6v6m0 0v6m0-6h6m-6 0H6"
-                        /></svg
-                    ></BaseRoundedButton
-                >
-            </div>
-        </div>
-        {#if settings.ui.hamburgerButtonBottom}
-            <div class="border-t border-t-selected w-full relative text-white">
-                {#if menuMode === 1}
-                    <div
-                        class="absolute bottom-full w-20 min-w-20 flex border-t-selected border-t bg-bgcolor flex-col items-center pt-2 rounded-t-md z-20 pb-2"
-                    >
-                        <BarIcon
-                            onClick={() => {
-                                if ($settingsOpen) {
-                                    reseter();
-                                    settingsOpen.set(false);
-                                } else {
-                                    reseter();
-                                    settingsOpen.set(true);
-                                }
-                            }}><Settings /></BarIcon
-                        >
-                        <div class="mt-2"></div>
-                        <BarIcon
-                            onClick={() => {
-                                reseter();
-                                selectCharacter(null);
-                                PlaygroundStore.set(0);
-                                OpenRealmStore.set(false);
-                            }}><HomeIcon /></BarIcon
-                        >
-                        <div class="mt-2"></div>
-                        <BarIcon
-                            onClick={() => {
-                                reseter();
-                                if (currentCharacter === undefined && $PlaygroundStore !== 0) {
-                                    PlaygroundStore.set(0);
-                                    return;
-                                }
-                                selectCharacter(null);
-                                PlaygroundStore.set(1);
-                            }}><ShellIcon /></BarIcon
-                        >
-                        {#each additionalHamburgerMenu as menu}
-                            <div class="mt-2"></div>
-                            <BarIcon
-                                onClick={() => {
-                                    reseter();
-                                    menu.callback();
-                                }}
-                            >
-                                <PluginDefinedIcon ico={menu} />
-                            </BarIcon>
-                        {/each}
-                        <div class="mt-2"></div>
-                        <BarIcon
-                            onClick={() => {
-                                reseter();
-                                openGrid();
-                            }}><LayoutGridIcon /></BarIcon
-                        >
-                    </div>
-                {/if}
-            </div>
-            <button
-                class="flex h-8 min-h-8 w-14 min-w-14 cursor-pointer text-white mb-2 mt-2 items-center justify-center rounded-md bg-textcolor2 transition-colors hover:bg-blue-500"
-                onclick={() => {
-                    menuMode = 1 - menuMode;
-                }}
-                ><ListIcon />
-            </button>
-        {/if}
-    </div>
-{/if}
 <div
-    class="setting-area h-full flex-col overflow-y-auto overflow-x-hidden bg-darkbg py-6 text-textcolor max-h-full"
-    class:risu-sidebar={!$sideBarClosing}
-    class:w-96={$sideBarSize === 0}
-    class:w-110={$sideBarSize === 1}
-    class:w-124={$sideBarSize === 2}
-    class:w-138={$sideBarSize === 3}
-    class:risu-sidebar-close={$sideBarClosing}
-    class:min-w-96={!$DynamicGUI && $sideBarSize === 0}
-    class:min-w-110={!$DynamicGUI && $sideBarSize === 1}
-    class:min-w-124={!$DynamicGUI && $sideBarSize === 2}
-    class:min-w-138={!$DynamicGUI && $sideBarSize === 3}
-    class:px-2={$DynamicGUI}
-    class:px-4={!$DynamicGUI}
-    style:--sidebar-gutter={$DynamicGUI ? "0.5rem" : "1rem"}
-    class:dynamic-sidebar={$DynamicGUI}
+    class="sidebar-layout-slot h-full shrink-0 overflow-hidden"
+    class:dynamic-sidebar-slot={$DynamicGUI}
+    class:risu-sidebar-slot={!$sideBarClosing}
+    class:risu-sidebar-slot-close={$sideBarClosing}
     class:hidden
-    class:flex={!hidden}
-    onanimationend={() => {
-        if ($sideBarClosing) {
-            $sideBarClosing = false;
-            sideBarStore.set(false);
+    onanimationend={(event) => {
+        if (event.currentTarget !== event.target || !$sideBarClosing) {
+            return;
         }
+        $sideBarClosing = false;
+        sideBarStore.set(false);
     }}
 >
-    <button
-        class="flex w-full justify-end text-textcolor"
-        onclick={async () => {
-            if ($sideBarClosing) {
-                return;
-            }
-            $sideBarClosing = true;
-        }}
-    >
-        <!-- <button class="border-none bg-transparent p-0 text-textcolor"><X /></button> -->
-    </button>
-    {#if currentCharacter === undefined || $settingsOpen}
-        <div>
-            <h1 class="text-xl">Welcome to RisuAI!</h1>
-            <span class="text-xs text-textcolor2">Select a bot to start chatting</span>
-        </div>
-    {:else if currentCharacter?.chaId === "§playground"}
-        <SideChatList chara={currentCharacter} />
-    {:else}
-        <div class="w-full h-8 min-h-8 border-l border-b border-r border-selected relative bottom-6 rounded-b-md flex">
-            <button
-                onclick={() => {
-                    devTool = false;
-                    botMakerMode.set(false);
-                }}
-                class="grow border-r border-r-selected rounded-bl-md"
-                class:text-textcolor2={$botMakerMode || devTool}>{language.Chat}</button
+    <div class="sidebar-motion-panel h-full flex shrink-0" class:dynamic-sidebar-panel={$DynamicGUI}>
+        {#if settings.ui.menuSideBar}
+            <div
+                class="h-full w-20 min-w-20 flex-col items-center overflow-y-auto bg-bgcolor text-textcolor shadow-lg relative rs-sidebar"
+                class:flex={!hidden}
             >
-            <button
-                onclick={() => {
-                    devTool = false;
-                    botMakerMode.set(true);
-                }}
-                class="grow rounded-br-md"
-                class:text-textcolor2={!$botMakerMode || devTool}>{language.character}</button
-            >
-            {#if settings.ui.enableDevTools}
                 <button
+                    class="flex items-center justify-center py-2 flex-col gap-1 w-full mt-4"
+                    class:text-textcolor2={!(
+                        currentCharacter === undefined &&
+                        $PlaygroundStore === 0 &&
+                        !$settingsOpen
+                    )}
                     onclick={() => {
-                        devTool = true;
+                        reseter();
+                        selectCharacter(null);
+                        PlaygroundStore.set(0);
+                        OpenRealmStore.set(false);
                     }}
-                    class="border-l border-l-selected rounded-br-md px-1"
-                    class:text-textcolor2={!devTool}
                 >
-                    <WrenchIcon size={18} />
+                    <HomeIcon />
+                    <span class="text-xs">{language.home}</span>
                 </button>
+                <button
+                    class="flex items-center justify-center py-2 flex-col gap-1 w-full"
+                    class:text-textcolor2={!$settingsOpen}
+                    onclick={() => {
+                        if ($settingsOpen) {
+                            reseter();
+                            settingsOpen.set(false);
+                        } else {
+                            reseter();
+                            settingsOpen.set(true);
+                        }
+                    }}
+                >
+                    <Settings />
+                    <span class="text-xs">{language.settings}</span>
+                </button>
+                <button
+                    class="flex items-center justify-center py-2 flex-col gap-1 w-full"
+                    class:text-textcolor2={!(currentCharacter !== undefined)}
+                    onclick={() => {
+                        reseter();
+                        openGrid();
+                    }}
+                >
+                    <User2Icon />
+                    <span class="text-xs">{language.character}</span>
+                </button>
+                <button
+                    class="flex items-center justify-center py-2 flex-col gap-1 w-full"
+                    class:text-textcolor2={!(currentCharacter === undefined && $PlaygroundStore !== 0)}
+                    onclick={() => {
+                        reseter();
+                        selectCharacter(null);
+                        PlaygroundStore.set(1);
+                    }}
+                >
+                    <ShellIcon />
+                    <span class="text-xs">{language.playground.playground}</span>
+                </button>
+                {#each additionalHamburgerMenu as menu (menu.id)}
+                    <button
+                        class="flex items-center justify-center py-2 flex-col gap-1 w-full text-textcolor2"
+                        title={menu.name}
+                        onclick={() => {
+                            reseter();
+                            menu.callback();
+                        }}
+                    >
+                        {#if menu.iconType !== "none"}
+                            <PluginDefinedIcon ico={menu} />
+                        {/if}
+                        <span class="max-w-full truncate text-xs">{menu.name}</span>
+                    </button>
+                {/each}
+                <PinnedChatsRail
+                    items={pinnedChats}
+                    statuses={pinnedStatuses}
+                    memoryCounts={summarizing}
+                    {healthStates}
+                    selectedChaId={selection.chatOpen ? selection.characterId : null}
+                    selectedChatId={selection.characterId ? selectedChatId(selection.characterId) : null}
+                    rounded={IconRounded}
+                    onOpen={(item) => openPinnedChat(item, reseter)}
+                />
+            </div>
+        {:else}
+            <div
+                class="h-full w-20 min-w-20 flex-col items-center bg-bgcolor text-textcolor shadow-lg relative rs-sidebar"
+                class:flex={!hidden}
+            >
+                {#if !settings.ui.hamburgerButtonBottom}
+                    <button
+                        class="flex h-8 min-h-8 w-14 min-w-14 cursor-pointer text-white mt-2 items-center justify-center rounded-md bg-textcolor2 transition-colors hover:bg-blue-500"
+                        onclick={() => {
+                            menuMode = 1 - menuMode;
+                        }}
+                        ><ListIcon />
+                    </button>
+                    <div class="mt-2 border-b border-b-selected w-full relative text-white">
+                        {#if menuMode === 1}
+                            <div
+                                class="absolute w-20 min-w-20 flex border-b-selected border-b bg-bgcolor flex-col items-center pt-2 rounded-b-md z-20 pb-2"
+                            >
+                                <BarIcon
+                                    onClick={() => {
+                                        if ($settingsOpen) {
+                                            reseter();
+                                            settingsOpen.set(false);
+                                        } else {
+                                            reseter();
+                                            settingsOpen.set(true);
+                                        }
+                                    }}><Settings /></BarIcon
+                                >
+                                <div class="mt-2"></div>
+                                <BarIcon
+                                    onClick={() => {
+                                        reseter();
+                                        selectCharacter(null);
+                                        PlaygroundStore.set(0);
+                                        OpenRealmStore.set(false);
+                                    }}><HomeIcon /></BarIcon
+                                >
+                                <div class="mt-2"></div>
+                                <BarIcon
+                                    onClick={() => {
+                                        reseter();
+                                        if (currentCharacter === undefined && $PlaygroundStore !== 0) {
+                                            PlaygroundStore.set(0);
+                                            return;
+                                        }
+                                        selectCharacter(null);
+                                        PlaygroundStore.set(1);
+                                    }}><ShellIcon /></BarIcon
+                                >
+                                {#each additionalHamburgerMenu as menu}
+                                    <div class="mt-2"></div>
+                                    <BarIcon
+                                        onClick={() => {
+                                            reseter();
+                                            menu.callback();
+                                        }}
+                                    >
+                                        <PluginDefinedIcon ico={menu} />
+                                    </BarIcon>
+                                {/each}
+                                <div class="mt-2"></div>
+                                <BarIcon
+                                    onClick={() => {
+                                        reseter();
+                                        openGrid();
+                                    }}><LayoutGridIcon /></BarIcon
+                                >
+                            </div>
+                        {/if}
+                    </div>
+                {/if}
+                <PinnedChatsRail
+                    items={pinnedChats}
+                    statuses={pinnedStatuses}
+                    memoryCounts={summarizing}
+                    {healthStates}
+                    selectedChaId={selection.chatOpen ? selection.characterId : null}
+                    selectedChatId={selection.characterId ? selectedChatId(selection.characterId) : null}
+                    rounded={IconRounded}
+                    onOpen={(item) => openPinnedChat(item, reseter)}
+                />
+                <div class="flex grow w-full flex-col items-center overflow-x-hidden overflow-y-auto pr-0">
+                    <div
+                        class="h-4 min-h-4 w-14"
+                        role="listitem"
+                        ondragover={(e) => {
+                            if (!getCurrentSidebarDrag(e)) {
+                                return;
+                            }
+                            e.preventDefault();
+                            e.stopPropagation();
+                            e.dataTransfer.dropEffect = "move";
+                            e.currentTarget.classList.add("bg-green-500");
+                        }}
+                        ondragleave={(e) => {
+                            e.currentTarget.classList.remove("bg-green-500");
+                        }}
+                        ondrop={(e) => {
+                            const drag = getCurrentSidebarDrag(e);
+                            if (!drag) {
+                                return;
+                            }
+                            e.preventDefault();
+                            e.stopPropagation();
+                            e.currentTarget.classList.remove("bg-green-500");
+                            try {
+                                inserter(drag, { index: 0 });
+                            } finally {
+                                clearCurrentDrag();
+                            }
+                        }}
+                        ondragenter={preventAll}
+                    ></div>
+                    {#each charImages as char}
+                        {@const status =
+                            char.type === "normal"
+                                ? (characterStatuses.get(char.chaId) ?? null)
+                                : !openFolders.includes(char.id)
+                                  ? folderStatus(
+                                        characterStatuses,
+                                        char.folder.map((member) => member.chaId),
+                                    )
+                                  : null}
+                        {@const statusChaIds =
+                            char.type === "normal" ? [char.chaId] : char.folder.map((member) => member.chaId)}
+                        {@const statusCount = memoryCountOf(status, statusChaIds)}
+                        {@const statusHealth =
+                            status === "health" ? groupHealthState(healthStates, statusChaIds) : null}
+                        {@const statusLabel = status
+                            ? chatStatusLabel(status, char.name, statusCount, statusHealth)
+                            : ""}
+                        {@const name = status ? `${char.name} · ${statusLabel}` : char.name}
+                        <!-- Its own value, so rebuilt rows showing the same image do not load it again. -->
+                        {@const img = char.img ?? ""}
+                        <div
+                            class="group relative flex items-center px-2"
+                            role="listitem"
+                            draggable="true"
+                            use:sidebarTouchDrag
+                            ondragstart={(e) => {
+                                avatarDragStart({ index: char.orderIndex }, e);
+                            }}
+                            ondragend={clearCurrentDrag}
+                            ondragover={avatarDragOver}
+                            ondrop={(e) => {
+                                avatarDrop({ index: char.orderIndex }, e);
+                            }}
+                            ondragenter={preventAll}
+                        >
+                            <SidebarIndicator
+                                isActive={char.type === "normal" && currentCharacter?.chaId === char.chaId}
+                            />
+                            <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+                            <div
+                                class="relative"
+                                role="button"
+                                tabindex="0"
+                                aria-label={status ? name : undefined}
+                                data-risu-chat-status={status ?? undefined}
+                                onclick={() => {
+                                    if (char.type === "normal") {
+                                        changeChar(char.chaId, { reseter });
+                                    }
+                                }}
+                                onkeydown={(e) => {
+                                    if (e.key === "Enter") {
+                                        if (char.type === "normal") {
+                                            changeChar(char.chaId, { reseter });
+                                        }
+                                    }
+                                }}
+                            >
+                                {#if char.type === "normal"}
+                                    <LazyCharImage path={img} type="plain" thumb={256}>
+                                        {#snippet children(image)}
+                                            <SidebarAvatar
+                                                src={img ? image : "/none.webp"}
+                                                size="56"
+                                                rounded={IconRounded}
+                                                {name}
+                                                chaId={char.chaId}
+                                            />
+                                        {/snippet}
+                                    </LazyCharImage>
+                                {:else if char.type === "folder"}
+                                    <LazyCharImage path={img} type="plain" thumb={256}>
+                                        {#snippet children(image)}
+                                            {#key char.color}
+                                                {#key char.name}
+                                                    <SidebarAvatar
+                                                        src="slot"
+                                                        size="56"
+                                                        rounded={IconRounded}
+                                                        bordered
+                                                        {name}
+                                                        color={char.color}
+                                                        backgroundimg={img ? image : ""}
+                                                        oncontextmenu={(e) => {
+                                                            e.preventDefault();
+                                                            editingFolder = char.id;
+                                                        }}
+                                                        onClick={() => {
+                                                            if (char.type !== "folder") {
+                                                                return;
+                                                            }
+                                                            if (openFolders.includes(char.id)) {
+                                                                openFolders.splice(openFolders.indexOf(char.id), 1);
+                                                            } else {
+                                                                openFolders.push(char.id);
+                                                            }
+                                                            openFolders = openFolders;
+                                                        }}
+                                                    >
+                                                        {#if settings.ui.showFolderName}
+                                                            <div class="h-full w-full flex justify-center items-center">
+                                                                <span class="hyphens-auto truncate font-bold"
+                                                                    >{char.name}</span
+                                                                >
+                                                            </div>
+                                                        {:else if openFolders.includes(char.id) && !char.icon}
+                                                            <FolderOpenIcon />
+                                                        {:else}
+                                                            {@const Icon =
+                                                                folderIcons[char.icon ?? "folder"] ??
+                                                                folderIcons.folder}
+                                                            <Icon />
+                                                        {/if}
+                                                    </SidebarAvatar>
+                                                {/key}
+                                            {/key}
+                                        {/snippet}
+                                    </LazyCharImage>
+                                {/if}
+                                {#if status}
+                                    <ChatStatusBadge
+                                        {status}
+                                        label={statusLabel}
+                                        count={statusCount}
+                                        health={statusHealth}
+                                    />
+                                {/if}
+                            </div>
+                        </div>
+                        {#if char.type === "folder" && openFolders.includes(char.id)}
+                            {#key char.color}
+                                <div class="p-1 flex flex-col items-center py-1 mt-1 rounded-lg relative">
+                                    <div
+                                        class="absolute top-0 left-1 border border-selected w-full h-full rounded-lg z-0 {char.color ===
+                                        'red'
+                                            ? 'bg-red-700/20'
+                                            : char.color === 'yellow'
+                                              ? 'bg-yellow-700/20'
+                                              : char.color === 'green'
+                                                ? 'bg-green-700/20'
+                                                : char.color === 'blue'
+                                                  ? 'bg-blue-700/20'
+                                                  : char.color === 'indigo'
+                                                    ? 'bg-indigo-700/20'
+                                                    : char.color === 'purple'
+                                                      ? 'bg-purple-700/20'
+                                                      : char.color === 'pink'
+                                                        ? 'bg-pink-700/20'
+                                                        : 'bg-darkbg/20'}"
+                                    ></div>
+                                    <div
+                                        class="h-4 min-h-4 w-14 relative z-10"
+                                        role="listitem"
+                                        ondragover={(e) => {
+                                            if (!getCurrentSidebarDrag(e)) {
+                                                return;
+                                            }
+                                            e.preventDefault();
+                                            e.stopPropagation();
+                                            e.dataTransfer.dropEffect = "move";
+                                            e.currentTarget.classList.add("bg-green-500");
+                                        }}
+                                        ondragleave={(e) => {
+                                            e.currentTarget.classList.remove("bg-green-500");
+                                        }}
+                                        ondrop={(e) => {
+                                            const drag = getCurrentSidebarDrag(e);
+                                            if (!drag) {
+                                                return;
+                                            }
+                                            e.preventDefault();
+                                            e.stopPropagation();
+                                            e.currentTarget.classList.remove("bg-green-500");
+                                            try {
+                                                if (char.type === "folder") {
+                                                    inserter(drag, { index: 0, folder: char.id });
+                                                }
+                                            } finally {
+                                                clearCurrentDrag();
+                                            }
+                                        }}
+                                        ondragenter={preventAll}
+                                    ></div>
+                                    {#each char.folder as char2}
+                                        {@const memberStatus = characterStatuses.get(char2.chaId)}
+                                        {@const memberCount = memoryCountOf(memberStatus ?? null, [char2.chaId])}
+                                        {@const memberHealth =
+                                            memberStatus === "health"
+                                                ? groupHealthState(healthStates, [char2.chaId])
+                                                : null}
+                                        {@const memberStatusLabel = memberStatus
+                                            ? chatStatusLabel(memberStatus, char2.name, memberCount, memberHealth)
+                                            : ""}
+                                        {@const memberImg = char2.img ?? ""}
+                                        {@const memberName = memberStatus
+                                            ? `${char2.name} · ${memberStatusLabel}`
+                                            : char2.name}
+                                        <div
+                                            class="group relative flex items-center px-2 z-10"
+                                            role="listitem"
+                                            draggable="true"
+                                            use:sidebarTouchDrag
+                                            ondragstart={(e) => {
+                                                if (char.type === "folder") {
+                                                    avatarDragStart({ index: char2.orderIndex, folder: char.id }, e);
+                                                }
+                                            }}
+                                            ondragend={clearCurrentDrag}
+                                            ondragover={avatarDragOver}
+                                            ondrop={(e) => {
+                                                if (char.type === "folder") {
+                                                    avatarDrop({ index: char2.orderIndex, folder: char.id }, e);
+                                                }
+                                            }}
+                                            ondragenter={preventAll}
+                                        >
+                                            <SidebarIndicator isActive={currentCharacter?.chaId === char2.chaId} />
+                                            <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+                                            <div
+                                                class="relative"
+                                                role="button"
+                                                tabindex="0"
+                                                aria-label={memberStatus ? memberName : undefined}
+                                                data-risu-chat-status={memberStatus}
+                                                onclick={() => {
+                                                    if (char2.type === "normal") {
+                                                        changeChar(char2.chaId, { reseter });
+                                                    }
+                                                }}
+                                                onkeydown={(e) => {
+                                                    if (e.key === "Enter") {
+                                                        if (char2.type === "normal") {
+                                                            changeChar(char2.chaId, { reseter });
+                                                        }
+                                                    }
+                                                }}
+                                            >
+                                                <LazyCharImage path={memberImg} type="plain" thumb={256}>
+                                                    {#snippet children(image)}
+                                                        <SidebarAvatar
+                                                            src={memberImg ? image : "/none.webp"}
+                                                            size="56"
+                                                            rounded={IconRounded}
+                                                            name={memberName}
+                                                            chaId={char2.chaId}
+                                                        />
+                                                    {/snippet}
+                                                </LazyCharImage>
+                                                {#if memberStatus}
+                                                    <ChatStatusBadge
+                                                        status={memberStatus}
+                                                        label={memberStatusLabel}
+                                                        count={memberCount}
+                                                        health={memberHealth}
+                                                    />
+                                                {/if}
+                                            </div>
+                                        </div>
+                                        <div
+                                            class="h-4 min-h-4 w-14 relative z-20"
+                                            role="listitem"
+                                            ondragover={(e) => {
+                                                if (!getCurrentSidebarDrag(e)) {
+                                                    return;
+                                                }
+                                                e.preventDefault();
+                                                e.stopPropagation();
+                                                e.dataTransfer.dropEffect = "move";
+                                                e.currentTarget.classList.add("bg-green-500");
+                                            }}
+                                            ondragleave={(e) => {
+                                                e.currentTarget.classList.remove("bg-green-500");
+                                            }}
+                                            ondrop={(e) => {
+                                                const drag = getCurrentSidebarDrag(e);
+                                                if (!drag) {
+                                                    return;
+                                                }
+                                                e.preventDefault();
+                                                e.stopPropagation();
+                                                e.currentTarget.classList.remove("bg-green-500");
+                                                try {
+                                                    if (char.type === "folder") {
+                                                        inserter(drag, {
+                                                            index: char2.orderIndex + 1,
+                                                            folder: char.id,
+                                                        });
+                                                    }
+                                                } finally {
+                                                    clearCurrentDrag();
+                                                }
+                                            }}
+                                            ondragenter={preventAll}
+                                        ></div>
+                                    {/each}
+                                </div>
+                            {/key}
+                        {/if}
+                        <div
+                            class="h-4 min-h-4 w-14"
+                            role="listitem"
+                            ondragover={(e) => {
+                                if (!getCurrentSidebarDrag(e)) {
+                                    return;
+                                }
+                                e.preventDefault();
+                                e.stopPropagation();
+                                e.dataTransfer.dropEffect = "move";
+                                e.currentTarget.classList.add("bg-green-500");
+                            }}
+                            ondragleave={(e) => {
+                                e.currentTarget.classList.remove("bg-green-500");
+                            }}
+                            ondrop={(e) => {
+                                const drag = getCurrentSidebarDrag(e);
+                                if (!drag) {
+                                    return;
+                                }
+                                e.preventDefault();
+                                e.stopPropagation();
+                                e.currentTarget.classList.remove("bg-green-500");
+                                try {
+                                    inserter(drag, { index: char.orderIndex + 1 });
+                                } finally {
+                                    clearCurrentDrag();
+                                }
+                            }}
+                            ondragenter={preventAll}
+                        ></div>
+                    {/each}
+                    <div class="flex flex-col items-center gap-2 px-2">
+                        <BaseRoundedButton
+                            onClick={async () => {
+                                addCharacter({ reseter });
+                            }}
+                            ><svg viewBox="0 0 24 24" width="1.2em" height="1.2em"
+                                ><path
+                                    fill="none"
+                                    stroke="currentColor"
+                                    stroke-linecap="round"
+                                    stroke-linejoin="round"
+                                    stroke-width="2"
+                                    d="M12 6v6m0 0v6m0-6h6m-6 0H6"
+                                /></svg
+                            ></BaseRoundedButton
+                        >
+                    </div>
+                </div>
+                {#if settings.ui.hamburgerButtonBottom}
+                    <div class="border-t border-t-selected w-full relative text-white">
+                        {#if menuMode === 1}
+                            <div
+                                class="absolute bottom-full w-20 min-w-20 flex border-t-selected border-t bg-bgcolor flex-col items-center pt-2 rounded-t-md z-20 pb-2"
+                            >
+                                <BarIcon
+                                    onClick={() => {
+                                        if ($settingsOpen) {
+                                            reseter();
+                                            settingsOpen.set(false);
+                                        } else {
+                                            reseter();
+                                            settingsOpen.set(true);
+                                        }
+                                    }}><Settings /></BarIcon
+                                >
+                                <div class="mt-2"></div>
+                                <BarIcon
+                                    onClick={() => {
+                                        reseter();
+                                        selectCharacter(null);
+                                        PlaygroundStore.set(0);
+                                        OpenRealmStore.set(false);
+                                    }}><HomeIcon /></BarIcon
+                                >
+                                <div class="mt-2"></div>
+                                <BarIcon
+                                    onClick={() => {
+                                        reseter();
+                                        if (currentCharacter === undefined && $PlaygroundStore !== 0) {
+                                            PlaygroundStore.set(0);
+                                            return;
+                                        }
+                                        selectCharacter(null);
+                                        PlaygroundStore.set(1);
+                                    }}><ShellIcon /></BarIcon
+                                >
+                                {#each additionalHamburgerMenu as menu}
+                                    <div class="mt-2"></div>
+                                    <BarIcon
+                                        onClick={() => {
+                                            reseter();
+                                            menu.callback();
+                                        }}
+                                    >
+                                        <PluginDefinedIcon ico={menu} />
+                                    </BarIcon>
+                                {/each}
+                                <div class="mt-2"></div>
+                                <BarIcon
+                                    onClick={() => {
+                                        reseter();
+                                        openGrid();
+                                    }}><LayoutGridIcon /></BarIcon
+                                >
+                            </div>
+                        {/if}
+                    </div>
+                    <button
+                        class="flex h-8 min-h-8 w-14 min-w-14 cursor-pointer text-white mb-2 mt-2 items-center justify-center rounded-md bg-textcolor2 transition-colors hover:bg-blue-500"
+                        onclick={() => {
+                            menuMode = 1 - menuMode;
+                        }}
+                        ><ListIcon />
+                    </button>
+                {/if}
+            </div>
+        {/if}
+        <div
+            class="setting-area h-full flex-col overflow-y-auto overflow-x-hidden bg-darkbg py-6 text-textcolor max-h-full"
+            class:w-96={$sideBarSize === 0}
+            class:w-110={$sideBarSize === 1}
+            class:w-124={$sideBarSize === 2}
+            class:w-138={$sideBarSize === 3}
+            class:min-w-96={!$DynamicGUI && $sideBarSize === 0}
+            class:min-w-110={!$DynamicGUI && $sideBarSize === 1}
+            class:min-w-124={!$DynamicGUI && $sideBarSize === 2}
+            class:min-w-138={!$DynamicGUI && $sideBarSize === 3}
+            class:px-2={$DynamicGUI}
+            class:px-4={!$DynamicGUI}
+            style:--sidebar-gutter={$DynamicGUI ? "0.5rem" : "1rem"}
+            class:hidden
+            class:flex={!hidden}
+        >
+            <button
+                class="flex w-full justify-end text-textcolor"
+                onclick={async () => {
+                    if ($sideBarClosing) {
+                        return;
+                    }
+                    $sideBarClosing = true;
+                }}
+            >
+                <!-- <button class="border-none bg-transparent p-0 text-textcolor"><X /></button> -->
+            </button>
+            {#if currentCharacter === undefined || $settingsOpen}
+                <div>
+                    <h1 class="text-xl">{language.welcomeToRisuai}</h1>
+                    <span class="text-xs text-textcolor2">{language.selectBotToStartChatting}</span>
+                </div>
+            {:else if currentCharacter?.chaId === "§playground"}
+                <SideChatList chara={currentCharacter} />
+            {:else}
+                <div
+                    class="w-full h-8 min-h-8 border-l border-b border-r border-selected relative bottom-6 rounded-b-md flex"
+                >
+                    <button
+                        onclick={() => {
+                            devTool = false;
+                            botMakerMode.set(false);
+                        }}
+                        class="grow border-r border-r-selected rounded-bl-md"
+                        class:text-textcolor2={$botMakerMode || devTool}>{language.Chat}</button
+                    >
+                    <button
+                        onclick={() => {
+                            devTool = false;
+                            botMakerMode.set(true);
+                        }}
+                        class="grow rounded-br-md"
+                        class:text-textcolor2={!$botMakerMode || devTool}>{language.character}</button
+                    >
+                    {#if settings.ui.enableDevTools}
+                        <button
+                            onclick={() => {
+                                devTool = true;
+                            }}
+                            class="border-l border-l-selected rounded-br-md px-1"
+                            class:text-textcolor2={!devTool}
+                        >
+                            <WrenchIcon size={18} />
+                        </button>
+                    {/if}
+                </div>
+                {#if devTool}
+                    {#if devToolScreen.component}
+                        <devToolScreen.component />
+                    {/if}
+                {:else if $botMakerMode}
+                    {#if characterEditor.component}
+                        <characterEditor.component />
+                    {/if}
+                {:else if selection.chatOpen}
+                    <OpenChatPanel />
+                {:else}
+                    <SideChatList chara={currentCharacter} />
+                {/if}
             {/if}
         </div>
-        {#if devTool}
-            {#if devToolScreen.component}
-                <devToolScreen.component />
-            {/if}
-        {:else if $botMakerMode}
-            {#if characterEditor.component}
-                <characterEditor.component />
-            {/if}
-        {:else if selection.chatOpen}
-            <OpenChatPanel />
-        {:else}
-            <SideChatList chara={currentCharacter} />
-        {/if}
-    {/if}
+    </div>
 </div>
 
 {#if $DynamicGUI}
     <div
         role="button"
         tabindex="0"
-        class="grow h-full min-w-12"
+        class="sidebar-dismiss-area h-full"
         class:hidden
         onclick={() => {
             if ($sideBarClosing) {
@@ -1298,125 +1245,136 @@
     ></div>
 {/if}
 
+{#if editingFolder}
+    <FolderSettings id={editingFolder} onclose={() => (editingFolder = null)} />
+{/if}
+
 <style>
-    @keyframes sidebar-transition {
-        from {
-            width: 0rem;
-        }
-        to {
-            width: var(--sidebar-size);
-        }
+    .sidebar-layout-slot {
+        --sidebar-rail-size: 5rem;
+        --sidebar-natural-size: calc(var(--sidebar-size) + var(--sidebar-rail-size));
+        --sidebar-total-size: var(--sidebar-natural-size);
+        width: var(--sidebar-total-size);
+        min-width: var(--sidebar-total-size);
     }
-    @keyframes sidebar-transition-close {
-        from {
-            width: var(--sidebar-size);
-            right: 0rem;
-        }
-        to {
-            width: 0rem;
-            right: 10rem;
-        }
+
+    .sidebar-motion-panel {
+        width: var(--sidebar-total-size);
+        min-width: var(--sidebar-total-size);
     }
-    @keyframes sidebar-transition-non-dynamic {
-        from {
-            width: 0rem;
-            min-width: 0rem;
-        }
-        to {
-            width: var(--sidebar-size);
-            min-width: var(--sidebar-size);
-        }
+
+    .dynamic-sidebar-slot {
+        --sidebar-dismiss-size: 3rem;
+        --sidebar-total-size: min(var(--sidebar-natural-size), calc(100vw - var(--sidebar-dismiss-size)));
     }
-    @keyframes sidebar-transition-close-non-dynamic {
+
+    @keyframes sidebar-slot-open {
         from {
-            width: var(--sidebar-size);
-            min-width: var(--sidebar-size);
-            right: 0rem;
+            width: 0;
+            min-width: 0;
         }
         to {
-            width: 0rem;
-            min-width: 0rem;
-            right: 3rem;
-        }
-    }
-    @keyframes sub-sidebar-transition {
-        from {
-            width: 0rem;
-            min-width: 0rem;
-        }
-        to {
-            width: 5rem;
-            min-width: 5rem;
-        }
-    }
-    @keyframes sub-sidebar-transition-close {
-        from {
-            width: 5rem;
-            min-width: 5rem;
-            max-width: 5rem;
-            right: 0rem;
-        }
-        to {
-            width: 0rem;
-            min-width: 0rem;
-            max-width: 0rem;
-            right: 10rem;
-        }
-    }
-    @keyframes sidebar-dark-animation {
-        from {
-            background-color: rgba(0, 0, 0, 0) !important;
-        }
-        to {
-            background-color: rgba(0, 0, 0, 0.5) !important;
-        }
-    }
-    @keyframes sidebar-dark-closing-animation {
-        from {
-            background-color: rgba(0, 0, 0, 0.5) !important;
-        }
-        to {
-            background-color: rgba(0, 0, 0, 0) !important;
+            width: var(--sidebar-total-size);
+            min-width: var(--sidebar-total-size);
         }
     }
 
-    .risu-sidebar:not(.dynamic-sidebar) {
-        animation-name: sidebar-transition-non-dynamic;
-        animation-duration: var(--risu-animation-speed);
-    }
-    .risu-sidebar-close:not(.dynamic-sidebar) {
-        animation-name: sidebar-transition-close-non-dynamic;
-        animation-duration: var(--risu-animation-speed);
-        position: relative;
-    }
-    .risu-sidebar.dynamic-sidebar {
-        animation-name: sidebar-transition;
-        animation-duration: var(--risu-animation-speed);
-    }
-    .risu-sidebar-close.dynamic-sidebar {
-        animation-name: sidebar-transition-close;
-        animation-duration: var(--risu-animation-speed);
-        position: relative;
-        right: 3rem;
+    @keyframes sidebar-slot-close {
+        from {
+            width: var(--sidebar-total-size);
+            min-width: var(--sidebar-total-size);
+        }
+        to {
+            width: 0;
+            min-width: 0;
+        }
     }
 
-    .risu-sub-sidebar {
-        animation-name: sub-sidebar-transition;
-        animation-duration: var(--risu-animation-speed);
+    @keyframes sidebar-panel-open {
+        from {
+            transform: translateX(-100%);
+        }
+        to {
+            transform: translateX(0);
+        }
     }
-    .risu-sub-sidebar-close {
-        animation-name: sub-sidebar-transition-close;
-        animation-duration: var(--risu-animation-speed);
-        position: relative;
+
+    @keyframes sidebar-panel-close {
+        from {
+            transform: translateX(0);
+        }
+        to {
+            transform: translateX(-100%);
+        }
     }
+
+    @keyframes sidebar-dim-open {
+        from {
+            opacity: 0;
+        }
+        to {
+            opacity: 1;
+        }
+    }
+
+    @keyframes sidebar-dim-close {
+        from {
+            opacity: 1;
+        }
+        45%,
+        to {
+            opacity: 0;
+        }
+    }
+
+    .risu-sidebar-slot:not(.dynamic-sidebar-slot) {
+        animation: sidebar-slot-open var(--risu-animation-speed) ease;
+    }
+
+    .risu-sidebar-slot:not(.dynamic-sidebar-slot) .sidebar-motion-panel {
+        animation: sidebar-panel-open var(--risu-animation-speed) ease;
+    }
+
+    .risu-sidebar-slot-close:not(.dynamic-sidebar-slot) {
+        animation: sidebar-slot-close var(--risu-animation-speed) ease forwards;
+    }
+
+    .risu-sidebar-slot-close:not(.dynamic-sidebar-slot) .sidebar-motion-panel {
+        animation: sidebar-panel-close var(--risu-animation-speed) ease forwards;
+    }
+
+    .dynamic-sidebar-slot {
+        position: absolute;
+        inset: 0 auto 0 0;
+        z-index: 1;
+        overflow: hidden;
+    }
+
+    .dynamic-sidebar-slot.risu-sidebar-slot {
+        animation: sidebar-panel-open var(--risu-animation-speed) ease;
+    }
+
+    .dynamic-sidebar-slot.risu-sidebar-slot-close {
+        animation: sidebar-panel-close var(--risu-animation-speed) ease forwards;
+    }
+
+    .sidebar-dismiss-area {
+        position: absolute;
+        inset: 0;
+        z-index: 0;
+        min-width: 0;
+        background-color: rgba(0, 0, 0, 0.35);
+        touch-action: manipulation;
+        will-change: opacity;
+    }
+
     .sidebar-dark-animation {
-        animation-name: sidebar-dark-transition;
-        animation-duration: var(--risu-animation-speed);
-        background-color: rgba(0, 0, 0, 0.5);
+        animation: sidebar-dim-open var(--risu-animation-speed) ease;
+        opacity: 1;
     }
+
     .sidebar-dark-close-animation {
-        animation-name: sidebar-dark-closing-transition;
-        animation-duration: var(--risu-animation-speed);
-        background-color: rgba(0, 0, 0, 0);
+        animation: sidebar-dim-close var(--risu-animation-speed) ease forwards;
+        opacity: 0;
     }
 </style>

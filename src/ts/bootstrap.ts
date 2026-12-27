@@ -16,6 +16,7 @@ import { applyDisplaySettings } from "./gui/displayApply";
 import { changeLanguage, language } from "src/lang";
 import { startObserveDom } from "./observer.svelte";
 import { updateGuisize } from "./gui/guisize";
+import { isIosSafariBrowser, startIosScrollRest } from "./gui/iosScrollRest";
 import { moduleUpdate } from "./process/modules";
 import { invalidateWorkerFileSources, setDirectAssets, setUsingSw } from "./globalApi.svelte";
 import { invalidateFileSrcCache } from "./parser/parser.svelte";
@@ -131,6 +132,15 @@ export async function loadData(pending?: Promise<BootSnapshot>) {
             updateAnimationSpeed();
             updateErrorHandling();
             updateGuisize();
+            if (
+                isIosSafariBrowser(
+                    navigator.userAgent,
+                    navigator.maxTouchPoints,
+                    (navigator as Navigator & { standalone?: boolean }).standalone === true,
+                )
+            ) {
+                startIosScrollRest(window, document.documentElement);
+            }
 
             // Saving starts before plugins load, so the browser-local import below can save.
             startResourceSync();

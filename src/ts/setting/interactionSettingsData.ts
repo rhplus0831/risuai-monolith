@@ -8,6 +8,7 @@
  */
 
 import { language } from "src/lang";
+import { isMacOS } from "../platform";
 import { batchRecordWrites } from "src/ts/storage/records.svelte";
 import type { SettingItem, SettingSection } from "./types";
 import { itemsById } from "./sections";
@@ -80,6 +81,15 @@ export const interactionSettingsItems: SettingItem[] = [
         },
         options: { selectOptions: sendKeyOptions },
         keywords: ["send", "enter", "keyboard", "submit", "mobile", "touch"],
+    },
+    {
+        id: "acc.useLegacyMacOSCtrlHotkeys",
+        type: "check",
+        labelKey: "useLegacyMacOSCtrlHotkeys",
+        bindKey: "useLegacyMacOSCtrlHotkeys",
+        helpKey: "useLegacyMacOSCtrlHotkeys",
+        condition: () => isMacOS(),
+        keywords: ["macos", "command", "ctrl", "control", "hotkey", "keyboard"],
     },
     {
         id: "interaction.loreBudgetStop",
@@ -311,6 +321,7 @@ export const interactionSettingsSections: SettingSection[] = [
         items: itemsById(interactionSettingsItems, [
             "acc.sendWithEnter",
             "interaction.sendKeyMobile",
+            "acc.useLegacyMacOSCtrlHotkeys",
             "interaction.loreBudgetStop",
             "interaction.generationProgressWindow",
             "interaction.progressIndicatorPosition",

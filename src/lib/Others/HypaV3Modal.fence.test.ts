@@ -570,7 +570,7 @@ it.each([{}, { summaries: null }, { summaries: "missing" }])(
         const menu = buttonWithIcon(target, "ellipsis-vertical");
         menu.click();
         flushSync();
-        buttonWithIcon(menu.parentElement!, "trash-2").click();
+        buttonWithIcon(menu.parentElement!.parentElement!, "trash-2").click();
         await tick();
         await tick();
         flushSync();
@@ -1168,7 +1168,7 @@ describe("HypaV3Modal's write fence", () => {
                 "apply rerolled summary": buttonWithIcon(row, "check"),
                 "summary deletion": buttonWithIcon(row, "trash-2"),
                 "summary delete after": buttonWithIcon(row, "scissors-line-dashed"),
-                "reset memory": buttonWithIcon(more.parentElement!, "trash-2"),
+                "reset memory": buttonWithIcon(more.parentElement!.parentElement!, "trash-2"),
                 "bulk mode": bulkMode,
                 "summary selection": selections[0],
                 "bulk category": bulkActions.querySelector("select")!,

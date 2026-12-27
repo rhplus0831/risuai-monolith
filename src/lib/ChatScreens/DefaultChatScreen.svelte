@@ -57,6 +57,7 @@
         nextGreetingIndex,
         previousGreetingIndex,
     } from "../../../shared/greetings.ts";
+    import { RISU_APP_INTERNAL_DRAG_TYPE, RISU_SIDEBAR_DRAG_TYPE } from "../../ts/dragTypes";
     import { resolveChatNavStyle, resolveSendKeyMode } from "../../../shared/database.ts";
     import { continueTurn } from "../../../shared/eligibleHistory.ts";
     import { GENERATION_STAGES } from "../../../shared/jobs.ts";
@@ -1130,13 +1131,123 @@
         inputTranslation.sendTranslated(continueResponse ? continueReply : sendMessage, translatesInput, holdsCommands);
     }
 
-    /** Attaches picked or pasted files to `ref`'s composer, even if another chat is shown by then. */
-    function attachFiles(ref: ChatRef, query: string | File) {
+    /** Attaches picked, pasted, or dropped files to `ref`'s composer, even if another chat is shown by then. */
+    function attachFiles(ref: ChatRef, query: string | File | File[]) {
         return inputTranslation.attach(
             chatKeyOf(ref),
-            (wait) => postChatFile(query, ref, wait),
+            async (wait) => {
+                if (!Array.isArray(query)) return postChatFile(query, ref, wait);
+                // Register the entire drop up front so waiting sends and dropFiles cover every file.
+                wait.expect(query.length);
+                const results: Awaited<ReturnType<typeof postChatFile>> = [];
+                for (const file of query) {
+                    if (wait.signal.aborted) break;
+                    const loaded = await postChatFile(file, ref, {
+                        signal: wait.signal,
+                        // Already counted in the batch expectation above (and avoids clearing a waiting send).
+                        expect() {},
+                        fail: (count) => wait.fail(count),
+                    });
+                    if (loaded) results.push(...loaded);
+                }
+                return results;
+            },
             (results) => addAttachments(ref, results),
         );
+    }
+
+    let chatFileDragDepth = $state(0);
+    const chatFileDropOutlineClass = "outline-2 outline-dashed -outline-offset-2 outline-textcolor";
+    // Intersection of extensions postChatFile routes to postInlayAsset and the ones postInlayAsset accepts.
+    const chatDropFileExtensions = new Set([
+        "jpg",
+        "jpeg",
+        "png",
+        "webp",
+        "gif",
+        "avif",
+        "wav",
+        "mp3",
+        "ogg",
+        "flac",
+        "mp4",
+        "webm",
+    ]);
+
+    function isChatDropFile(file: File) {
+        const extension = file.name.split(".").at(-1)?.toLowerCase();
+        return extension ? chatDropFileExtensions.has(extension) : false;
+    }
+
+    function isInternalDrag(e: DragEvent) {
+        const types = Array.from(e.dataTransfer?.types ?? []);
+        return types.includes(RISU_APP_INTERNAL_DRAG_TYPE) || types.includes(RISU_SIDEBAR_DRAG_TYPE);
+    }
+
+    function isExternalMediaDrag(e: DragEvent) {
+        if (isInternalDrag(e)) {
+            return false;
+        }
+        const items = Array.from(e.dataTransfer?.items ?? []);
+        if (items.length > 0) {
+            return items.some(
+                (item) =>
+                    item.kind === "file" &&
+                    (item.type.startsWith("image/") ||
+                        item.type.startsWith("audio/") ||
+                        item.type.startsWith("video/")),
+            );
+        }
+        return Array.from(e.dataTransfer?.files ?? []).some(isChatDropFile);
+    }
+
+    function hasChatDropFileDrag(e: DragEvent) {
+        return Boolean(currentChatRef()) && !bindingIncomplete && isExternalMediaDrag(e);
+    }
+
+    function handleChatFileDragEnter(e: DragEvent) {
+        if (!hasChatDropFileDrag(e)) {
+            return;
+        }
+        e.preventDefault();
+        chatFileDragDepth += 1;
+    }
+
+    function handleChatFileDragOver(e: DragEvent) {
+        if (!isExternalMediaDrag(e)) {
+            return;
+        }
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.dataTransfer) {
+            e.dataTransfer.dropEffect = !currentChatRef() || bindingIncomplete ? "none" : "copy";
+        }
+    }
+
+    function handleChatFileDragLeave(e: DragEvent) {
+        if (!hasChatDropFileDrag(e)) {
+            return;
+        }
+        chatFileDragDepth = Math.max(0, chatFileDragDepth - 1);
+    }
+
+    async function handleChatFileDrop(e: DragEvent) {
+        chatFileDragDepth = 0;
+        if (isInternalDrag(e)) {
+            return;
+        }
+        const files = Array.from(e.dataTransfer?.files ?? []).filter(isChatDropFile);
+        if (files.length === 0) {
+            return;
+        }
+        // Consume recognized external media before checking attachment eligibility so App.svelte does not import it.
+        e.preventDefault();
+        e.stopPropagation();
+        const ref = currentChatRef();
+        if (!ref || bindingIncomplete) {
+            return;
+        }
+        await attachFiles(ref, files);
     }
     function addAttachments(ref: ChatRef, results: Awaited<ReturnType<typeof postChatFile>>) {
         if (!results) return;
@@ -3101,7 +3212,14 @@
                         {/if}
                     </div>
                 {/if}
-                <div class="relative flex items-stretch w-full">
+                <!-- svelte-ignore a11y_no_static_element_interactions -->
+                <div
+                    class="relative flex items-stretch w-full {chatFileDragDepth > 0 ? chatFileDropOutlineClass : ''}"
+                    ondragenter={handleChatFileDragEnter}
+                    ondragover={handleChatFileDragOver}
+                    ondragleave={handleChatFileDragLeave}
+                    ondrop={handleChatFileDrop}
+                >
                     {#if settings.ui.useChatSticker}
                         <div
                             onclick={() => {
@@ -3515,8 +3633,16 @@
             {/if}
 
             {#if composer.files.length > 0}
+                <!-- svelte-ignore a11y_no_static_element_interactions -->
                 <div
-                    class="chat-screen-content-width flex items-center ml-4 flex-wrap p-2 m-2 border-darkborderc border rounded-md"
+                    class="chat-screen-content-width flex items-center ml-4 flex-wrap p-2 m-2 border-darkborderc border rounded-md {chatFileDragDepth >
+                    0
+                        ? chatFileDropOutlineClass
+                        : ''}"
+                    ondragenter={handleChatFileDragEnter}
+                    ondragover={handleChatFileDragOver}
+                    ondragleave={handleChatFileDragLeave}
+                    ondrop={handleChatFileDrop}
                     {@attach keepClear}
                 >
                     {#each composer.files as file, i}
