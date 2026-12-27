@@ -177,9 +177,10 @@ presence see [generation channels](server-generation.md#generation-channels).
 - After app sign-in, each tab OAuth exchange has 30 s including the body. Discovery, registration, code helper, token
   exchange and refresh timeouts fail the handshake. The authorization page and code prompt have no such deadline. See
   `oauthLogin` and `destroy` in `mcplib.ts` for credential write checks.
-- `mcplib.ts` disables request logging for the OAuth code helper. Handshake and SSE traces use
-  [`debugLog`](diagnostics.md#browser), with `redactUrlCredentials` for the handshake URL and only the event name for
-  legacy `endpoint`. SSE fallback and unsupported protocol warnings stay on `console.warn`.
+- `mcplib.ts` disables request logging for OAuth refresh, dynamic registration, code helper, and token exchange calls.
+  Both clients verify the helper payload's `state` matches the issued state UUID before exchanging the code. Handshake
+  and SSE traces use [`debugLog`](diagnostics.md#browser), with `redactUrlCredentials` for the handshake URL and only
+  the event name for legacy `endpoint`. SSE fallback and unsupported protocol warnings stay on `console.warn`.
 
 ### RisuAccess and graph memory
 

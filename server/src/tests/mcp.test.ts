@@ -19,7 +19,7 @@ import {
     type Call,
     type Handler,
     INFO,
-    ioOf,
+    ioOf as harnessIoOf,
     json,
     legacy,
     legacyAnswer,
@@ -42,6 +42,18 @@ vi.mock("node:crypto", async (importOriginal) => {
 });
 
 const enc = new TextEncoder();
+let lastOAuthState: string | null = null;
+const ioOf = (overrides: Partial<McpIo> = {}, signal?: AbortSignal) =>
+    harnessIoOf(
+        {
+            ...overrides,
+            openUrl: (url) => {
+                lastOAuthState = new URL(url).searchParams.get("state");
+                overrides.openUrl?.(url);
+            },
+        },
+        signal,
+    );
 
 function deferred<T = void>() {
     let resolve!: (value: T) => void;
@@ -67,6 +79,7 @@ function client(
 }
 
 afterEach(() => {
+    lastOAuthState = null;
     vi.useRealTimers();
     vi.restoreAllMocks();
 });
@@ -1089,7 +1102,7 @@ describe("McpClient OAuth", () => {
             }
             if (call.url === helperUrl) {
                 helper.push(call.rpc);
-                return json({ success: true, payload: { code: "server-code" } });
+                return json({ success: true, payload: { code: "server-code", state: lastOAuthState } });
             }
             const token = call.headers.authorization;
             const authorized =
@@ -1150,6 +1163,23 @@ describe("McpClient OAuth", () => {
         expect(exchanges).toHaveLength(2);
         expect(states).toEqual([expect.stringMatching(/.+/), expect.stringMatching(/.+/)]);
         expect(states[0]).not.toBe(states[1]);
+    });
+
+    it.each([
+        ["a different state", { success: true, payload: { code: "server-code", state: "other-state" } }],
+        ["no state", { success: true, payload: { code: "server-code" } }],
+        ["no payload", { success: true }],
+    ])("rejects an OAuth helper answer with %s before posting the code to the token endpoint", async (_label, body) => {
+        const { handler, exchanges } = oauthServer();
+        const server = recorder((call, index) => (call.url === helperUrl ? json(body) : handler(call, index)));
+        const mcp = client(server.fetchImpl);
+        try {
+            await expect(mcp.checkHandshake(ioOf({ askCode }))).rejects.toThrow(/state/i);
+            expect(exchanges).toEqual([]);
+            expect(priv(mcp).accessToken).toBeNull();
+        } finally {
+            mcp.destroy();
+        }
     });
 
     it("requires boolean success from the OAuth helper before posting the code to the token endpoint", async () => {
@@ -1736,7 +1766,7 @@ describe("McpClient: event framing, the session id, and refresh token rotation",
                 return json({ client_id: "cid", client_secret: "csec" }, 201);
             }
             if (call.url === "https://account.sionyw.com/oauthhelper/api") {
-                return json({ success: true, payload: { code: "code" } });
+                return json({ success: true, payload: { code: "code", state: lastOAuthState } });
             }
             return token && call.headers.authorization === `Bearer ${token}`
                 ? streamable()(call, index)

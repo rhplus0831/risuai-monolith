@@ -264,8 +264,11 @@ describe("MCPClient refresh rotation", () => {
                         return reply({ status: 404 });
                     case "http://mcp.test/register":
                         return reply({ status: 201, json: { client_id: "c1", client_secret: "s1" } });
-                    case "https://account.sionyw.com/oauthhelper/api":
-                        return reply({ json: { success: true, payload: { code: "server-code" } } });
+                    case "https://account.sionyw.com/oauthhelper/api": {
+                        const opened = vi.mocked(openURL).mock.calls.at(-1)?.[0];
+                        const state = opened ? new URL(opened).searchParams.get("state") : null;
+                        return reply({ json: { success: true, payload: { code: "server-code", state } } });
+                    }
                     case first.tokenUrl:
                         return reply({
                             json: {
@@ -910,8 +913,11 @@ describe("remote MCP OAuth", () => {
                 });
             case registrationUrl:
                 return reply({ status: 201, json: { client_id: "c1", client_secret: "s1" } });
-            case helperUrl:
-                return reply({ json: { success: true, payload: { code: "server-code" } } });
+            case helperUrl: {
+                const opened = vi.mocked(openURL).mock.calls.at(-1)?.[0];
+                const state = opened ? new URL(opened).searchParams.get("state") : null;
+                return reply({ json: { success: true, payload: { code: "server-code", state } } });
+            }
             case refreshToken.tokenUrl:
                 return reply({ json: credentials("current") });
             case "http://mcp.test/mcp":
@@ -1015,12 +1021,46 @@ describe("remote MCP OAuth", () => {
         }
     });
 
-    it("disables request logging for the OAuth helper exchange", async () => {
+    it.each([
+        ["a different state", { success: true, payload: { code: "server-code", state: "other-state" } }],
+        ["no state", { success: true, payload: { code: "server-code" } }],
+        ["no payload", { success: true }],
+    ])("rejects an OAuth helper answer with %s before exchanging the code", async (_label, body) => {
+        const client = await newClient();
+        server.handle = (call) => (call.url === helperUrl ? reply({ json: body }) : oauthResponse(call));
+        try {
+            await expect(client.oauthLogin()).rejects.toThrow(/state/i);
+            expect(calls.map((call) => call.url)).not.toContain(refreshToken.tokenUrl);
+            expect(client.accessToken).toBeNull();
+        } finally {
+            client.destroy();
+        }
+    });
+
+    it("disables request logging for OAuth refresh, registration, helper, and token exchange calls", async () => {
         const client = await newClient();
         server.handle = oauthResponse;
         try {
             expect(await client.getToolList()).toEqual(TOOLS.tools);
+            expect(fetchNative).toHaveBeenCalledWith(registrationUrl, expect.objectContaining({ logFetch: false }));
             expect(fetchNative).toHaveBeenCalledWith(helperUrl, expect.objectContaining({ logFetch: false }));
+            expect(fetchNative).toHaveBeenCalledWith(
+                refreshToken.tokenUrl,
+                expect.objectContaining({
+                    logFetch: false,
+                    body: expect.stringContaining("grant_type=authorization_code"),
+                }),
+            );
+            vi.mocked(fetchNative).mockClear();
+            client.getRefreshToken = async () => refreshToken;
+            await client.oauthLogin();
+            expect(fetchNative).toHaveBeenCalledWith(
+                refreshToken.tokenUrl,
+                expect.objectContaining({
+                    logFetch: false,
+                    body: expect.stringContaining("grant_type=refresh_token"),
+                }),
+            );
         } finally {
             client.destroy();
         }

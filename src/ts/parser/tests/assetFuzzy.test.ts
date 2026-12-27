@@ -266,6 +266,27 @@ describe("source images for a captured render", () => {
         vi.useRealTimers();
     });
 
+    it("omits source icons without reading them when hideAllImages is enabled", async () => {
+        const { speaker } = installSources();
+        selectChat("a", "chat-a");
+        selectCharacter("a");
+        const previous = settings.ui.hideAllImages;
+        settings.ui.hideAllImages = true;
+        try {
+            const getFileSrc = vi.mocked(globalApi.getFileSrc);
+            getFileSrc.mockClear();
+            expect(await ParseMarkdown("{{source::char}}{{source::user}}", speaker, "normal", -1, {}, null)).toBe("");
+            expect(getFileSrc).not.toHaveBeenCalled();
+
+            settings.ui.hideAllImages = false;
+            expect(await ParseMarkdown("{{source::char}}{{source::user}}", speaker, "normal", -1, {}, null)).toBe(
+                "<p>assets/a.pngassets/user-a.png</p>\n",
+            );
+        } finally {
+            settings.ui.hideAllImages = previous;
+        }
+    });
+
     it.each(["a", "group"])(
         "keeps the captured %s chat owner's and persona's starting images across both asset passes",
         async (ownerId) => {

@@ -1088,6 +1088,7 @@ describe("createJobTools", () => {
     it("runs a login through the job: the page is an openURL notice, the code an alertInput question the client's end withdraws, the record written with the job's write", async () => {
         const store = memoryStore();
         const refreshKind = kind(RESOURCE_KIND.authRefreshes);
+        const fake = fakeServices({ code: "the-code" });
         const { registry, server } = registryOver((call, index) => {
             if (call.url === "http://mcp.test/.well-known/oauth-authorization-server") {
                 return json({
@@ -1100,7 +1101,12 @@ describe("createJobTools", () => {
                 return json({ client_id: "cid", client_secret: "csec" }, 201);
             }
             if (call.url === "https://account.sionyw.com/oauthhelper/api") {
-                return json({ success: true, payload: { code: "server-code" } });
+                const notice = fake.log.notices.findLast((item) => item.kind === "openURL");
+                const state =
+                    notice && "url" in notice.payload
+                        ? new URL(String(notice.payload.url)).searchParams.get("state")
+                        : null;
+                return json({ success: true, payload: { code: "server-code", state } });
             }
             if (call.url === "http://mcp.test/token") {
                 return json({ access_token: "logged-in", refresh_token: "rt-new" });
@@ -1109,7 +1115,6 @@ describe("createJobTools", () => {
                 ? streamable()(call, index)
                 : json({ error: "unauthorized" }, 401);
         }, store);
-        const fake = fakeServices({ code: "the-code" });
         const job = fakeJob({ write: (build) => store.applyChanges(build() as never, { epoch: store.epoch() }) });
         const tools = createJobTools({
             job,

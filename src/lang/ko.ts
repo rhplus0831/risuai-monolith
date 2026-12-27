@@ -1549,6 +1549,10 @@ export const languageKorean = {
         passwordSetupCancelled: "비밀번호 설정이 취소되었거나 비밀번호가 비어 있습니다.",
         authenticationFailed: (status: number) => `인증에 실패했습니다 (${status})`,
         passwordCryptoFailed: (status: number) => `비밀번호 암호화에 실패했습니다 (${status})`,
+        secureContextRequired: (origin?: string) =>
+            origin
+                ? `${origin}은(는) 보안 컨텍스트가 아니므로 Web Crypto API를 사용할 수 없습니다. 일반 HTTP 주소 대신 HTTPS 또는 http://localhost로 노드 서버를 열어 주세요.`
+                : "이 페이지는 보안 컨텍스트가 아니므로 Web Crypto API를 사용할 수 없습니다. 일반 HTTP 주소 대신 HTTPS 또는 http://localhost로 노드 서버를 열어 주세요.",
     },
     simple: "간단",
     advanced: "고급",

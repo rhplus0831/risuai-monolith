@@ -199,9 +199,9 @@ edits.
 - A new setting or input that changes rendered HTML must join `ChatBody`'s `streamContext`, and Markdown syntax that
   reaches across blocks must make `stableStreamingPrefix` return `null`; otherwise a streaming row keeps stale settled
   blocks until the stream ends.
-- Keep the DOMPurify hooks in `parser.svelte.ts` intact. They apply across the tab, including to class prefixing, links,
-  the YouTube embed allowlist and blob media sources. The attribute hooks normalize `rel` and keep blob `src` only on
-  their tag allowlist.
+- Keep the DOMPurify hooks in `parser.svelte.ts` intact (class prefixing, links, YouTube embeds, blob `src` allowlist,
+  `rel` normalization, and `hideAllImages`: `<img src>`, `srcset`/`imagesrcset`, `poster`, `background`, SVG
+  `image`/`feImage` `href`/`xlink:href`, and `source` in `imageCBS`).
 - `applyMarkdownToNode` builds its span in the text node's own document, so Markdown inside a parsed (inert) document
   never becomes markup of the live page before it is sanitized.
 - `trimPurifyConfig` admits the script attributes and DOMPurify keeps form controls while stripping event handlers and

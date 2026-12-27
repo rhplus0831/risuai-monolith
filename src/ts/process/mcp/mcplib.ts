@@ -764,6 +764,7 @@ export class MCPClient {
                     refreshTokenData.tokenUrl,
                     {
                         method: "POST",
+                        logFetch: false,
                         headers: {
                             "Content-Type": "application/x-www-form-urlencoded",
                         },
@@ -816,6 +817,7 @@ export class MCPClient {
             discoveryURLS.registration_endpoint,
             {
                 method: "POST",
+                logFetch: false,
                 headers: {
                     "Content-Type": "application/json",
                     Accept: "application/json",
@@ -852,7 +854,8 @@ export class MCPClient {
         authUrl.searchParams.set("response_type", "code");
         authUrl.searchParams.set("redirect_uri", redirectURL);
         authUrl.searchParams.set("scope", "");
-        authUrl.searchParams.set("state", v4());
+        const state = v4();
+        authUrl.searchParams.set("state", state);
         authUrl.searchParams.set("code_challenge", code_challenge);
         authUrl.searchParams.set("code_challenge_method", "S256");
 
@@ -878,10 +881,14 @@ export class MCPClient {
         }
 
         const payload = authHelperResponseJson.payload;
+        if (payload?.state !== state) {
+            throw new Error("OAuth state mismatch");
+        }
         const tokenResponse = await exchange(
             discoveryURLS.token_endpoint,
             {
                 method: "POST",
+                logFetch: false,
                 headers: {
                     "Content-Type": "application/x-www-form-urlencoded",
                 },

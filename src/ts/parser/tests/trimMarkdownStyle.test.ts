@@ -236,6 +236,67 @@ describe("sanitized images", () => {
             }
         });
 
+        it("strips srcset on images and picture sources and strips imagesrcset", () => {
+            const leaked = "https://example.test/leak.png";
+            const input = `<picture><source srcset="${leaked} 2x"><img src="${leaked}" srcset="${leaked} 1x"></picture>`;
+            for (const trim of trimPaths) {
+                const body = parse(trim(input));
+                expect(body.innerHTML).not.toContain(leaked);
+                expect(body.querySelector("source")?.hasAttribute("srcset")).toBe(false);
+                const img = body.querySelector("img");
+                expect(img?.getAttribute("src")).toBe("/none.webp");
+                expect(img?.hasAttribute("srcset")).toBe(false);
+            }
+            const customAllowed = DOMPurify.sanitize(`<img src="${leaked}" imagesrcset="${leaked} 2x">`, {
+                ADD_ATTR: ["imagesrcset"],
+            });
+            const img = parse(customAllowed).querySelector("img");
+            expect(customAllowed).not.toContain(leaked);
+            expect(img?.hasAttribute("imagesrcset")).toBe(false);
+            for (const trim of trimPaths) {
+                expect(trim(`<img imagesrcset="${leaked} 2x">`)).not.toContain(leaked);
+            }
+        });
+
+        it("strips video poster and background attributes", () => {
+            const leaked = "https://example.test/leak.png";
+            const input = `<video poster="${leaked}"></video><table background="${leaked}"><tbody><tr><td background="${leaked}">cell</td></tr></tbody></table>`;
+            for (const trim of trimPaths) {
+                const body = parse(trim(input));
+                expect(body.innerHTML).not.toContain(leaked);
+                expect(body.querySelector("video")?.hasAttribute("poster")).toBe(false);
+                expect(body.querySelector("table")?.hasAttribute("background")).toBe(false);
+                expect(body.querySelector("td")?.hasAttribute("background")).toBe(false);
+            }
+        });
+
+        it("strips href and xlink:href on SVG image and feImage while keeping SVG links and references", () => {
+            const leaked = "https://example.test/leak.png";
+            const input = `<svg>
+                <image href="${leaked}"></image>
+                <image xlink:href="${leaked}"></image>
+                <feImage href="${leaked}"></feImage>
+                <feImage xlink:href="${leaked}"></feImage>
+                <linearGradient id="shade" xlink:href="#light"></linearGradient>
+                <a xlink:href="https://example.com/drawn"><text>link</text></a>
+            </svg>`;
+            for (const trim of trimPaths) {
+                const body = parse(trim(input));
+                expect(body.innerHTML).not.toContain(leaked);
+                for (const el of body.querySelectorAll("image, feImage, feimage")) {
+                    expect(el.hasAttribute("href")).toBe(false);
+                    expect(el.hasAttribute("xlink:href")).toBe(false);
+                    expect(el.hasAttribute("target")).toBe(false);
+                    expect(el.hasAttribute("rel")).toBe(false);
+                }
+                expect(body.querySelector("#shade")?.getAttribute("xlink:href")).toBe("#light");
+                const link = body.querySelector("a");
+                expect(link?.getAttribute("xlink:href")).toBe("https://example.com/drawn");
+                expect(link?.getAttribute("target")).toBe("_blank");
+                expect(link?.getAttribute("rel")).toBe("noopener noreferrer");
+            }
+        });
+
         it("removes background shorthand with an image URL and preserves color", () => {
             const input = `<p style="background: center / cover url('/picture.webp') no-repeat; color: red">text</p>`;
             for (const trim of trimPaths) {

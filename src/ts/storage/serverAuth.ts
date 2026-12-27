@@ -69,6 +69,14 @@ async function readSigningKey(signal?: AbortSignal) {
 
 /** A fresh `risu-auth` token for this browser's key. */
 async function createAuth(signal?: AbortSignal) {
+    // Browsers only expose crypto.subtle in secure contexts (HTTPS or localhost).
+    if (!globalThis.crypto?.subtle) {
+        const origin =
+            typeof globalThis.location?.origin === "string" && globalThis.location.origin !== "null"
+                ? globalThis.location.origin
+                : undefined;
+        throw new Error(language.serverAuth.secureContextRequired(origin));
+    }
     const key = checkedKey ?? (await readSigningKey(signal));
     signal?.throwIfAborted();
     const iat = Math.floor((Date.now() + serverClockOffsetMs) / 1000);
@@ -183,10 +191,15 @@ async function runAuthCheck(beforePrompt?: () => Promise<void>) {
             throw language.serverAuth.passwordSetupCancelled;
         }
         const passwordDigest = await digestPassword(rawPassword);
-        if (status === "unset") {
-            await setPassword(passwordDigest);
+        let loginDigest = passwordDigest;
+        if (status === "unset" && !(await setPassword(passwordDigest))) {
+            // Another tab set the password first; ask for the existing password instead of retrying setup input.
+            const existingPassword = await alertInput(language.inputNodePassword, undefined, undefined, {
+                secret: true,
+            });
+            loginDigest = await digestPassword(existingPassword);
         }
-        await login(passwordDigest, key.publicKey);
+        await login(loginDigest, key.publicKey);
     }
     checkedKey = key;
 }
@@ -256,17 +269,21 @@ async function digestPassword(message: string) {
     return text;
 }
 
-async function setPassword(password: string) {
+async function setPassword(password: string): Promise<boolean> {
     const { response, text } = await readAuthAnswer("/api/set_password", {
         method: "POST",
         body: JSON.stringify({ password }),
         headers: { "content-type": "application/json" },
     });
-    if (!response.ok) {
-        const message = failedResponseMessage(text, () => language.serverAuth.passwordSetupFailed(response.status));
-        const { alertError, waitAlert } = await import("../alert");
-        alertError(message);
-        await waitAlert();
-        throw message;
+    if (response.ok) {
+        return true;
     }
+    if (response.status === 400 && text === "already set") {
+        return false;
+    }
+    const message = failedResponseMessage(text, () => language.serverAuth.passwordSetupFailed(response.status));
+    const { alertError, waitAlert } = await import("../alert");
+    alertError(message);
+    await waitAlert();
+    throw message;
 }

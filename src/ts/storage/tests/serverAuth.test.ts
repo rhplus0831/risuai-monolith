@@ -208,7 +208,8 @@ describe("first run", () => {
 
     it.each([
         { format: "JSON", status: 503, message: "The operator must repair the password file", plainText: false },
-        { format: "plain text", status: 400, message: "already set", plainText: true },
+        { format: "JSON 400", status: 400, message: "already set", plainText: false },
+        { format: "plain text 500", status: 500, message: "already set", plainText: true },
     ])("reports a rejected password setup in $format, skips login, and retries the check", async (failure) => {
         auth.setPasswordFailure = failure;
         prompts.answers = ["pw"];
@@ -222,6 +223,38 @@ describe("first run", () => {
         expect(paths().filter((path) => path === "/api/test_auth")).toHaveLength(2);
         expect(paths().filter((path) => path === "/api/login")).toHaveLength(1);
         expect(await response.json()).toEqual({ ok: true });
+    });
+
+    it("falls back to existing password login when /api/set_password returns HTTP 400 plain-text 'already set'", async () => {
+        const originalFetch = vi.mocked(fetch).getMockImplementation()!;
+        vi.mocked(fetch).mockImplementation(async (path, init) => {
+            if (path === "/api/set_password") {
+                auth.calls.push({ path: String(path) });
+                auth.password = "digest(existing)";
+                return new Response("already set", { status: 400 });
+            }
+            return originalFetch(path, init);
+        });
+        prompts.answers = ["first-tab-draft", "existing"];
+        const response = await auth$.authFetch("/api/ping");
+        const { alertInput } = await import("../../alert");
+        expect(alerts.alertError).not.toHaveBeenCalled();
+        expect(prompts.asked).toEqual([lang$.language.setNodePassword, lang$.language.inputNodePassword]);
+        expect(vi.mocked(alertInput).mock.calls).toEqual([
+            [lang$.language.setNodePassword, undefined, undefined, { secret: true }],
+            [lang$.language.inputNodePassword, undefined, undefined, { secret: true }],
+        ]);
+        expect(paths()).toEqual([
+            "/api/test_auth",
+            "/api/crypto",
+            "/api/set_password",
+            "/api/crypto",
+            "/api/login",
+            "/api/ping",
+        ]);
+        expect(auth.calls.find((call) => call.path === "/api/login")?.body.password).toBe("digest(existing)");
+        expect(await response.json()).toEqual({ ok: true });
+        expect(await checkedState()).toBe(true);
     });
 
     it("rejects empty or cancelled initial password setup before hashing and allows a subsequent retry", async () => {
@@ -627,5 +660,27 @@ describe("authFetch", () => {
             ),
         ).rejects.toThrow("Saving stopped");
         expect(auth.calls.length).toBe(before);
+    });
+});
+
+describe("createAuth secure context check", () => {
+    it.each([
+        ["without a stored key", false],
+        ["with a stored key", true],
+    ])("explains the HTTPS/localhost requirement when crypto.subtle is unavailable %s", async (_label, hasKey) => {
+        if (hasKey) {
+            keypairs.set("node", {} as CryptoKeyPair);
+        } else {
+            keypairs.delete("node");
+        }
+        vi.stubGlobal("crypto", {});
+        await expect(auth$.ensureAuth()).rejects.toThrow(/is not a secure context.*HTTPS.*localhost/s);
+        expect(paths()).toEqual([]);
+    });
+
+    it("explains the secure context requirement without assuming location exists", async () => {
+        vi.stubGlobal("crypto", {});
+        vi.stubGlobal("location", undefined);
+        await expect(auth$.ensureAuth()).rejects.toThrow(/is not a secure context.*HTTPS.*localhost/s);
     });
 });

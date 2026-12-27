@@ -160,7 +160,36 @@ DOMPurify.addHook("uponSanitizeElement", (node: HTMLElement, data) => {
     }
 });
 
+/** Returns true when the attribute was handled for `hideAllImages` and needs no further processing. */
+function hideAttributeImage(node: Element, data: { attrName: string; attrValue: string; keepAttr: boolean }) {
+    const tagName = node.nodeName.toLowerCase();
+    switch (data.attrName) {
+        case "srcset":
+        case "imagesrcset":
+            // A srcset candidate always overrides a replaced src.
+            data.keepAttr = false;
+            return true;
+        case "poster":
+        case "background":
+            data.attrValue = "";
+            data.keepAttr = false;
+            return true;
+        case "href":
+        case "xlink:href":
+            if (tagName === "image" || tagName === "feimage") {
+                data.attrValue = "";
+                data.keepAttr = false;
+                return true;
+            }
+            return false;
+    }
+    return false;
+}
+
 DOMPurify.addHook("uponSanitizeAttribute", (node, data) => {
+    if (settings.ui.hideAllImages && hideAttributeImage(node, data)) {
+        return;
+    }
     switch (data.attrName) {
         case "style": {
             if (settings.ui.hideAllImages && data.attrValue) {
@@ -867,7 +896,7 @@ $effect.root(() => {
     });
 });
 
-const imageCBS = ["img", "image", "emotion", "asset", "bg", "raw", "path"];
+const imageCBS = ["img", "image", "emotion", "asset", "bg", "raw", "path", "source"];
 const videoExtensions = ["mp4", "webm", "avi", "m4p", "m4v"];
 
 /**
@@ -924,7 +953,7 @@ async function parseAdditionalAssets(
         name = name.toLocaleLowerCase();
 
         // Skip image-related assets when hideAllImages is enabled
-        // raw and path are also included as they're used in CSS background-image
+        // raw, path, and source are included as they supply URLs for src attributes or CSS url()s
         if (settings.ui.hideAllImages && imageCBS.includes(type)) {
             return ""; // Hide the image asset
         }

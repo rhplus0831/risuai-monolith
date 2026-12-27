@@ -1510,8 +1510,9 @@ export const languageEnglish = {
     inputNodePassword:
         "Input your password. if you can't remember, remove save/server/password in your server files and restart the server.",
     /**
-     * HTTP-status fallbacks and the message for cancelled or empty password setup in `src/ts/storage/serverAuth.ts`.
-     * Server error text takes precedence over the fallbacks. `src/lang/ko.ts` overrides the fallback functions.
+     * HTTP-status fallbacks, cancelled or empty password setup, and secure-context guidance in
+     * `src/ts/storage/serverAuth.ts`. Server error text takes precedence over the fallbacks.
+     * `src/lang/ko.ts` overrides these entries.
      */
     serverAuth: {
         loginFailed: (status: number) => `Login failed (${status})`,
@@ -1519,6 +1520,10 @@ export const languageEnglish = {
         passwordSetupCancelled: "Password setup was cancelled or the password was empty.",
         authenticationFailed: (status: number) => `Authentication failed (${status})`,
         passwordCryptoFailed: (status: number) => `Password crypto failed (${status})`,
+        secureContextRequired: (origin?: string) =>
+            origin
+                ? `Web Crypto API is not available because ${origin} is not a secure context. Open the node server through HTTPS or http://localhost instead of a plain HTTP address.`
+                : "Web Crypto API is not available because this page is not a secure context. Open the node server through HTTPS or http://localhost instead of a plain HTTP address.",
     },
     simple: "Simple",
     advanced: "Advanced",

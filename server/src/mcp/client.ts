@@ -837,7 +837,8 @@ export class McpClient {
         authUrl.searchParams.set("response_type", "code");
         authUrl.searchParams.set("redirect_uri", OAUTH_REDIRECT_URL);
         authUrl.searchParams.set("scope", "");
-        authUrl.searchParams.set("state", randomUUID());
+        const state = randomUUID();
+        authUrl.searchParams.set("state", state);
         authUrl.searchParams.set("code_challenge", challenge);
         authUrl.searchParams.set("code_challenge_method", "S256");
 
@@ -856,6 +857,9 @@ export class McpClient {
         );
         if (helped.json?.success !== true) {
             throw new Error("Failed to get authorization code from helper");
+        }
+        if (helped.json?.payload?.state !== state) {
+            throw new Error("OAuth state mismatch");
         }
         const exchanged = await this.oauthFetch(
             token_endpoint,

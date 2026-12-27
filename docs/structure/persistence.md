@@ -196,7 +196,9 @@ local deletion, permission revocations, and restore handling.
   `authFetch` for the pre-dispatch check.
 - `authCheckStep` applies `AUTH_CHECK_STEP_DEADLINE_MS` to key acquisition plus signing and to each auth fetch plus body
   read. Prompts and alerts are unbounded. An expired step releases the check and cannot install a late result. See
-  `getKeyPair` for how a replacement joins a write in progress.
+  `getKeyPair` for how a replacement joins a write in progress. On HTTP 400 plain-text `"already set"` from
+  `/api/set_password`, `runAuthCheck` falls back to prompting for the existing password without alerting. `createAuth`
+  checks `globalThis.crypto?.subtle` first and throws secure-context guidance mentioning HTTPS and `http://localhost`.
 
 ### Backend
 
