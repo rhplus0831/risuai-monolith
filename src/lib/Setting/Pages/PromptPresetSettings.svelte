@@ -179,7 +179,7 @@
 </div>
 
 {#if submenu !== -1}
-    <div class="flex w-full rounded-md border border-darkborderc mb-4">
+    <div class="flex w-full rounded-md border border-darkborderc mb-4 risu-seg">
         <button
             onclick={() => {
                 submenu = 1;

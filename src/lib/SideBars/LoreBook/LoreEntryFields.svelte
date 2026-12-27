@@ -42,7 +42,7 @@
     onDestroy(() => tokenField.dispose());
 </script>
 
-<div class="border-0 outline-hidden w-full mt-2 flex flex-col mb-2">
+<div class="border-0 outline-hidden w-full mt-2 flex flex-col mb-2 risu-list-editor">
     <span class="text-textcolor mt-6">{language.name} <Help key="loreName" /></span>
     <TextInput {disabled} size="sm" bind:value={() => value.comment, (next) => setField("comment", next)} />
     {#if !value.alwaysActive}
@@ -72,7 +72,7 @@
         bind:value={() => value.content, (next) => setField("content", next)}
         onPopupUnsaved={(text) => alertNormal(`${language.lorePopupUnsaved}\n\n${text}`)}
     />
-    <span class="text-textcolor2 mt-2 mb-2 text-sm">{tokens} {language.tokens}</span>
+    <span class="text-textcolor2 mt-2 mb-2 text-sm risu-token-count">{tokens} {language.tokens}</span>
     <div class="flex items-center mt-4">
         <Check
             {disabled}

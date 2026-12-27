@@ -83,6 +83,8 @@
     import GenerationProgressWindow from "./lib/Others/GenerationProgressWindow.svelte";
     import PopupList from "./lib/UI/PopupList.svelte";
     import { RISU_APP_INTERNAL_DRAG_TYPE, RISU_SIDEBAR_DRAG_TYPE } from "./ts/dragTypes";
+    import { startAuroraArt } from "./ts/gui/auroraArt";
+    import { ColorSchemeTypeStore } from "./ts/gui/colorscheme";
 
     /**
      * The root component (`src/startApp.ts` mounts it before records are installed). The screen is the first match, in this
@@ -150,6 +152,20 @@
         if (!$loadedStore) return;
         if (oocPanel.open) openedOoc = true;
         if (messageSearchPanel.open) openedMessageSearch = true;
+    });
+
+    // The Aurora theme styles the whole app from styles.css, keyed on these classes.
+    $effect(() => {
+        const aurora = settings.ui.theme === "aurora";
+        const dark = $ColorSchemeTypeStore === "dark";
+        const root = document.documentElement;
+        root.classList.toggle("risu-aurora", aurora);
+        root.classList.toggle("risu-aurora-light", aurora && !dark);
+        root.classList.toggle("risu-aurora-font", aurora && (settings.ui.font ?? "default") === "default");
+        if (!aurora) {
+            return;
+        }
+        return startAuroraArt(dark);
     });
 </script>
 
@@ -312,7 +328,7 @@
                     />
                 {:else}
                     <div
-                        class="top-0 w-full h-full left-0 z-30 flex flex-row items-center"
+                        class="top-0 w-full h-full left-0 z-30 flex flex-row items-center risu-sidebar-overlay"
                         class:fixed={$sideBarStore}
                         class:hidden={!$sideBarStore}
                     >

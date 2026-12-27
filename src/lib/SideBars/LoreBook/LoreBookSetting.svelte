@@ -111,7 +111,7 @@
     }
 </script>
 
-<div class="flex w-full rounded-md border border-selected">
+<div class="flex w-full rounded-md border border-selected risu-seg risu-seg-wrap">
     <button
         onclick={() => {
             submenu = 0;
@@ -186,7 +186,7 @@
     {/if}
 {/if}
 {#if submenu !== 2}
-    <div class="text-textcolor2 mt-2 flex">
+    <div class="text-textcolor2 mt-2 flex risu-icon-row">
         <button
             disabled={listLocked}
             onclick={() => {

@@ -83,7 +83,7 @@
     });
 </script>
 
-<div class="flex flex-wrap max-w-fit p-1 gap-2">
+<div class="flex flex-wrap max-w-fit p-1 gap-2 risu-filter-chips">
     {#each Object.keys(valueObject) as lang}
         <button
             type="button"
@@ -105,7 +105,7 @@
     >
 </div>
 {#if addingLang}
-    <div class="m-1 p-1 g-2 flex max-w-fit rounded-md border-t-bgcolor flex-wrap gap-1">
+    <div class="m-1 p-1 g-2 flex max-w-fit rounded-md border-t-bgcolor flex-wrap gap-1 risu-filter-chips">
         {#each languageCodes as lang}
             {#if !Object.hasOwn(valueObject, lang) && toLangName(lang) !== lang}
                 <button

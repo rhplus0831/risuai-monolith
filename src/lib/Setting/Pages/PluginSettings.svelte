@@ -464,7 +464,7 @@
                 <div class="border-darkborderc mt-2 mb-2 w-full border-solid border-b-1 seperator"></div>
             {/if}
             <div
-                class="flex gap-2"
+                class="flex gap-2 risu-list-row"
                 aria-labelledby="show-params"
                 aria-expanded={showParams.has(identity)}
                 role="button"
@@ -842,7 +842,7 @@
             {/if}
             {@const argumentKeys = Object.keys(plugin.arguments ?? {})}
             {#if showParams.has(identity) && argumentKeys.some((arg) => !arg.startsWith("hidden_"))}
-                <div class="flex flex-col mt-2 bg-dark-900/50 p-3">
+                <div class="flex flex-col mt-2 bg-dark-900/50 p-3 risu-list-editor">
                     {#each argumentKeys as arg}
                         {#if !arg.startsWith("hidden_")}
                             {@const current = pluginArgumentValue(resolvePlugin(target), arg)}
@@ -952,7 +952,7 @@
         {/each}
     {/snippet}
 
-    <div class="border-solid border-darkborderc p-2 flex flex-col border-1">
+    <div class="border-solid border-darkborderc p-2 flex flex-col border-1 risu-panel risu-list risu-plugin-list">
         {#if !settings.plugins || settings.plugins?.length === 0}
             <span class="text-textcolor2">{language.noPlugins}</span>
         {/if}
@@ -1007,7 +1007,7 @@
         {/each}
         {@render pluginList(catalog.root)}
     </div>
-    <div class="text-textcolor2 mt-2 flex gap-2">
+    <div class="text-textcolor2 mt-2 flex gap-2 risu-icon-row">
         <button
             onclick={() => {
                 importPlugin();

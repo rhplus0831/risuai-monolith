@@ -19,7 +19,7 @@
 </script>
 
 <button
-    class="bg-darkbg rounded-lg p-4 flex flex-col hover:bg-selected transition-colors relative lg:w-96 w-full items-start"
+    class="bg-darkbg rounded-lg p-4 flex flex-col hover:bg-selected transition-colors relative lg:w-96 w-full items-start risu-card"
     onclick={onClick}
 >
     <div class="flex gap-2 w-full">

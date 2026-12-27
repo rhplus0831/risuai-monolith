@@ -27,6 +27,7 @@ export const displaySettingsItems: SettingItem[] = [
                 { value: "waifu", label: "Waifulike" },
                 { value: "mobilechat", label: "Mobile Chat" },
                 { value: "cardboard", label: "CardBoard" },
+                { value: "aurora", label: "Aurora" },
                 { value: "customHTML", label: "Custom HTML" },
             ],
         },

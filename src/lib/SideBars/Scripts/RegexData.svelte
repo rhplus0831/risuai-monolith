@@ -131,10 +131,10 @@
 </script>
 
 <div
-    class="w-full flex flex-col pt-2 mt-2 border-t border-t-selected first:pt-0 first:mt-0 first:border-0"
+    class="w-full flex flex-col pt-2 mt-2 border-t border-t-selected first:pt-0 first:mt-0 first:border-0 risu-list-item"
     data-risu-idx={idx}
 >
-    <div class="flex items-center transition-colors w-full">
+    <div class="flex items-center transition-colors w-full risu-list-row">
         <button
             class="endflex valuer border-borderc"
             onclick={() => {
@@ -162,7 +162,7 @@
         </button>
     </div>
     {#if open}
-        <div class="seperator p-2">
+        <div class="seperator p-2 risu-list-editor">
             <span class="text-textcolor mt-6">{language.name}</span>
             <TextInput size="sm" bind:value={() => comment, (next) => (value.comment = next)} />
             <span class="text-textcolor mt-4">Modification Type</span>
@@ -190,11 +190,12 @@
                 <Accordion styled name="FLAGS">
                     {@const activeFlags = flagTokens()}
                     <span class="text-textcolor mt-3">Normal Flag</span>
-                    <div class="grid w-full grid-cols-2 rounded-md border border-darkborderc">
+                    <div class="grid w-full grid-cols-2 rounded-md border border-darkborderc risu-flag-grid">
                         {#each flags as flag, i}
                             {@const active = activeFlags.includes(flag[1])}
                             <button
                                 class="w-full bg-darkbg border-darkborderc text-sm py-1"
+                                aria-pressed={active}
                                 class:border-r-1={i % 2 === 0}
                                 class:border-b-1={i < flags.length - 2}
                                 class:text-textcolor2={!active}

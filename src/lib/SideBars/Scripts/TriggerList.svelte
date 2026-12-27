@@ -34,7 +34,7 @@
     onDestroy(() => (destroyed = true));
 </script>
 
-<div class="flex items-start mt-2 gap-2">
+<div class="flex items-start mt-2 gap-2 risu-seg risu-trigger-mode">
     <button
         class="bg-bgcolor py-1 rounded-md text-sm px-2"
         class:ring-1={value?.[0]?.effect?.[0]?.type === "v2Header"}

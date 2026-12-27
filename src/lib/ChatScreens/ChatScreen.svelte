@@ -100,7 +100,11 @@
         </div>
     </div>
 {:else}
-    <div class="isolate grow h-full min-w-0 relative justify-center flex" bind:clientWidth={areaWidth}>
+    <div
+        class="isolate grow h-full min-w-0 relative justify-center flex risu-main-stage"
+        class:risu-stage-chat={currentCharacter !== undefined}
+        bind:clientWidth={areaWidth}
+    >
         <SideBarArrow />
         <BackgroundDom />
         <div style={bgImg} class="h-full w-full" class:max-w-6xl={settings.ui.classicMaxWidth}>

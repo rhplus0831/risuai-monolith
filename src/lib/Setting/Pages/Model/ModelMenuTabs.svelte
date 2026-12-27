@@ -44,7 +44,7 @@
 
 <h2 class="mb-2 text-2xl font-bold mt-2">{language.model}</h2>
 
-<div class="flex w-full rounded-md border border-darkborderc mb-4" bind:this={bar}>
+<div class="flex w-full rounded-md border border-darkborderc mb-4 risu-seg" bind:this={bar}>
     {#each tabs as tab, i (tab.menu)}
         <button
             aria-pressed={selected === tab.menu}

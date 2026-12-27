@@ -1051,7 +1051,7 @@
 {/if}
 {#key sorted}
     <div
-        class="border-solid border-selected p-2 flex flex-col border-1 rounded-md"
+        class="border-solid border-selected p-2 flex flex-col border-1 rounded-md risu-panel risu-list"
         bind:this={ele}
         data-show-folder={showFolder || ""}
     >

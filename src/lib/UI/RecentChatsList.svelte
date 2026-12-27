@@ -48,7 +48,7 @@
         aria-label={language.recentChats.search}
         placeholder={language.recentChats.search}
         bind:value={internalSearch}
-        class="mb-3 w-full rounded-lg border border-darkborderc bg-darkbg p-2 text-textcolor"
+        class="mb-3 w-full rounded-lg border border-darkborderc bg-darkbg p-2 text-textcolor risu-field"
     />
 {/if}
 <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
@@ -63,7 +63,7 @@
         <button
             type="button"
             data-recent-chat={item.chatId}
-            class="flex min-w-0 items-center gap-3 rounded-xl border border-darkborderc bg-darkbg p-3 text-left text-textcolor hover:bg-selected focus-visible:ring-2 focus-visible:ring-green-500"
+            class="flex min-w-0 items-center gap-3 rounded-xl border border-darkborderc bg-darkbg p-3 text-left text-textcolor hover:bg-selected focus-visible:ring-2 focus-visible:ring-green-500 risu-card"
             aria-label={`${language.openPinnedChat(name, item.characterName)}${status ? ` · ${statusLabel}` : ""}`}
             onclick={() => open(item)}
         >
@@ -90,7 +90,9 @@
             </span>
         </button>
     {:else}
-        <p class="text-sm text-textcolor2">{query ? language.recentChats.noResults : language.recentChats.empty}</p>
+        <p class="text-sm text-textcolor2 risu-home-note">
+            {query ? language.recentChats.noResults : language.recentChats.empty}
+        </p>
     {/each}
 </div>
 {#if filtered.length > collapsedLimit}
@@ -98,7 +100,7 @@
         type="button"
         aria-expanded={expanded}
         onclick={() => (expanded = !expanded)}
-        class="mt-3 rounded-md px-2 py-1 text-sm text-textcolor2 hover:bg-selected hover:text-textcolor"
+        class="mt-3 rounded-md px-2 py-1 text-sm text-textcolor2 hover:bg-selected hover:text-textcolor risu-home-chip"
     >
         {expanded ? language.recentChats.showFewer : language.recentChats.showAll}
     </button>

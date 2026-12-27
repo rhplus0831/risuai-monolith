@@ -110,7 +110,7 @@
 
 {#key sorted}
     <div
-        class="contain w-full max-w-full mt-2 flex flex-col p-3 border-selected border-1 bg-darkbg rounded-md"
+        class="contain w-full max-w-full mt-2 flex flex-col p-3 border-selected border-1 bg-darkbg rounded-md risu-panel risu-list"
         bind:this={ele}
     >
         {#if value.length === 0}
@@ -130,7 +130,10 @@
                     }}
                 />
             {:else}
-                <div data-risu-idx={i} class="flex items-center justify-between text-textcolor2">
+                <div
+                    data-risu-idx={i}
+                    class="flex items-center justify-between text-textcolor2 risu-list-item risu-list-row"
+                >
                     <span>{language.invalidRegexScript}</span>
                     <button aria-label={language.remove} onclick={() => removeInvalid(i)}><XIcon /></button>
                 </div>
@@ -139,7 +142,7 @@
     </div>
 {/key}
 {#if buttons}
-    <div class="flex gap-2 mt-2">
+    <div class="flex gap-2 mt-2 risu-icon-row">
         <button
             class="rounded-md text-textcolor2 hover:text-textcolor focus-within:text-textcolor"
             onclick={() => {

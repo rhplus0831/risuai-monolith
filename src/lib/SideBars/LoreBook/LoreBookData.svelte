@@ -209,7 +209,7 @@
 </script>
 
 <div
-    class={"w-full flex flex-col " +
+    class={"w-full flex flex-col risu-list-item " +
         (isLastInContainer
             ? "pb-0 mb-0 border-0" // Last item in container: no border
             : "pb-2 mb-2 border-b border-b-selected last:pb-0 last:mb-0 last:border-0")}
@@ -218,7 +218,7 @@
     data-risu-idx={idx}
     data-risu-idgroup={idgroup}
 >
-    <div class="flex items-center transition-colors w-full p-1">
+    <div class="flex items-center transition-colors w-full p-1 risu-list-row">
         {#if selection?.active() && value.mode !== "folder"}
             <input
                 type="checkbox"
@@ -397,7 +397,7 @@
     {/if}
     {#if shownOpen}
         {#if value.mode === "folder"}
-            <div class="border-0 outline-hidden w-full mt-2 flex flex-col mb-2">
+            <div class="border-0 outline-hidden w-full mt-2 flex flex-col mb-2 risu-list-editor">
                 <span class="text-textcolor mt-6 mb-2">{language.folderName}</span>
                 <TextInput size="sm" disabled={locked} bind:value={value.comment} />
 
@@ -417,7 +417,7 @@
                     </div>
                 {/if}
 
-                <div class="mt-2 flex gap-1">
+                <div class="mt-2 flex gap-1 risu-icon-row">
                     <button
                         class="text-textcolor2 hover:text-textcolor disabled:opacity-50 disabled:cursor-not-allowed"
                         disabled={locked}

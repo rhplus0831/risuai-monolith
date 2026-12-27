@@ -2560,6 +2560,20 @@
     /** Heights in px: the composer block, and the line of chips that it begins with. */
     let composerBlockHeight = $state(0);
     let composerChipsHeight = $state(0);
+    // Rounding can leave the reversed scroller a pixel past 0 at the bottom, where Chrome stops skipping scroll anchoring.
+    let chatPinnedToBottom = $state(true);
+
+    // Aurora opens the menu right above the composer; this measures how much of the chat's scroll box is left above
+    // it so the menu can scroll instead of being cut off. Other themes do not read the variable.
+    function fitChatMenu(menu: HTMLElement) {
+        const scroller = menu.closest(".default-chat-screen");
+        const bar = menu.parentElement;
+        if (!scroller || !bar) {
+            return;
+        }
+        const room = bar.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 16;
+        menu.style.setProperty("--risu-chat-menu-room", `${Math.max(room, 96)}px`);
+    }
 
     function resizeTextarea(el: HTMLTextAreaElement): string {
         const scrollTop = el.scrollTop;
@@ -3038,11 +3052,13 @@
             class="col-start-1 row-start-2 min-h-0 w-full flex flex-col-reverse overflow-y-auto relative default-chat-screen"
             bind:this={chatScroller}
             class:metatron-chat-theme={settings.ui.theme === "metatron"}
+            class:risu-chat-pinned={chatPinnedToBottom}
             class:screenshot-selecting={screenshotSelecting}
             onclickcapture={selectScreenshotRow}
             onsubmitcapture={blockScreenshotRowSubmit}
             style:--chat-screen-width="{settings.ui.chatScreenWidth ?? 900}px"
             onscroll={(e) => {
+                chatPinnedToBottom = (e.currentTarget as HTMLElement).scrollTop > -2;
                 if (revealing) return;
                 //@ts-expect-error scrollHeight/clientHeight/scrollTop don't exist on EventTarget, but target is HTMLElement here
                 const scrolled = e.target.scrollHeight - e.target.clientHeight + e.target.scrollTop;
@@ -3070,7 +3086,7 @@
             <div
                 class="{settings.ui.fixedChatTextarea
                     ? 'sticky pt-2 pb-2 right-0 bottom-0 bg-bgcolor'
-                    : 'relative mt-2 mb-2'} chat-screen-content-width flex flex-col w-full"
+                    : 'relative mt-2 mb-2'} chat-screen-content-width flex flex-col w-full risu-chat-composer"
                 style={settings.ui.fixedChatTextarea ? "z-index:29;" : ""}
                 bind:offsetHeight={composerBlockHeight}
                 {@attach keepClear}
@@ -3243,7 +3259,9 @@
                 {/if}
                 <!-- svelte-ignore a11y_no_static_element_interactions -->
                 <div
-                    class="relative flex items-stretch w-full {chatFileDragDepth > 0 ? chatFileDropOutlineClass : ''}"
+                    class="relative flex items-stretch w-full risu-chat-input-bar {chatFileDragDepth > 0
+                        ? chatFileDropOutlineClass
+                        : ''}"
                     ondragenter={handleChatFileDragEnter}
                     ondragover={handleChatFileDragOver}
                     ondragleave={handleChatFileDragLeave}
@@ -3392,7 +3410,7 @@
                                 openMenu = !openMenu;
                                 e.stopPropagation();
                             }}
-                            class="peer-focus:border-textcolor mr-2 flex border-y border-r border-darkborderc justify-center items-center text-textcolor p-3 rounded-r-md hover:bg-blue-500 hover:text-white transition-colors"
+                            class="peer-focus:border-textcolor mr-2 flex border-y border-r border-darkborderc justify-center items-center text-textcolor p-3 rounded-r-md hover:bg-blue-500 hover:text-white transition-colors risu-chat-menu-toggle"
                             style:height={inputHeight}
                         >
                             <MenuIcon />
@@ -3405,7 +3423,7 @@
                                     appendMessage(ref, { role: "char", data: "" });
                                 }
                             }}
-                            class="peer-focus:border-textcolor mr-2 flex border-y border-r border-darkborderc justify-center items-center text-textcolor p-3 rounded-r-md hover:bg-blue-500 hover:text-white transition-colors"
+                            class="peer-focus:border-textcolor mr-2 flex border-y border-r border-darkborderc justify-center items-center text-textcolor p-3 rounded-r-md hover:bg-blue-500 hover:text-white transition-colors risu-chat-menu-toggle"
                             style:height={inputHeight}
                         >
                             <Plus />
@@ -3415,11 +3433,12 @@
                     <!-- Anchored to the composer row so it opens above the menu button inside the chat column. -->
                     {#if openMenu}
                         <div
-                            class="absolute right-2 bottom-full mb-2 z-30 p-5 bg-darkbg flex flex-col gap-3 text-textcolor rounded-md"
+                            class="absolute right-2 bottom-full mb-2 z-30 p-5 bg-darkbg flex flex-col gap-3 text-textcolor rounded-md risu-chat-menu"
                             onclick={(e) => {
                                 e.stopPropagation();
                             }}
                             {@attach keepClear}
+                            {@attach fitChatMenu}
                         >
                             <!-- svelte-ignore block_empty -->
                             {#if currentCharacter.ttsMode}
@@ -3904,7 +3923,7 @@
                     <div class="chat-screen-content-width mx-4 my-2 flex justify-center">
                         <button
                             type="button"
-                            class="w-full max-w-xl flex items-center gap-3 px-4 py-3 rounded-md border border-darkborderc bg-darkbg text-left text-textcolor hover:bg-selected transition-colors"
+                            class="w-full max-w-xl flex items-center gap-3 px-4 py-3 rounded-md border border-darkborderc bg-darkbg text-left text-textcolor hover:bg-selected transition-colors risu-card"
                             onclick={() => {
                                 onboardingModalStore.open = true;
                             }}

@@ -293,7 +293,7 @@
     >
         <!-- svelte-ignore a11y_click_events_have_key_events -->
         <div
-            class="w-full max-w-3xl h-[min(82vh,44rem)] max-h-[90vh] flex flex-col overflow-hidden rounded-xl border border-darkborderc bg-bgcolor text-textcolor shadow-2xl"
+            class="w-full max-w-3xl h-[min(82vh,44rem)] max-h-[90vh] flex flex-col overflow-hidden rounded-xl border border-darkborderc bg-bgcolor text-textcolor shadow-2xl risu-model-list"
             role="dialog"
             aria-modal="true"
             aria-labelledby="model-picker-title"

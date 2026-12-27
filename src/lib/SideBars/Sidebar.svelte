@@ -614,7 +614,7 @@
             >
                 {#if !settings.ui.hamburgerButtonBottom}
                     <button
-                        class="flex h-8 min-h-8 w-14 min-w-14 cursor-pointer text-white mt-2 items-center justify-center rounded-md bg-textcolor2 transition-colors hover:bg-blue-500"
+                        class="flex h-8 min-h-8 w-14 min-w-14 cursor-pointer text-white mt-2 items-center justify-center rounded-md bg-textcolor2 transition-colors hover:bg-blue-500 risu-sidebar-menu"
                         onclick={() => {
                             menuMode = 1 - menuMode;
                         }}
@@ -623,7 +623,7 @@
                     <div class="mt-2 border-b border-b-selected w-full relative text-white">
                         {#if menuMode === 1}
                             <div
-                                class="absolute w-20 min-w-20 flex border-b-selected border-b bg-bgcolor flex-col items-center pt-2 rounded-b-md z-20 pb-2"
+                                class="absolute w-20 min-w-20 flex border-b-selected border-b bg-bgcolor flex-col items-center pt-2 rounded-b-md z-20 pb-2 risu-sidebar-popout"
                             >
                                 <BarIcon
                                     onClick={() => {
@@ -1052,7 +1052,10 @@
                             ondragenter={preventAll}
                         ></div>
                     {/each}
-                    <div class="flex flex-col items-center gap-2 px-2">
+                    <div
+                        class="flex flex-col items-center gap-2 px-2 risu-sidebar-add"
+                        class:risu-round-icons={IconRounded}
+                    >
                         <BaseRoundedButton
                             onClick={async () => {
                                 addCharacter({ reseter });
@@ -1074,7 +1077,7 @@
                     <div class="border-t border-t-selected w-full relative text-white">
                         {#if menuMode === 1}
                             <div
-                                class="absolute bottom-full w-20 min-w-20 flex border-t-selected border-t bg-bgcolor flex-col items-center pt-2 rounded-t-md z-20 pb-2"
+                                class="absolute bottom-full w-20 min-w-20 flex border-t-selected border-t bg-bgcolor flex-col items-center pt-2 rounded-t-md z-20 pb-2 risu-sidebar-popout"
                             >
                                 <BarIcon
                                     onClick={() => {
@@ -1130,7 +1133,7 @@
                         {/if}
                     </div>
                     <button
-                        class="flex h-8 min-h-8 w-14 min-w-14 cursor-pointer text-white mb-2 mt-2 items-center justify-center rounded-md bg-textcolor2 transition-colors hover:bg-blue-500"
+                        class="flex h-8 min-h-8 w-14 min-w-14 cursor-pointer text-white mb-2 mt-2 items-center justify-center rounded-md bg-textcolor2 transition-colors hover:bg-blue-500 risu-sidebar-menu"
                         onclick={() => {
                             menuMode = 1 - menuMode;
                         }}
@@ -1175,7 +1178,7 @@
                 <SideChatList chara={currentCharacter} />
             {:else}
                 <div
-                    class="w-full h-8 min-h-8 border-l border-b border-r border-selected relative bottom-6 rounded-b-md flex"
+                    class="w-full h-8 min-h-8 border-l border-b border-r border-selected relative bottom-6 rounded-b-md flex risu-sidebar-tabs"
                 >
                     <button
                         onclick={() => {
@@ -1252,7 +1255,8 @@
 <style>
     .sidebar-layout-slot {
         --sidebar-rail-size: 5rem;
-        --sidebar-natural-size: calc(var(--sidebar-size) + var(--sidebar-rail-size));
+        /* themes that put margins around the two panels set --sidebar-gutter-size to their sum */
+        --sidebar-natural-size: calc(var(--sidebar-size) + var(--sidebar-rail-size) + var(--sidebar-gutter-size, 0rem));
         --sidebar-total-size: var(--sidebar-natural-size);
         width: var(--sidebar-total-size);
         min-width: var(--sidebar-total-size);

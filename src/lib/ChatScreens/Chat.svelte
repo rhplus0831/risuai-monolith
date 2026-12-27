@@ -3214,6 +3214,40 @@
         {:else if settings.ui.theme === "customHTML" && !blankMessage && !$SafeModeStore}
             <!-- Safe mode (the CSS hotkey or a safe boot) shows the classic row instead of the GUI HTML. -->
             {@render renderGuiHtmlPart(RenderGUIHtml(settings.ui.guiHTML))}
+        {:else if settings.ui.theme === "aurora" && !blankMessage && displayedChat?.chaId !== "§playground"}
+            <!-- Aurora: the user's turns sit in bubbles on the right, replies flow as plain text -->
+            {#if role === "user"}
+                <div class="risu-aurora-msg risu-aurora-user">
+                    <div class="risu-aurora-bubble">
+                        {@render textBox()}
+                    </div>
+                    <div class="risu-aurora-tools">
+                        {@render iconButtons()}
+                    </div>
+                    <div class="risu-aurora-meta">
+                        {@render genInfo()}
+                    </div>
+                </div>
+            {:else}
+                <div class="risu-aurora-msg risu-aurora-char">
+                    <div class="risu-aurora-head">
+                        {#if !$HideIconStore}
+                            {@render senderIcon({
+                                rounded: true,
+                                styleFix: "height:1.75rem;width:1.75rem;min-width:1.75rem",
+                            })}
+                            <span class="risu-aurora-name">{name}</span>
+                        {/if}
+                        <div class="risu-aurora-meta">
+                            {@render genInfo()}
+                        </div>
+                        <div class="risu-aurora-tools">
+                            {@render iconButtons()}
+                        </div>
+                    </div>
+                    {@render textBox()}
+                </div>
+            {/if}
         {:else}
             {@render senderIcon({ rounded: settings.ui.roundIcons })}
             <span class="flex flex-col ml-4 w-full max-w-full min-w-0 text-black">

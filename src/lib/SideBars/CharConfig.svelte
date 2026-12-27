@@ -757,7 +757,11 @@
         </div>
     {/if}
     {#if licensed === "private"}
-        <div class="flex mb-2" class:gap-2={iconButtonSize === 24} class:gap-1={iconButtonSize < 24}>
+        <div
+            class="flex mb-2 risu-charconfig-tabs"
+            class:gap-2={iconButtonSize === 24}
+            class:gap-1={iconButtonSize < 24}
+        >
             <button
                 class={shownTab === 0 ? "text-textcolor " : "text-textcolor2"}
                 onclick={() => {
@@ -776,7 +780,11 @@
             </button>
         </div>
     {:else}
-        <div class="flex mb-2" class:gap-2={iconButtonSize === 24} class:gap-1={iconButtonSize < 24}>
+        <div
+            class="flex mb-2 risu-charconfig-tabs"
+            class:gap-2={iconButtonSize === 24}
+            class:gap-1={iconButtonSize < 24}
+        >
             <button
                 class={shownTab === 0 ? "text-textcolor " : "text-textcolor2"}
                 onclick={() => {
@@ -846,7 +854,7 @@
                 autocomplete="off"
                 bind:value={currentCharacter.desc}
             ></TextAreaInput>
-            <span class="text-textcolor2 mb-6 text-sm">{tokens.desc} {language.tokens}</span>
+            <span class="text-textcolor2 mb-6 text-sm risu-token-count">{tokens.desc} {language.tokens}</span>
             <span class="text-textcolor">{language.firstMessage} <Help key="charFirstMessage" /></span>
             <TextAreaInput
                 popupEditorContext={currentCharacter.chaId}
@@ -854,7 +862,7 @@
                 autocomplete="off"
                 bind:value={currentCharacter.firstMessage}
             ></TextAreaInput>
-            <span class="text-textcolor2 mb-6 text-sm">{tokens.firstMsg} {language.tokens}</span>
+            <span class="text-textcolor2 mb-6 text-sm risu-token-count">{tokens.firstMsg} {language.tokens}</span>
         {/if}
         <!-- Local to this server, never in a card, so a private card shows it too. -->
         <span class="text-textcolor">{language.customNotificationMessage} <Help key="customNotificationMessage" /></span
@@ -900,14 +908,14 @@
                 bind:value={() => currentChat.note, (note) => setCurrentChatMeta({ note })}
                 placeholder={getAuthorNoteDefaultText()}
             />
-            <span class="text-textcolor2 mb-6 text-sm">{tokens.localNote} {language.tokens}</span>
+            <span class="text-textcolor2 mb-6 text-sm risu-token-count">{tokens.localNote} {language.tokens}</span>
         {/if}
 
         <Toggles chatRef={currentChatRef()} />
     {:else if shownTab === 1}
-        <h2 class="mb-2 text-2xl font-bold mt-2">{language.characterDisplay}</h2>
+        <h2 class="mb-2 text-2xl font-bold mt-2 risu-charconfig-title">{language.characterDisplay}</h2>
 
-        <div class="flex w-full rounded-md border border-selected mb-4">
+        <div class="flex w-full rounded-md border border-selected mb-4 risu-seg risu-seg-wrap">
             <button
                 onclick={() => {
                     viewSubMenu = 0;
@@ -938,7 +946,7 @@
         </div>
 
         {#if viewSubMenu === 0}
-            <div class="p-2 border-darkborderc border rounded-md flex flex-wrap gap-2">
+            <div class="p-2 border-darkborderc border rounded-md flex flex-wrap gap-2 risu-panel">
                 {#if currentCharacter.image !== "" && currentCharacter.image}
                     <button
                         onclick={() => {
@@ -953,12 +961,12 @@
                     >
                         {#await getCharImage(currentCharacter.image, currentCharacter.largePortrait ? "lgcss" : "css", 512)}
                             <div
-                                class="rounded-md h-24 w-24 shadow-lg bg-textcolor2 cursor-pointer ring-3 transition-shadow"
+                                class="rounded-md h-24 w-24 shadow-lg bg-textcolor2 cursor-pointer ring-3 transition-shadow risu-icon-tile"
                                 class:ring-red-500={iconRemoveMode}
                             ></div>
                         {:then im}
                             <div
-                                class="rounded-md h-24 w-24 shadow-lg bg-textcolor2 cursor-pointer ring-3 transition-shadow"
+                                class="rounded-md h-24 w-24 shadow-lg bg-textcolor2 cursor-pointer ring-3 transition-shadow risu-icon-tile"
                                 class:ring-red-500={iconRemoveMode}
                                 style={im}
                             ></div>
@@ -981,13 +989,13 @@
                         >
                             {#await getCharImage(assets.uri, currentCharacter.largePortrait ? "lgcss" : "css", 512)}
                                 <div
-                                    class="rounded-md h-24 w-24 shadow-lg bg-textcolor2 cursor-pointer hover:ring-3 transition-shadow"
+                                    class="rounded-md h-24 w-24 shadow-lg bg-textcolor2 cursor-pointer hover:ring-3 transition-shadow risu-icon-tile"
                                     class:ring-red-500={iconRemoveMode}
                                     class:ring-3={iconRemoveMode}
                                 ></div>
                             {:then im}
                                 <div
-                                    class="rounded-md h-24 w-24 shadow-lg bg-textcolor2 cursor-pointer hover:ring-3 transition-shadow"
+                                    class="rounded-md h-24 w-24 shadow-lg bg-textcolor2 cursor-pointer hover:ring-3 transition-shadow risu-icon-tile"
                                     style={im}
                                     class:ring-red-500={iconRemoveMode}
                                     class:ring-3={iconRemoveMode}
@@ -1002,14 +1010,14 @@
                     }}
                 >
                     <div
-                        class="rounded-md h-24 w-24 cursor-pointer border-darkborderc border border-dashed flex justify-center items-center hover:border-blue-500"
+                        class="rounded-md h-24 w-24 cursor-pointer border-darkborderc border border-dashed flex justify-center items-center hover:border-blue-500 risu-icon-add"
                         style={currentCharacter.largePortrait ? "height: 10.66rem;" : ""}
                     >
                         <PlusIcon />
                     </div>
                 </button>
             </div>
-            <div class="flex w-full items-end justify-end mt-2">
+            <div class="flex w-full items-end justify-end mt-2 risu-icon-row">
                 <button
                     class={iconRemoveMode ? "text-red-500" : "text-textcolor2 hover:text-textcolor"}
                     onclick={() => {
@@ -1044,7 +1052,7 @@
                 <span class="text-textcolor mt-6">{language.emotionImage} <Help key="emotion" /></span>
                 <span class="text-textcolor2 text-xs">{language.emotionWarn}</span>
 
-                <div class="w-full max-w-full border border-selected p-2 rounded-md">
+                <div class="w-full max-w-full border border-selected p-2 rounded-md risu-panel">
                     <table class="w-full max-w-full tabler">
                         <tbody>
                             <tr>
@@ -1115,7 +1123,7 @@
                     </table>
                 </div>
 
-                <div class="text-textcolor2 hover:text-textcolor mt-2 flex">
+                <div class="text-textcolor2 hover:text-textcolor mt-2 flex risu-icon-row">
                     {#if !$addingEmotion}
                         <button
                             class="cursor-pointer hover:text-green-500"
@@ -1194,7 +1202,7 @@
                     <OptionInput value="dynamic">{language.dynamic}</OptionInput>
                 </SelectInput>
             {/if}
-            <div class="w-full max-w-full border border-selected rounded-md p-2 mt-2">
+            <div class="w-full max-w-full border border-selected rounded-md p-2 mt-2 risu-panel">
                 <table class="contain w-full max-w-full tabler mt-2">
                     <tbody>
                         <tr>
@@ -1382,10 +1390,10 @@
             </div>
         {/if}
     {:else if shownTab === 3}
-        <h2 class="mb-2 text-2xl font-bold mt-2">{language.loreBook} <Help key="lorebook" /></h2>
+        <h2 class="mb-2 text-2xl font-bold mt-2 risu-charconfig-title">{language.loreBook} <Help key="lorebook" /></h2>
         <LoreBook />
     {:else if shownTab === 4}
-        <h2 class="mb-2 text-2xl font-bold mt-2">{language.scripts}</h2>
+        <h2 class="mb-2 text-2xl font-bold mt-2 risu-charconfig-title">{language.scripts}</h2>
 
         <span class="text-textcolor mt-2">{language.backgroundHTML} <Help key="backgroundHTML" /></span>
         <TextAreaInput
@@ -1397,7 +1405,7 @@
 
         <span class="text-textcolor mt-4">{language.regexScript} <Help key="regexScript" /></span>
         <RegexList bind:value={currentCharacter.customscript} popupEditorContext={currentCharacter.chaId} />
-        <div class="text-textcolor2 mt-2 flex gap-2">
+        <div class="text-textcolor2 mt-2 flex gap-2 risu-icon-row">
             <button
                 class="font-medium cursor-pointer hover:text-green-500"
                 onclick={() => {
@@ -1449,7 +1457,7 @@
                     onclick={async () => {
                         const res = await exportChar(currentCharacter.chaId);
                     }}
-                    className="mt-2">{language.exportCharacter}</Button
+                    className="mt-2 risu-share-btn">{language.exportCharacter}</Button
                 >
             {/if}
 
@@ -1457,7 +1465,7 @@
                 onclick={() => {
                     mergeSourceId = currentCharacter.chaId;
                 }}
-                className="mt-2"
+                className="mt-2 risu-share-btn"
                 size="sm">{versionStrings.merge}</Button
             >
         {/if}
@@ -1466,7 +1474,7 @@
             onclick={async () => {
                 removeChar(currentCharacter.chaId, currentCharacter.name);
             }}
-            className="mt-2"
+            className="mt-2 risu-share-btn risu-share-remove"
             size="sm">{language.removeCharacter}</Button
         >
 
@@ -1513,7 +1521,7 @@
             </div>
         {/if}
     {:else if shownTab === 5}
-        <h2 class="mb-2 text-2xl font-bold mt-2">TTS</h2>
+        <h2 class="mb-2 text-2xl font-bold mt-2 risu-charconfig-title">TTS</h2>
         <span class="text-textcolor">{language.provider}</span>
         <SelectInput
             className="mb-4 mt-2"
@@ -1918,9 +1926,9 @@
             </div>
         {/if}
     {:else if shownTab === 2}
-        <h2 class="mb-2 text-2xl font-bold mt-2">{language.advancedSettings}</h2>
+        <h2 class="mb-2 text-2xl font-bold mt-2 risu-charconfig-title">{language.advancedSettings}</h2>
         <span class="text-textcolor mt-2">Bias <Help key="bias" /></span>
-        <div class="w-full max-w-full border border-selected rounded-md p-2 mb-2">
+        <div class="w-full max-w-full border border-selected rounded-md p-2 mb-2 risu-panel">
             <table class="w-full max-w-full tabler mt-2">
                 <tbody>
                     <tr>
@@ -2075,13 +2083,13 @@
         <TextInput size="sm" bind:value={currentCharacter.nickname} />
 
         <span class="text-textcolor">{language.depthPrompt}</span>
-        <div class="flex justify-center items-center">
+        <div class="flex justify-center items-center risu-field-row">
             <NumberInput size="sm" bind:value={currentCharacter.depth_prompt.depth} className="w-12" />
             <TextInput size="sm" bind:value={currentCharacter.depth_prompt.prompt} className="flex-1" />
         </div>
 
         <span class="text-textcolor mt-2">{language.altGreet}</span>
-        <div class="w-full max-w-full border border-selected rounded-md p-2">
+        <div class="w-full max-w-full border border-selected rounded-md p-2 risu-panel">
             <table class="contain w-full max-w-full tabler mt-2">
                 <tbody>
                     <tr>

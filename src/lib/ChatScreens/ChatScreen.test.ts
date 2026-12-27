@@ -70,20 +70,46 @@ afterEach(async () => {
 });
 
 describe("the chat screen root", () => {
-    it.each(["metatron", "mobilechat", "waifu"])("isolates its stacking context in the %s theme", async (theme) => {
-        settings.ui.theme = theme as typeof settings.ui.theme;
-        const { default: ChatScreen } = await import("./ChatScreen.svelte");
-        const target = document.createElement("div");
-        document.body.appendChild(target);
-        mounted.push(mount(ChatScreen, { target }));
-        flushSync();
-        const root = target.firstElementChild as HTMLElement;
-        expect(root.classList.contains("grow")).toBe(true);
-        expect(root.classList.contains("isolate")).toBe(true);
-    });
+    it.each(["metatron", "mobilechat", "waifu", "aurora"])(
+        "isolates its stacking context in the %s theme",
+        async (theme) => {
+            settings.ui.theme = theme as typeof settings.ui.theme;
+            const { default: ChatScreen } = await import("./ChatScreen.svelte");
+            const target = document.createElement("div");
+            document.body.appendChild(target);
+            mounted.push(mount(ChatScreen, { target }));
+            flushSync();
+            const root = target.firstElementChild as HTMLElement;
+            expect(root.classList.contains("grow")).toBe(true);
+            expect(root.classList.contains("isolate")).toBe(true);
+        },
+    );
 });
 
-it.each(["metatron", "waifu"])(
+it("marks the stage and dims the sky only while a character is open in the aurora theme", async () => {
+    settings.ui.theme = "aurora" as typeof settings.ui.theme;
+    const { default: ChatScreen } = await import("./ChatScreen.svelte");
+    const target = document.createElement("div");
+    document.body.appendChild(target);
+    mounted.push(mount(ChatScreen, { target }));
+    flushSync();
+    const root = target.firstElementChild as HTMLElement;
+    expect(root.classList.contains("risu-main-stage")).toBe(true);
+    expect(root.classList.contains("risu-stage-chat")).toBe(false);
+
+    installFlatDatabase({
+        characters: [{ chaId: "mina", type: "character", viewScreen: "none" }],
+        theme: "aurora",
+        waifuWidth: 100,
+        waifuWidth2: 100,
+        customBackground: "",
+    });
+    selectCharacter("mina");
+    flushSync();
+    expect(root.classList.contains("risu-stage-chat")).toBe(true);
+});
+
+it.each(["metatron", "waifu", "aurora"])(
     "tells the chat column how wide the area around it is in the %s theme",
     async (theme) => {
         const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1360);

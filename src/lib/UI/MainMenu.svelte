@@ -132,7 +132,7 @@
 {#snippet moreCard(card: string, Icon: typeof Globe2Icon, title: string, description: string, onclick: () => void)}
     <button
         type="button"
-        class="group flex w-full items-center gap-4 rounded-xl border border-darkborderc bg-darkbg px-5 py-4 text-left shadow-sm transition-colors hover:border-green-500 hover:bg-selected focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-green-500"
+        class="group flex w-full items-center gap-4 rounded-xl border border-darkborderc bg-darkbg px-5 py-4 text-left shadow-sm transition-colors hover:border-green-500 hover:bg-selected focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-green-500 risu-card"
         data-risu-home-card={card}
         {onclick}
     >
@@ -151,12 +151,12 @@
     </button>
 {/snippet}
 
-<div class="h-full w-full flex flex-col overflow-y-auto items-center">
+<div class="h-full w-full flex flex-col overflow-y-auto items-center risu-home">
     {#if !$OpenRealmStore}
         <Title />
         <button
             type="button"
-            class="mt-1 flex flex-col items-center text-textcolor2 hover:text-textcolor"
+            class="mt-1 flex flex-col items-center text-textcolor2 hover:text-textcolor risu-home-version"
             title={language.versionCopy}
             onclick={copyVersion}
         >
@@ -168,9 +168,11 @@
             <div class="mt-4 mb-5 w-full border-t border-t-selected"></div>
 
             <section aria-labelledby="home-pinned-chats-title" data-risu-home-section="pinned-chats">
-                <div class="mb-3 flex items-center gap-2">
-                    <PinIcon size={18} aria-hidden="true" />
-                    <h2 id="home-pinned-chats-title" class="text-lg font-bold">{language.pinnedChats}</h2>
+                <div class="mb-3 flex items-center gap-2 risu-home-section">
+                    <span class="inline-flex items-center gap-2 risu-home-heading">
+                        <PinIcon size={18} aria-hidden="true" />
+                        <h2 id="home-pinned-chats-title" class="text-lg font-bold">{language.pinnedChats}</h2>
+                    </span>
                 </div>
 
                 {#if pinnedChats.length > 0}
@@ -189,7 +191,7 @@
                                 (status ? ` · ${statusLabel}` : "")}
                             <button
                                 type="button"
-                                class="flex min-w-0 items-center gap-2 rounded-xl border border-darkborderc bg-darkbg p-3 text-left shadow-sm transition-colors hover:border-green-500 hover:bg-selected focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-green-500"
+                                class="flex min-w-0 items-center gap-2 rounded-xl border border-darkborderc bg-darkbg p-3 text-left shadow-sm transition-colors hover:border-green-500 hover:bg-selected focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-green-500 risu-card"
                                 aria-label={label}
                                 title={status ? label : undefined}
                                 data-risu-home-pinned-chat={item.chatId}
@@ -232,7 +234,7 @@
                     {#if pinnedChats.length > HOME_PINNED_CHAT_COLLAPSED_LIMIT}
                         <button
                             type="button"
-                            class="mt-3 rounded-md px-2 py-1 text-sm font-medium text-textcolor2 transition-colors hover:bg-selected hover:text-textcolor focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-green-500"
+                            class="mt-3 rounded-md px-2 py-1 text-sm font-medium text-textcolor2 transition-colors hover:bg-selected hover:text-textcolor focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-green-500 risu-home-chip"
                             aria-expanded={showAllPinnedChats}
                             onclick={() => (showAllPinnedChats = !showAllPinnedChats)}
                         >
@@ -243,7 +245,7 @@
                     {/if}
                 {:else}
                     <div
-                        class="rounded-xl border border-dashed border-darkborderc bg-darkbg/60 px-4 py-3 text-sm text-textcolor2"
+                        class="rounded-xl border border-dashed border-darkborderc bg-darkbg/60 px-4 py-3 text-sm text-textcolor2 risu-home-note"
                     >
                         {language.homePinnedChatsEmpty}
                     </div>
@@ -251,7 +253,11 @@
             </section>
 
             <section class="mt-7" aria-labelledby="home-recent-chats-title" data-risu-home-section="recent-chats">
-                <h2 id="home-recent-chats-title" class="mb-3 text-lg font-bold">{language.recentChats.tab}</h2>
+                <div class="mb-3 flex items-center risu-home-section">
+                    <h2 id="home-recent-chats-title" class="text-lg font-bold risu-home-heading">
+                        {language.recentChats.tab}
+                    </h2>
+                </div>
                 <RecentChatsList
                     items={recentChats}
                     statuses={recentStatuses}
@@ -267,14 +273,16 @@
                 aria-labelledby="home-recent-characters-title"
                 data-risu-home-section="recent-characters"
             >
-                <div class="mb-3 flex items-center gap-2">
-                    <UsersIcon size={18} aria-hidden="true" />
-                    <h2 id="home-recent-characters-title" class="text-lg font-bold">
-                        {language.homeRecentCharacters}
-                    </h2>
+                <div class="mb-3 flex items-center gap-2 risu-home-section">
+                    <span class="inline-flex items-center gap-2 risu-home-heading">
+                        <UsersIcon size={18} aria-hidden="true" />
+                        <h2 id="home-recent-characters-title" class="text-lg font-bold">
+                            {language.homeRecentCharacters}
+                        </h2>
+                    </span>
                     <button
                         type="button"
-                        class="ml-auto rounded-md px-2 py-1 text-sm font-medium text-textcolor2 transition-colors hover:bg-selected hover:text-textcolor focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-green-500"
+                        class="ml-auto rounded-md px-2 py-1 text-sm font-medium text-textcolor2 transition-colors hover:bg-selected hover:text-textcolor focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-green-500 risu-home-chip"
                         onclick={() => ($gridOpenStore = true)}
                     >
                         {language.homeViewAllCharacters}
@@ -286,7 +294,7 @@
                         {#each recentCharacters as item (item.chaId)}
                             <button
                                 type="button"
-                                class="flex min-w-0 items-center gap-2 rounded-xl border border-darkborderc bg-darkbg p-3 text-left shadow-sm transition-colors hover:border-green-500 hover:bg-selected focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-green-500"
+                                class="flex min-w-0 items-center gap-2 rounded-xl border border-darkborderc bg-darkbg p-3 text-left shadow-sm transition-colors hover:border-green-500 hover:bg-selected focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-green-500 risu-card"
                                 aria-label={language.homeOpenCharacter(item.name)}
                                 data-risu-home-recent-character={item.chaId}
                                 onclick={() => changeChar(item.chaId)}
@@ -314,7 +322,7 @@
                     </div>
                 {:else}
                     <div
-                        class="rounded-xl border border-dashed border-darkborderc bg-darkbg/60 px-4 py-3 text-sm text-textcolor2"
+                        class="rounded-xl border border-dashed border-darkborderc bg-darkbg/60 px-4 py-3 text-sm text-textcolor2 risu-home-note"
                     >
                         {language.homeRecentCharactersEmpty}
                     </div>
@@ -322,9 +330,11 @@
             </section>
 
             <section class="mt-7" aria-labelledby="home-more-title" data-risu-home-section="more">
-                <div class="mb-3 flex items-center gap-2">
-                    <LayoutGridIcon size={18} aria-hidden="true" />
-                    <h2 id="home-more-title" class="text-lg font-bold">{language.homeMore}</h2>
+                <div class="mb-3 flex items-center gap-2 risu-home-section">
+                    <span class="inline-flex items-center gap-2 risu-home-heading">
+                        <LayoutGridIcon size={18} aria-hidden="true" />
+                        <h2 id="home-more-title" class="text-lg font-bold">{language.homeMore}</h2>
+                    </span>
                 </div>
                 <div class="flex flex-col gap-3">
                     {#if !settings.ui.hideRealm}

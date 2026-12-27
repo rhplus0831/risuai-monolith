@@ -25,7 +25,8 @@
 </script>
 
 <label
-    class={"flex items-center gap-2" +
+    class={"flex items-center gap-2 risu-check" +
+        (!name && !children ? " risu-check-solo" : "") +
         (disabled ? " cursor-default opacity-60" : " cursor-pointer") +
         (className ? " " + className : "") +
         (grayText || disabled ? " text-textcolor2" : " text-textcolor")}
@@ -54,7 +55,7 @@
         aria-labelledby="{name} {check ? 'abled' : 'disabled'}"
     />
     <span
-        class="w-5 h-5 min-w-5 min-h-5 rounded-md border-2 border-darkborderc flex justify-center items-center {check
+        class="w-5 h-5 min-w-5 min-h-5 rounded-md border-2 border-darkborderc flex justify-center items-center risu-check-box {check
             ? 'bg-darkborderc'
             : 'bg-darkbutton'} transition-colors duration-200"
         aria-hidden="true"

@@ -698,19 +698,19 @@ describe("SettingSelect", () => {
     });
 
     it("keeps an imported theme until a supported theme is chosen", () => {
-        applyRaw("ui", { theme: "aurora" });
+        applyRaw("ui", { theme: "unsupported-theme" });
         const item = displaySettingsItems.find((entry) => entry.id === "display.theme")!;
         const { query } = render(SettingSelect, { item, ctx: ctx() });
         const select = query<HTMLSelectElement>("select");
-        expect(recordData("ui")).toHaveProperty("theme", "aurora");
-        expect(select.value).toBe("aurora");
+        expect(recordData("ui")).toHaveProperty("theme", "unsupported-theme");
+        expect(select.value).toBe("unsupported-theme");
         expect(select.options[select.selectedIndex].disabled).toBe(true);
 
         changeSelect(select, "");
         expect(recordData("ui")).toHaveProperty("theme", "");
         flushSync();
         expect(select.value).toBe("");
-        expect([...select.options].some((option) => option.value === "aurora")).toBe(false);
+        expect([...select.options].some((option) => option.value === "unsupported-theme")).toBe(false);
     });
 
     it("keeps an unset select empty until a choice is made", () => {

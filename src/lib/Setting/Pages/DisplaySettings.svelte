@@ -43,7 +43,7 @@
 {#if submenu !== -1}
     <!-- Four columns, or two rows of two on a phone; the hairlines are the grid's gaps. -->
     <div
-        class="mb-4 grid shrink-0 grid-cols-2 gap-px overflow-hidden rounded-md border border-darkborderc bg-darkborderc sm:grid-cols-4"
+        class="mb-4 grid shrink-0 grid-cols-2 gap-px overflow-hidden rounded-md border border-darkborderc bg-darkborderc sm:grid-cols-4 risu-seg-grid"
     >
         {#each displaySettingsTabs as tab, index (tab.id)}
             <button
